@@ -1,0 +1,356 @@
+"""Latest-frame capture, timestamp gate and camera-independent hand locking."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+import math
+import threading
+import time
+import sys
+from dataclasses import replace
+import numpy as np
+from .config import Config
+from .pen_controller import PinchTrigger
+
+
+class Reason(str, Enum):
+    OK = "OK"
+    NO_HAND = "NO_HAND"
+    STALE = "STALE"
+    HIJACK_OVERLAP = "HIJACK_OVERLAP"
+    JUMP = "JUMP"
+    LOW_CONFIDENCE = "LOW_CONFIDENCE"
+    ANATOMY = "ANATOMY"
+    TIP_JUMP = "TIP_JUMP"
+
+
+@dataclass(frozen=True)
+class TrackResult:
+    valid: bool
+    reason: Reason
+    point_xy: tuple[float, float] | None
+    palm_scale: float
+    pinch_ratio: float
+    timestamp: float
+
+
+@dataclass
+class Detection:
+    landmarks: np.ndarray
+    confidence: float
+    handedness: str
+
+    @property
+    def bbox(self):
+        xy = self.landmarks[:, :2]
+        return (*xy.min(axis=0), *xy.max(axis=0))
+
+
+def bbox_iou(a, b) -> float:
+    intersection = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(
+        0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    union = ((a[2] - a[0]) * (a[3] - a[1]) +
+             (b[2] - b[0]) * (b[3] - b[1]) - intersection)
+    return float(intersection / union) if union > 0 else 0.0
+
+
+class TimestampGate:
+    """Drop out-of-order capture samples; round unique samples up to unique ms."""
+    def __init__(self):
+        self.last_capture = -math.inf
+        self.last_ms = -1
+
+    def accept(self, timestamp: float) -> int | None:
+        if not math.isfinite(timestamp) or timestamp <= self.last_capture:
+            return None
+        self.last_capture = timestamp
+        self.last_ms = max(self.last_ms + 1, int(timestamp * 1000))
+        return self.last_ms
+
+
+class HandTracker:
+    def __init__(self, config: Config):
+        self.config = config
+        self.centroid = None
+        self.invalid_since = None
+        self.last_timestamp = None
+        self.tip_offset = None
+        self.tip_timestamp = None
+        self.tip_index = None
+
+    def invalid(self, reason: Reason, timestamp: float, now: float) -> TrackResult:
+        if self.invalid_since is None:
+            self.invalid_since = now
+        if reason in (Reason.NO_HAND, Reason.STALE, Reason.HIJACK_OVERLAP) or (now - self.invalid_since) * 1000 >= self.config.lock_release_ms:
+            self.centroid = None
+            self.tip_offset = self.tip_timestamp = self.tip_index = None
+        return TrackResult(False, reason, None, 0.0, math.inf, timestamp)
+
+    def update(self, detections: list[Detection], timestamp: float, now: float) -> TrackResult:
+        c = self.config
+        previous = self.last_timestamp
+        if not math.isfinite(timestamp) or not math.isfinite(now):
+            # Do not poison the last good timestamp with NaN/inf input.
+            return TrackResult(False, Reason.STALE, None, 0.0, math.inf, timestamp)
+        if previous is not None and timestamp <= previous:
+            return self.invalid(Reason.STALE, timestamp, now)
+        self.last_timestamp = timestamp
+        if now < timestamp or (now - timestamp) * 1000 > c.stale_ms:
+            return self.invalid(Reason.STALE, timestamp, now)
+        if previous is not None and (timestamp - previous) * 1000 > c.stale_ms:
+            # Even a fresh new frame cannot bridge a processing/capture outage.
+            return self.invalid(Reason.STALE, timestamp, now)
+        # If no callbacks occurred during a long invalid period, expire before selection.
+        if self.invalid_since is not None and (now - self.invalid_since) * 1000 >= c.lock_release_ms:
+            self.centroid = None
+            self.tip_offset = self.tip_timestamp = self.tip_index = None
+        if not detections:
+            return self.invalid(Reason.NO_HAND, timestamp, now)
+        usable = [d for d in detections if d.landmarks.ndim == 2 and
+                  d.landmarks.shape[0] == c.landmark_count and d.landmarks.shape[1] >= 2 and
+                  np.isfinite(d.landmarks).all()]
+        if not usable:
+            return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+
+        def center(d):
+            return (d.landmarks[c.wrist, :2] + d.landmarks[c.middle_mcp, :2]) / 2
+
+        if self.centroid is None:
+            confident = [d for d in usable if math.isfinite(d.confidence) and d.confidence >= c.confidence]
+            if not confident:
+                return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+            hand = next((d for d in confident if d.handedness == c.preferred_handedness), confident[0])
+        else:
+            hand = min(usable, key=lambda d: np.linalg.norm(center(d) - self.centroid))
+            # Use inter-frame dt, not time since last successful lock: invalid samples
+            # must not accumulate a growing identity-switch allowance.
+            dt = (timestamp - previous) if previous is not None else 1 / c.reference_fps
+            if np.linalg.norm(center(hand) - self.centroid) > c.max_jump * dt * c.reference_fps:
+                return self.invalid(Reason.JUMP, timestamp, now)
+        if not math.isfinite(hand.confidence) or hand.confidence < c.confidence:
+            return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+        if self.centroid is None:
+            self.centroid = center(hand).copy()
+        if any(d is not hand and bbox_iou(hand.bbox, d.bbox) > c.hijack_iou for d in usable):
+            return self.invalid(Reason.HIJACK_OVERLAP, timestamp, now)
+        lm = hand.landmarks[:, :2]
+        scale = float(np.linalg.norm(lm[c.middle_mcp] - lm[c.wrist]))
+        if scale <= np.finfo(float).eps:
+            return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+        selected = c.fingers[c.pen_finger]
+        tip = lm[selected]
+        if np.any(tip < 0) or np.any(tip > 1):
+            return self.invalid(Reason.NO_HAND, timestamp, now)
+        if selected == c.index_tip:
+            if hand.landmarks.shape[1] >= 3 and not np.allclose(hand.landmarks[:, 2], 0):
+                if np.linalg.norm(hand.landmarks[selected, :3] - hand.landmarks[c.wrist, :3]) <= np.linalg.norm(hand.landmarks[c.index_pip, :3] - hand.landmarks[c.wrist, :3]):
+                    return self.invalid(Reason.ANATOMY, timestamp, now)
+            else:
+                if np.linalg.norm(tip - lm[c.wrist]) <= np.linalg.norm(lm[c.index_pip] - lm[c.wrist]):
+                    tip_dir = tip - lm[c.index_pip]
+                    palm_dir = lm[c.middle_mcp] - lm[c.wrist]
+                    if np.dot(tip_dir, palm_dir) <= 0:
+                        return self.invalid(Reason.ANATOMY, timestamp, now)
+        # Anatomical comparison only: translation is removed to distinguish finger
+        # teleportation from whole-hand motion. The OUTPUT remains absolute image XY.
+        offset = (tip - center(hand)) / scale
+        if self.tip_offset is not None and self.tip_index == selected:
+            dt = timestamp - previous if previous is not None else 1 / c.reference_fps
+            allowed = c.max_tip_jump_palm * max(1.0, dt * c.reference_fps)
+            if np.linalg.norm(offset - self.tip_offset) > allowed:
+                return self.invalid(Reason.TIP_JUMP, timestamp, now)
+        ratio = float(np.linalg.norm(lm[c.thumb_tip] - lm[c.index_tip]) / scale)
+        # Index-only tracking: the writing coordinate is ALWAYS landmark 8.
+        # Pinch/gesture may control pen state but never changes the pen coordinate.
+        # All other landmarks are used only for detection, palm scale, anatomy
+        # checks and hand continuity; none may become a fallback pen source.
+        point = lm[c.index_tip]
+        if np.any(point < 0) or np.any(point > 1):
+            return self.invalid(Reason.NO_HAND, timestamp, now)
+        self.centroid = center(hand).copy()
+        self.tip_offset, self.tip_timestamp, self.tip_index = offset.copy(), timestamp, selected
+        self.invalid_since = None
+        return TrackResult(True, Reason.OK, tuple(map(float, point)), scale, ratio, timestamp)
+
+
+class LatestFrameCapture:
+    """The worker owns VideoCapture; the one-slot mailbox drops older frames."""
+    def __init__(self, camera: int, clock=time.monotonic, capture_factory=None, fps=30.0):
+        if capture_factory is None:
+            import cv2
+            def capture_factory(index):
+                cap = cv2.VideoCapture(index, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY)
+                cap.set(cv2.CAP_PROP_FPS, fps)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                return cap
+        self.camera, self.clock, self.factory = camera, clock, capture_factory
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.latest = None
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True, name="airwrite-capture")
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def _run(self):
+        cap = None
+        try:
+            cap = self.factory(self.camera)
+            if not cap.isOpened():
+                raise RuntimeError(f"Cannot open camera {self.camera}")
+            while not self.stop_event.is_set():
+                ok, frame = cap.read()
+                if ok:
+                    # Single mirroring boundary: inference, preview, calibration
+                    # and ink all consume this SAME bathroom-mirror coordinate space.
+                    import cv2
+                    frame = cv2.flip(frame, 1)
+                captured = self.clock()
+                if not ok:
+                    raise RuntimeError("Camera stopped delivering frames")
+                with self.lock:
+                    self.latest = (captured, frame)
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            if cap is not None:
+                cap.release()
+
+    def take(self):
+        with self.lock:
+            frame, self.latest = self.latest, None
+            return frame
+
+    def close(self, timeout: float):
+        self.stop_event.set()
+        self.thread.join(timeout=timeout)
+
+
+class MediaPipeDetector:
+    """Tasks VIDEO adapter. Import lazily so tests/help never require a model."""
+    def __init__(self, config: Config):
+        import mediapipe as mp
+        self.mp = mp
+        self.gate = TimestampGate()
+        options = mp.tasks.vision.HandLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=config.model),
+            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            num_hands=config.num_hands,
+            min_hand_detection_confidence=config.min_detection_confidence,
+            min_hand_presence_confidence=config.min_presence_confidence,
+            min_tracking_confidence=config.min_tracking_confidence,
+        )
+        self.landmarker = mp.tasks.vision.HandLandmarker.create_from_options(options)
+
+    def detect(self, bgr, timestamp: float) -> list[Detection] | None:
+        import cv2
+        ms = self.gate.accept(timestamp)
+        if ms is None:
+            return None
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        result = self.landmarker.detect_for_video(
+            self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb), ms)
+        detections = []
+        for landmarks, categories in zip(result.hand_landmarks, result.handedness):
+            category = max(categories, key=lambda item: item.score) if categories else None
+            # Tasks exposes handedness scores, NOT per-hand presence/tracking scores.
+            # The latter are gated internally by the configured Tasks thresholds.
+            detections.append(Detection(np.array([(p.x, p.y, p.z) for p in landmarks]),
+                                        category.score if category else 0.0,
+                                        physical_handedness(category.category_name) if category else ""))
+        return detections
+
+    def close(self):
+        self.landmarker.close()
+
+
+def physical_handedness(label: str) -> str:
+    """Invert the model label once for the mirrored capture convention."""
+    return {"Left": "Right", "Right": "Left"}.get(label, label)
+
+
+class TrackingWorker:
+    """Bare tracking path: no ActionBus, safety gate, gesture networks or Qt.
+
+    A latest-result mailbox bounds latency. The invalid epoch survives replacement
+    of an invalid result by a valid result before the UI can consume it.
+    """
+    def __init__(self, config: Config):
+        self.config = replace(config)
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.latest = None
+        self.invalid_epoch = 0
+        self.pinch_latch = PinchTrigger(self.config)
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True, name="airwrite-tracking")
+
+    def configure(self, config):
+        with self.lock:
+            self.config = replace(config)
+
+    def publish(self, track, frame, fps):
+        with self.lock:
+            if not track.valid:
+                self.invalid_epoch += 1
+            elif self.config.trigger_mode == "pinch":
+                was_active = self.pinch_latch.active
+                self.pinch_latch.config = self.config
+                if was_active and not self.pinch_latch.update(track.pinch_ratio):
+                    # Preserve release even if this result is overwritten before
+                    # the GUI polls. Conservative recovery requires another OFF/ON.
+                    self.invalid_epoch += 1
+                elif not was_active:
+                    self.pinch_latch.update(track.pinch_ratio)
+            self.latest = (track, frame, fps, self.invalid_epoch)
+
+    def take(self):
+        with self.lock:
+            result, self.latest = self.latest, None
+            return result
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=self.config.capture_join_seconds)
+
+    def _run(self):
+        capture = detector = None
+        try:
+            detector = MediaPipeDetector(self.config)
+            capture = LatestFrameCapture(self.config.camera, fps=self.config.reference_fps).start()
+            tracker = HandTracker(self.config)
+            last = time.monotonic()
+            while not self.stop_event.wait(0.001):
+                if capture.error:
+                    raise RuntimeError(capture.error)
+                packet = capture.take()
+                if packet is None:
+                    continue  # UI has an independent 150 ms watchdog.
+                timestamp, frame = packet
+                with self.lock:
+                    tracker.config = replace(self.config)
+                now = time.monotonic()
+                if (now - timestamp) * 1000 > tracker.config.stale_ms:
+                    result = tracker.invalid(Reason.STALE, timestamp, now)
+                else:
+                    detections = detector.detect(frame, timestamp)
+                    now = time.monotonic()
+                    result = (tracker.invalid(Reason.STALE, timestamp, now) if detections is None
+                              else tracker.update(detections, timestamp, now))
+                self.publish(result, frame, 1 / max(now - last, 1e-9))
+                last = now
+        except Exception as exc:
+            self.error = str(exc)
+            self.publish(TrackResult(False, Reason.NO_HAND, None, 0, math.inf, time.monotonic()), None, 0)
+        finally:
+            if capture is not None:
+                capture.close(self.config.capture_join_seconds)
+            if detector is not None:
+                detector.close()

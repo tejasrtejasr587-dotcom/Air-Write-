@@ -1,0 +1,390 @@
+{
+  "date": "2026-11-18",
+  "archive": ".cleanup-backups/legacy-source-20261118-cc1248d7.zip",
+  "archived_files": 157,
+  "removed": [
+    {
+      "path": "anatomy",
+      "bytes": 241426,
+      "category": "legacy source"
+    },
+    {
+      "path": "arena",
+      "bytes": 36273,
+      "category": "legacy source"
+    },
+    {
+      "path": "board",
+      "bytes": 227655,
+      "category": "legacy source"
+    },
+    {
+      "path": "control",
+      "bytes": 128549,
+      "category": "legacy source"
+    },
+    {
+      "path": "features",
+      "bytes": 59274,
+      "category": "legacy source"
+    },
+    {
+      "path": "models",
+      "bytes": 178133,
+      "category": "legacy source"
+    },
+    {
+      "path": "plugins",
+      "bytes": 24816,
+      "category": "legacy source"
+    },
+    {
+      "path": "sign",
+      "bytes": 243822,
+      "category": "legacy source"
+    },
+    {
+      "path": "train",
+      "bytes": 110517,
+      "category": "legacy source"
+    },
+    {
+      "path": "ui",
+      "bytes": 129753,
+      "category": "legacy source"
+    },
+    {
+      "path": "utils",
+      "bytes": 134993,
+      "category": "legacy source"
+    },
+    {
+      "path": "scripts",
+      "bytes": 37002,
+      "category": "legacy source"
+    },
+    {
+      "path": "packaging",
+      "bytes": 2997,
+      "category": "legacy source"
+    },
+    {
+      "path": "configs",
+      "bytes": 26298,
+      "category": "legacy source"
+    },
+    {
+      "path": "data\\augmentation.py",
+      "bytes": 6034,
+      "category": "legacy source"
+    },
+    {
+      "path": "data\\dataset.py",
+      "bytes": 9573,
+      "category": "legacy source"
+    },
+    {
+      "path": "data\\__init__.py",
+      "bytes": 970,
+      "category": "legacy source"
+    },
+    {
+      "path": "data\\datasets",
+      "bytes": 98214,
+      "category": "legacy source"
+    },
+    {
+      "path": "data\\preprocessing",
+      "bytes": 41584,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\_schema.py",
+      "bytes": 870,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\_operations.py",
+      "bytes": 6175,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\_migration.py",
+      "bytes": 2605,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\_meta.py",
+      "bytes": 559,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\_load_save.py",
+      "bytes": 2882,
+      "category": "legacy source"
+    },
+    {
+      "path": "profiles\\profile.py",
+      "bytes": 3093,
+      "category": "legacy source"
+    },
+    {
+      "path": "core\\action_bus.py",
+      "bytes": 8621,
+      "category": "legacy source"
+    },
+    {
+      "path": "core\\mode_manager.py",
+      "bytes": 5153,
+      "category": "legacy source"
+    },
+    {
+      "path": "core\\pipeline.py",
+      "bytes": 16954,
+      "category": "legacy source"
+    },
+    {
+      "path": "core\\safety.py",
+      "bytes": 11402,
+      "category": "legacy source"
+    },
+    {
+      "path": "web_app.py",
+      "bytes": 45721,
+      "category": "legacy source"
+    },
+    {
+      "path": "realtime.py",
+      "bytes": 19514,
+      "category": "legacy source"
+    },
+    {
+      "path": "record.py",
+      "bytes": 7399,
+      "category": "legacy source"
+    },
+    {
+      "path": "train.py",
+      "bytes": 13998,
+      "category": "legacy source"
+    },
+    {
+      "path": "eval.py",
+      "bytes": 9914,
+      "category": "legacy source"
+    },
+    {
+      "path": "export.py",
+      "bytes": 7217,
+      "category": "legacy source"
+    },
+    {
+      "path": "verify_candidates.py",
+      "bytes": 2019,
+      "category": "legacy source"
+    },
+    {
+      "path": "baseline_metrics.py",
+      "bytes": 1067,
+      "category": "legacy source"
+    },
+    {
+      "path": "feedback.py",
+      "bytes": 5632,
+      "category": "legacy source"
+    },
+    {
+      "path": "personalization_bounds.py",
+      "bytes": 3153,
+      "category": "legacy source"
+    },
+    {
+      "path": "personalization_params.py",
+      "bytes": 5211,
+      "category": "legacy source"
+    },
+    {
+      "path": ".fix_app.py",
+      "bytes": 26,
+      "category": "legacy source"
+    },
+    {
+      "path": ".fix_quotes.py",
+      "bytes": 683,
+      "category": "legacy source"
+    },
+    {
+      "path": ".fix2.py",
+      "bytes": 1589,
+      "category": "legacy source"
+    },
+    {
+      "path": ".tmp_script.py",
+      "bytes": 172,
+      "category": "legacy source"
+    },
+    {
+      "path": "test_calibration.py",
+      "bytes": 1616,
+      "category": "legacy source"
+    },
+    {
+      "path": "test_cameras.py",
+      "bytes": 317,
+      "category": "legacy source"
+    },
+    {
+      "path": "test_features.py",
+      "bytes": 1509,
+      "category": "legacy source"
+    },
+    {
+      "path": "test_profile.py",
+      "bytes": 1337,
+      "category": "legacy source"
+    },
+    {
+      "path": "test_profile2.py",
+      "bytes": 2266,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_anatomy.py",
+      "bytes": 7460,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_board.py",
+      "bytes": 3958,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_pipeline.py",
+      "bytes": 7724,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_sign.py",
+      "bytes": 7711,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_train.py",
+      "bytes": 5952,
+      "category": "legacy source"
+    },
+    {
+      "path": "tests\\test_ui_plugins.py",
+      "bytes": 2550,
+      "category": "legacy source"
+    },
+    {
+      "path": "package.json",
+      "bytes": 649,
+      "category": "legacy source"
+    },
+    {
+      "path": "package-lock.json",
+      "bytes": 25454,
+      "category": "legacy source"
+    },
+    {
+      "path": "run_medical_viewer.bat",
+      "bytes": 350,
+      "category": "legacy source"
+    },
+    {
+      "path": "run_webcam.bat",
+      "bytes": 549,
+      "category": "legacy source"
+    },
+    {
+      "path": "node_modules",
+      "bytes": 35701572,
+      "category": "generated dependencies"
+    },
+    {
+      "path": ".venv",
+      "bytes": 2042189070,
+      "category": "generated dependencies"
+    },
+    {
+      "path": "__pycache__",
+      "bytes": 127088,
+      "category": "generated cache"
+    },
+    {
+      "path": ".pytest_cache",
+      "bytes": 24470,
+      "category": "generated cache"
+    },
+    {
+      "path": "core\\__pycache__",
+      "bytes": 112007,
+      "category": "generated cache"
+    },
+    {
+      "path": "data\\__pycache__",
+      "bytes": 42229,
+      "category": "generated cache"
+    },
+    {
+      "path": "profiles\\__pycache__",
+      "bytes": 13864,
+      "category": "generated cache"
+    },
+    {
+      "path": "airwrite\\__pycache__",
+      "bytes": 163839,
+      "category": "generated cache"
+    },
+    {
+      "path": "tests\\__pycache__",
+      "bytes": 200956,
+      "category": "generated cache"
+    },
+    {
+      "path": "tests\\airwrite\\__pycache__",
+      "bytes": 257737,
+      "category": "generated cache"
+    },
+    {
+      "path": "con",
+      "bytes": 0,
+      "category": "empty artifact"
+    },
+    {
+      "path": "calibration",
+      "bytes": 0,
+      "category": "empty directory"
+    },
+    {
+      "path": "profiles",
+      "bytes": 0,
+      "category": "empty directory"
+    }
+  ],
+  "removed_bytes": 2080821746.0,
+  "preserved": [
+    "assets/hand_landmarker.task",
+    "data/notes",
+    "tests/airwrite/sequences",
+    "my_setup.json if present",
+    "airwrite-config.json if present",
+    "workspace/tool settings",
+    "external Python 3.11 installation"
+  ],
+  "verification": {
+    "python": "3.11",
+    "tests_passed": 70,
+    "entry_points": [
+      "main.py --help",
+      "run_localhost_web.bat --help"
+    ],
+    "synthetic_filter_beta": 0.02,
+    "synthetic_jitter_reduction_percent": 64.493322,
+    "synthetic_mean_lag_px": 5.264066,
+    "model_sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
+    "real_camera_fps_measured": false
+  }
+}
