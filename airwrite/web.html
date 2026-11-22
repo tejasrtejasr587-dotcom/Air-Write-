@@ -9,6 +9,14 @@
 .writing-column{min-width:0;display:flex;flex-direction:column;gap:16px}.profile-panel{margin:0 0 22px;padding:18px 20px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:16px 30px}.profile-title{font-size:14px;margin:0 0 3px}.supporting{font-size:12px;color:var(--muted);margin:0}.profile-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px}.profile-controls .field{margin:0}.field input{width:100%;min-width:0;border:1px solid var(--line);background:white;border-radius:6px;padding:8px 10px;color:var(--ink)}.create-row{display:flex;gap:7px}.create-row button{font-size:12px;padding:8px 12px;white-space:nowrap}.folder-row{grid-column:1/-1;display:flex;align-items:baseline;gap:9px;min-width:0;border-top:1px solid var(--line);padding-top:12px;font-size:11px;color:var(--muted)}.folder-row span{flex-shrink:0}.folder-row code{overflow-wrap:anywhere;color:#4d685b;user-select:all;font:11px/1.6 ui-monospace,Consolas,monospace}.profile-rule{margin-top:8px;font-size:11px;color:#6d7c6c}.practice-panel{padding:18px 20px}.practice-top{display:flex;justify-content:space-between;align-items:start;gap:15px}.practice-top h2{font-size:15px;line-height:1.4;margin:0 0 3px}.practice-steps{display:flex;flex-wrap:wrap;gap:7px;list-style:none;margin:15px 0;padding:0;font-size:11px}.practice-steps li{border:1px solid var(--line);border-radius:5px;padding:4px 9px;color:var(--muted)}.practice-steps li.active{color:#214e3f;background:#e2eee5;border-color:#9ab8a3;font-weight:650}.practice-body{display:grid;grid-template-columns:minmax(180px,1fr) minmax(200px,1fr);gap:20px;align-items:center}.practice-reference{background:#f0f4ee;border:1px solid #dde6da;border-radius:8px;min-height:135px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 16px}.practice-reference svg{width:100%;height:130px;display:block}.practice-target-text{font:36px/1.3 Georgia,serif;text-align:center;overflow-wrap:anywhere;max-width:100%;margin:6px 0}.practice-target-text.sentence{font-size:23px}.practice-target-name{font-size:12px;text-align:center;line-height:1.5;color:#516b5a}.practice-progress{font-size:11px;color:var(--muted);margin:0 0 7px}.practice-guidance{font-size:13px;line-height:1.7;margin:0 0 9px}.practice-count{font-size:12px;font-weight:600;margin:0 0 12px}.practice-actions{display:flex;gap:7px;flex-wrap:wrap}.practice-actions button{font-size:12px;padding:8px 11px}.practice-state{font-size:11px;color:#6d7c6c;margin-top:10px}.practice-state.recording{color:#286246}.practice-suggestion{border-top:1px solid var(--line);margin-top:15px;padding-top:12px;font-size:12px;color:#486652}.practice-empty{margin-top:12px;font-size:12px;color:#627466}.practice-top button{font-size:12px;white-space:nowrap}.profile-panel:focus-within{border-color:#b4c9b7}@media(max-width:1100px){.profile-panel{grid-template-columns:1fr}.practice-body{grid-template-columns:1fr}.practice-reference{min-height:110px}.practice-reference svg{height:110px}}@media(max-width:740px){.profile-panel{padding:15px;margin-bottom:16px;gap:12px}.profile-controls{grid-template-columns:1fr}.practice-panel{padding:15px}.practice-top{flex-wrap:wrap}.practice-body{grid-template-columns:minmax(130px,1fr) minmax(150px,1fr);gap:13px}.folder-row{flex-direction:column;gap:3px}.practice-target-text{font-size:30px}.practice-target-text.sentence{font-size:21px}.canvas-bar .actions{flex-wrap:wrap}}@media(max-width:480px){.practice-body{grid-template-columns:1fr}.sidebar{grid-template-columns:1fr}.practice-steps{gap:4px}.practice-steps li{padding:4px 6px}.profile-rule{max-width:35ch}.canvas-footer{flex-wrap:wrap}}
 .tuning-row{grid-column:1/-1;border-top:1px solid var(--line);padding-top:13px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:10px 30px}.tuning-row h3{font-size:12px;margin:0 0 4px}.tuning-row p{font-size:11px;color:var(--muted);margin:0;max-width:65ch}.tuning-actions{display:flex;gap:7px;align-items:start;flex-wrap:wrap}.tuning-actions button{font-size:12px;padding:8px 11px}.tuning-message{grid-column:1/-1;font-size:12px;color:#486652;white-space:pre-line}.practice-samples{font-size:11px;color:var(--muted);margin:-7px 0 12px}@media(max-width:1100px){.tuning-row{grid-template-columns:1fr}}
 .line-tools{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--paper)}.line-tools button,.line-tools select{font-size:12px;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}.line-tools button[aria-pressed=true]{background:var(--wash);color:var(--green)}.line-tools label{font-size:12px;color:var(--muted)}.canvas-area{min-height:0}.canvas-area canvas{display:block;width:100%;height:auto}
+.segmented{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:white}
+.segmented button{border:none;border-radius:0;padding:5px 10px;font-size:12px;background:transparent;color:var(--muted);border-right:1px solid var(--line)}
+.segmented button:last-child{border-right:none}
+.segmented button[aria-pressed=true]{background:var(--wash);color:var(--green);font-weight:650}
+.recognizer-badge{font-size:11px;color:#a24437;background:#faefeb;border:1px solid #f2d2ca;padding:2px 7px;border-radius:4px;margin-left:auto}
+.word-editor{position:absolute;z-index:20;background:white;border:1px solid var(--green);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,0.15);padding:4px 6px;display:flex;gap:4px}
+.word-editor input{font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:4px;outline:none;width:130px}
+.word-editor button{font-size:11px;padding:3px 7px}
 </style>
 </head>
 <body>
@@ -36,7 +44,8 @@
 <section class="panel" aria-label="Writing canvas">
 <div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
 <div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="commitWord" hidden>Commit Word</button></div>
-<div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
+<div class="line-tools" role="group" aria-label="Dual-view display mode"><label>View</label><div class="segmented" role="radiogroup" aria-label="View mode"><button id="viewInk" aria-pressed="true" data-mode="INK">Ink</button><button id="viewFont" aria-pressed="false" data-mode="FONT">Font</button><button id="viewCompare" aria-pressed="false" data-mode="COMPARE">Compare</button><button id="viewOverlay" aria-pressed="false" data-mode="OVERLAY">Overlay</button></div><label for="fontSelect">Font</label><select id="fontSelect"><option value="Caveat">Caveat (Handwriting)</option><option value="Lato">Lato (Sans)</option><option value="Open Sans">Open Sans</option><option value="sans-serif">System Sans</option></select><span id="recognizerBadge" class="recognizer-badge" hidden></span></div>
+<div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div id="wordEditor" class="word-editor" hidden><input id="wordInput" type="text" autocomplete="off" placeholder="Edit word…"><button id="wordSave" class="primary">Save</button><button id="wordCancel" class="quiet">Cancel</button></div><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
 <div class="canvas-footer"><span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span><span><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span></div>
 </section>
 </div>
@@ -48,7 +57,7 @@
 </aside>
 </div>
 <div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
-<div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
+<div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
 <script>
@@ -170,9 +179,269 @@ function renderPractice(s){
  const suggestion=typeof p.suggestion==='string'?p.suggestion:p.suggestion?.message;
  if(suggestion){$('practiceSuggestion').textContent=suggestion;$('practiceSuggestion').hidden=false}
 }
-const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0;
-function mark(ctx,s,color){const p=s.display_points;if(!p.length)return;ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=s.width;ctx.lineCap=ctx.lineJoin='round';ctx.beginPath();if(s.is_dot){ctx.arc(...p[0],s.width/2,0,Math.PI*2);ctx.fill()}else{ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.stroke()}}
-function renderInk(s){const surface=$('ink');if(s.ink!==null){inkLayer.width=surface.width=s.width;inkLayer.height=surface.height=s.height;const ctx=inkLayer.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,s.width,s.height);if(s.align){if(s.mode==='snap'){ctx.fillStyle='#f4f7f3';ctx.fillRect(0,0,s.width,s.height*.25);ctx.fillStyle='#586f60';ctx.font='12px system-ui';ctx.fillText('SENTENCE LINE',16,20);ctx.fillText('WORD PAD',16,s.height*.25+22)}for(const [y,dash] of [[s.baseline,[]],[s.baseline-s.x_height,[6,6]]]){ctx.setLineDash(dash);ctx.strokeStyle='#aec4b7';ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(s.width,y);ctx.stroke()}ctx.setLineDash([])}for(const stroke of s.ink)mark(ctx,stroke,s.ink_color);inkRevision=s.ink_revision}const ctx=surface.getContext('2d');ctx.drawImage(inkLayer,0,0);if(s.active)mark(ctx,s.active,s.ink_color);if(s.cursor){ctx.beginPath();ctx.arc(...s.cursor,6,0,Math.PI*2);ctx.strokeStyle='#a07752';ctx.lineWidth=1;ctx.stroke()}}
+const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0,cachedStrokes=[];
+const layoutCache=new Map();
+const fontMetricsCache={};
+let editingWordId=null;
+
+function mark(ctx,s,color,alpha=1.0){
+ const p=s.display_points;if(!p.length)return;
+ ctx.save();
+ if(alpha<1.0)ctx.globalAlpha=alpha;
+ ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=s.width;ctx.lineCap=ctx.lineJoin='round';ctx.beginPath();
+ if(s.is_dot){ctx.arc(...p[0],s.width/2,0,Math.PI*2);ctx.fill()}
+ else{ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.stroke()}
+ ctx.restore();
+}
+
+function getFontScaleRatio(fontFamily){
+ if(!fontMetricsCache[fontFamily]){
+  const refPx=200;
+  const off=document.createElement('canvas');
+  const octx=off.getContext('2d');
+  octx.font=`${refPx}px "${fontFamily}", sans-serif`;
+  const m=octx.measureText('x');
+  const ascent=m.actualBoundingBoxAscent||100;
+  fontMetricsCache[fontFamily]=ascent/refPx;
+ }
+ return fontMetricsCache[fontFamily];
+}
+
+function getWordLayout(wordId, text, fontFamily, xHeightPx, inkWidthPx, baselineY, leftX, config){
+ const key=`${wordId}:${text}:${fontFamily}:${xHeightPx.toFixed(1)}:${inkWidthPx.toFixed(1)}`;
+ if(layoutCache.has(key))return layoutCache.get(key);
+ const ratio=getFontScaleRatio(fontFamily);
+ const fontPx=xHeightPx/ratio;
+ const off=document.createElement('canvas');
+ const octx=off.getContext('2d');
+ octx.font=`${fontPx}px "${fontFamily}", sans-serif`;
+ const naturalAdv=octx.measureText(text).width;
+ const nChars=text.length;
+ let trackingPx=0, offsetX=0;
+ const minEm=config?.tracking_min_em??-0.04;
+ const maxEm=config?.tracking_max_em??0.25;
+ const alignment=config?.alignment??'center';
+
+ if(nChars<=1){
+  trackingPx=0;
+  offsetX=(inkWidthPx-naturalAdv)/2.0;
+ }else{
+  const gap=inkWidthPx-naturalAdv;
+  const rawTracking=gap/(nChars-1);
+  trackingPx=Math.max(minEm*fontPx, Math.min(rawTracking, maxEm*fontPx));
+  const totalW=naturalAdv+trackingPx*(nChars-1);
+  if(totalW<inkWidthPx){
+   offsetX=alignment==='center'?(inkWidthPx-totalW)/2.0:0;
+  }else{
+   offsetX=0;
+  }
+ }
+ const layout={wordId, text, fontFamily, fontPx, trackingPx, offsetX:leftX+offsetX, baselineY};
+ layoutCache.set(key, layout);
+ return layout;
+}
+
+function drawFontGlyphs(ctx, layout, color='#223b37'){
+ ctx.save();
+ ctx.font=`${layout.fontPx}px "${layout.fontFamily}", sans-serif`;
+ ctx.textBaseline='alphabetic';
+ ctx.fillStyle=color;
+ if('letterSpacing' in ctx && typeof ctx.letterSpacing==='string'){
+  ctx.letterSpacing=`${layout.trackingPx}px`;
+  ctx.fillText(layout.text, layout.offsetX, layout.baselineY);
+ }else{
+  let curX=layout.offsetX;
+  for(let i=0;i<layout.text.length;i++){
+   const ch=layout.text[i];
+   ctx.fillText(ch, curX, layout.baselineY);
+   curX+=ctx.measureText(ch).width+layout.trackingPx;
+  }
+ }
+ ctx.restore();
+}
+
+function drawWordBadge(ctx, geom, status){
+ ctx.save();
+ const [l,t]=geom.bbox;
+ ctx.font='10px system-ui,sans-serif';
+ if(status==='PENDING'){
+  ctx.fillStyle='#69806e';ctx.beginPath();ctx.arc(l+6,t+6,3,0,Math.PI*2);ctx.fill();
+ }else if(status==='LOW_CONFIDENCE'){
+  ctx.fillStyle='#b87a32';ctx.fillText('low conf',l,t-3);
+ }else if(status==='FAILED'||status==='UNAVAILABLE'){
+  ctx.fillStyle='#9e4536';ctx.fillText(status==='FAILED'?'failed':'unavailable',l,t-3);
+ }
+ ctx.restore();
+}
+
+function renderCanvasContent(ctx, s, mode, isExport=false){
+ ctx.fillStyle='#fff';
+ ctx.fillRect(0,0,s.width,s.height);
+
+ if(!isExport && s.align){
+  if(s.mode==='snap'){
+   ctx.fillStyle='#f4f7f3';ctx.fillRect(0,0,s.width,s.height*.25);
+   ctx.fillStyle='#586f60';ctx.font='12px system-ui';
+   ctx.fillText('SENTENCE LINE',16,20);
+   ctx.fillText('WORD PAD',16,s.height*.25+22);
+  }
+  for(const [y,dash] of [[s.baseline,[]],[s.baseline-s.x_height,[6,6]]]){
+   ctx.setLineDash(dash);ctx.strokeStyle='#aec4b7';
+   ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(s.width,y);ctx.stroke();
+  }
+  ctx.setLineDash([]);
+ }
+
+ const strokes = s.ink !== null ? s.ink : cachedStrokes;
+ const wordGeoms = s.word_geometries || {};
+ const recStates = s.recognition_states || {};
+ const fontEligible = new Set();
+ const thresh = s.typography_config?.confidence_threshold ?? 0.75;
+ const fontFamily = s.typography_config?.font_family || 'Caveat';
+
+ for(const [widStr, st] of Object.entries(recStates)){
+  const wid = Number(widStr);
+  if(st.user_edited || (st.status === 'OK' && (st.confidence ?? 0) >= thresh)){
+   fontEligible.add(wid);
+  }
+ }
+
+ if(mode === 'INK'){
+  for(const stroke of strokes) mark(ctx, stroke, s.ink_color);
+ }else if(mode === 'FONT'){
+  for(const stroke of strokes){
+   if(stroke.word_id === null || !fontEligible.has(stroke.word_id)){
+    mark(ctx, stroke, s.ink_color);
+   }
+  }
+  for(const wid of fontEligible){
+   const geom = wordGeoms[wid], st = recStates[wid];
+   if(geom && st && st.text){
+    const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
+    drawFontGlyphs(ctx, layout, s.ink_color);
+   }
+  }
+  if(!isExport){
+   for(const [widStr, st] of Object.entries(recStates)){
+    const wid = Number(widStr);
+    if(!fontEligible.has(wid) && wordGeoms[wid]){
+     drawWordBadge(ctx, wordGeoms[wid], st.status);
+    }
+   }
+  }
+ }else if(mode === 'OVERLAY'){
+  const alpha = s.typography_config?.overlay_ink_opacity ?? 0.35;
+  for(const stroke of strokes) mark(ctx, stroke, s.ink_color, alpha);
+  for(const wid of fontEligible){
+   const geom = wordGeoms[wid], st = recStates[wid];
+   if(geom && st && st.text){
+    const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
+    drawFontGlyphs(ctx, layout, s.ink_color);
+   }
+  }
+ }else if(mode === 'COMPARE'){
+  for(const stroke of strokes) mark(ctx, stroke, s.ink_color);
+  for(const wid of fontEligible){
+   const geom = wordGeoms[wid], st = recStates[wid];
+   if(geom && st && st.text){
+    const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px * 0.8, geom.ink_width_px, geom.baseline_y + (geom.x_height_px * 0.4), geom.bbox[0], s.typography_config);
+    drawFontGlyphs(ctx, layout, '#1f4c3e');
+   }
+  }
+ }
+}
+
+function renderInk(s){
+ const surface=$('ink');
+ if(s.ink!==null) cachedStrokes=s.ink;
+ const mode=s.view_mode||'INK';
+
+ inkLayer.width=surface.width=s.width;
+ inkLayer.height=surface.height=s.height;
+ const ictx=inkLayer.getContext('2d');
+ renderCanvasContent(ictx, s, mode, false);
+
+ if(s.ink!==null) inkRevision=s.ink_revision;
+
+ const ctx=surface.getContext('2d');
+ ctx.drawImage(inkLayer,0,0);
+ if(s.active) mark(ctx,s.active,s.ink_color);
+ if(s.cursor){
+  ctx.beginPath();ctx.arc(...s.cursor,6,0,Math.PI*2);
+  ctx.strokeStyle='#a07752';ctx.lineWidth=1;ctx.stroke();
+ }
+}
+
+function showWordEditor(wordId, geom, clickX, clickY){
+ editingWordId = wordId;
+ const editor = $('wordEditor');
+ const input = $('wordInput');
+ const currentText = state?.recognition_states?.[wordId]?.text || '';
+ input.value = currentText;
+ const parentRect = editor.parentElement.getBoundingClientRect();
+ editor.style.left = Math.max(8, Math.min(clickX - parentRect.left - 60, parentRect.width - 240)) + 'px';
+ editor.style.top = Math.max(8, Math.min(clickY - parentRect.top - 20, parentRect.height - 40)) + 'px';
+ editor.hidden = false;
+ input.focus();
+ input.select();
+}
+
+function hideWordEditor(){
+ editingWordId = null;
+ $('wordEditor').hidden = true;
+}
+
+async function loadAvailableFonts(){
+ try{
+  const res = await fetch('/api/fonts');
+  if(res.ok){
+   const data = await res.json();
+   if(Array.isArray(data.fonts)){
+    for(const f of data.fonts){
+     try{
+      const font = new FontFace(f.family, `url(/assets/fonts/${f.filename})`);
+      await font.load();
+      document.fonts.add(font);
+     }catch(err){}
+    }
+   }
+  }
+ }catch(err){}
+}
+loadAvailableFonts();
+
+$('wordSave').onclick = () => {
+ if(editingWordId !== null){
+  const text = $('wordInput').value.trim();
+  safeCommand('edit_word_text', { word_id: editingWordId, text });
+ }
+ hideWordEditor();
+};
+$('wordCancel').onclick = hideWordEditor;
+$('wordInput').onkeydown = (e) => {
+ if(e.key === 'Enter'){ $('wordSave').click(); e.preventDefault(); }
+ else if(e.key === 'Escape'){ hideWordEditor(); e.preventDefault(); }
+};
+
+$('ink').addEventListener('click', (e) => {
+ if (!state || !state.word_geometries) return;
+ const mode = state.view_mode || 'INK';
+ if (mode === 'INK') return;
+ const rect = $('ink').getBoundingClientRect();
+ const scaleX = $('ink').width / rect.width;
+ const scaleY = $('ink').height / rect.height;
+ const x = (e.clientX - rect.left) * scaleX;
+ const y = (e.clientY - rect.top) * scaleY;
+
+ for (const [wid, geom] of Object.entries(state.word_geometries)) {
+  const [l, t, r, b] = geom.bbox;
+  if (x >= l - 8 && x <= r + 8 && y >= t - 8 && y <= b + 8) {
+   showWordEditor(Number(wid), geom, e.clientX, e.clientY);
+   return;
+  }
+ }
+ hideWordEditor();
+});
 function updatePreview(s){const img=$('preview');img.hidden=!s.preview;if(!s.preview||previewBusy||performance.now()-lastPreview<125)return;previewBusy=true;lastPreview=performance.now();img.onload=img.onerror=()=>{previewBusy=false};img.src=s.preview+'?t='+Date.now()}
 async function readState(){const request=++stateRequest;const response=await fetch('/api/state?revision='+encodeURIComponent(inkRevision),{cache:'no-store'});if(!response.ok)throw new Error('Local server unavailable');const s=await response.json();if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s)}return s}
 async function profileCommand(action,extra){
@@ -195,6 +464,21 @@ function render(s){
  $('start').textContent=s.enabled?'Stop camera':'Start camera';
  $('start').classList.toggle('primary',!s.enabled);
  renderInk(s);$('align').setAttribute('aria-pressed',String(s.align));setText('align','Single-Line Align: '+(s.align?'ON':'OFF'));$('lineMode').value=s.mode;$('commitWord').hidden=!s.align||s.mode!=='snap';for(const id of ['align','alignNow','lineMode','commitWord'])$(id).disabled=!!s.practice||!!(s.owner&&s.owner!==client);
+ const vmode=(s.view_mode||'INK').toUpperCase();
+ for(const m of ['Ink','Font','Compare','Overlay']){
+  const btn=$('view'+m);
+  if(btn){btn.setAttribute('aria-pressed',String(vmode===m.toUpperCase()));btn.disabled=!!s.practice||!!(s.owner&&s.owner!==client)}
+ }
+ if(s.typography_config?.font_family&&document.activeElement!==$('fontSelect')){
+  $('fontSelect').value=s.typography_config.font_family;
+ }
+ $('fontSelect').disabled=!!s.practice||!!(s.owner&&s.owner!==client);
+ if(s.recognizer&&!s.recognizer.available&&vmode==='FONT'){
+  setText('recognizerBadge','recognizer unavailable: '+s.recognizer.reason);
+  $('recognizerBadge').hidden=false;
+ }else{
+  $('recognizerBadge').hidden=true;
+ }
  $('empty').hidden=s.strokes>0||s.state==='WRITING'||s.enabled;
  updatePreview(s);setText('timing',s.camera_ready?`Inference ${s.inference_ms} ms · Lock wait ${s.lock_wait_ms} ms`:'Start the camera to measure tracking.');$('measure').disabled=!s.camera_ready||!!measurement;if(measurement){if(!s.camera_ready)measurement.interrupted=true;else{measurement.polls++;measurement.stale+=Number(s.reason==='STALE');if(s.latency_ms!==null)measurement.ages.push(s.latency_ms);if(s.state==='WRITING')measurement.writing++}}
  $('cameraPlaceholder').hidden=!!s.preview;
@@ -227,7 +511,20 @@ async function refresh(){
  setTimeout(refresh,delay);
 }
 async function heartbeat(){if(document.visibilityState==='visible'&&state?.owner===client)await safeCommand('heartbeat');setTimeout(heartbeat,heartbeatMs)}
-async function save(){if(state?.practice)return;try{await command('save');const a=document.createElement('a');a.href='/api/ink.png';a.download='airwriting.png';a.click()}catch{}}
+async function save(inkOnly=false){
+ if(state?.practice)return;
+ try{
+  await command('save');
+  const exportCanvas=document.createElement('canvas');
+  exportCanvas.width=state.width;exportCanvas.height=state.height;
+  const ectx=exportCanvas.getContext('2d');
+  renderCanvasContent(ectx,state,inkOnly?'INK':(state.view_mode||'INK'),true);
+  const a=document.createElement('a');
+  a.href=exportCanvas.toDataURL('image/png');
+  a.download=inkOnly?'airwriting-ink.png':'airwriting.png';
+  a.click();
+ }catch(err){}
+}
 function pause(){if(state?.practice&&!state.practice.recording)return;safeCommand(state?.state==='PAUSED'?'resume':'pause')}
 function calibrate(){if(state?.practice)return;resetCorners();safeCommand(state?.calibrating?'calibration_cancel':'calibrate')}
 $('start').onclick=()=>{held=false;resetCorners();safeCommand(state?.enabled?'stop':'start')};
@@ -235,7 +532,12 @@ $('pause').onclick=pause;$('calibrate').onclick=calibrate; $('calibrationNext').
 for(const action of ['undo','redo','clear'])$(action).onclick=()=>safeCommand(action);
 let measurement=null;
 $('measure').onclick=()=>{if(!state?.camera_ready||measurement)return;const start=performance.now(),first=state.frame_count;measurement={ages:[],polls:0,stale:0,writing:0,interrupted:false};$('measure').disabled=true;setText('measurement','Write normally for 10 seconds…');setTimeout(async()=>{try{const s=await readState();const m=measurement;m.ages.sort((a,b)=>a-b);const at=q=>m.ages[Math.floor((m.ages.length-1)*q)];setText('measurement',m.interrupted||!m.ages.length?'Camera interrupted. Start a new measurement.':`${((s.frame_count-first)*1000/(performance.now()-start)).toFixed(1)} tracking fps · frame age ${at(.5)} ms median / ${at(.95)} ms p95 · ${m.stale}/${m.polls} stale polls · ${m.writing} writing polls`)}catch{setText('measurement','Measurement interrupted: no server connection.')}finally{measurement=null;$('measure').disabled=!state?.camera_ready}},10000)};
-$('save').onclick=save;
+$('save').onclick=()=>save(false);
+for(const m of ['Ink','Font','Compare','Overlay']){
+ const btn=$('view'+m);
+ if(btn)btn.onclick=()=>safeCommand('view_mode',{mode:m.toUpperCase()});
+}
+$('fontSelect').onchange=()=>safeCommand('typography_settings',{font_family:$('fontSelect').value});
 $('align').onclick=()=>safeCommand('align_toggle');$('alignNow').onclick=()=>safeCommand('align_now');$('lineMode').onchange=()=>safeCommand('line_mode',{mode:$('lineMode').value});$('commitWord').onclick=()=>safeCommand('commit_word');
 $('trigger').onchange=()=>{held=false;safeCommand('settings',{trigger_mode:$('trigger').value})};
 $('finger').onchange=()=>safeCommand('settings',{pen_finger:$('finger').value});
@@ -258,7 +560,12 @@ document.addEventListener('keydown',event=>{
  if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice)event.shiftKey?calibrate():safeCommand('clear')}
  else if(key==='s'){event.preventDefault();save()}
  else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
- else if(key==='t'&&state&&!state.practice)safeCommand('settings',{trigger_mode:state.trigger==='space'?'pinch':'space'});
+ else if(key==='t'&&state&&!state.practice){
+  const modes=['INK','FONT','COMPARE','OVERLAY'];
+  const cur=(state.view_mode||'INK').toUpperCase();
+  const next=modes[(modes.indexOf(cur)+1)%modes.length];
+  safeCommand('view_mode',{mode:next});
+ }
  else if(key==='escape'&&state?.calibrating){resetCorners();safeCommand('calibration_cancel')}
 });
 document.addEventListener('keyup',event=>{if(event.code==='Space'&&held){held=false;safeCommand('space',{held:false})}});

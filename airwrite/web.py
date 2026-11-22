@@ -22,6 +22,13 @@ from .config import Config
 from core.calibration import CalibrationWizard, CalibrationStep
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
+from core.dual_view import (
+    WindowsInkProvider,
+    TrOCRProvider,
+    RecognitionScheduler,
+    ViewMode,
+)
+from core.typography import TypographyConfig, list_available_fonts
 from .filters import preview_point
 from .session import InkSession
 from .pen_controller import State
@@ -77,12 +84,32 @@ class WebRuntime:
         self.canvases = {}
         self.tip_xy = None
         self.epoch = 0
+
+        self.ink_provider = WindowsInkProvider()
+        ink_avail, _ = self.ink_provider.available()
+        if ink_avail:
+            self.provider = self.ink_provider
+        else:
+            self.trocr_provider = TrOCRProvider()
+            trocr_avail, _ = self.trocr_provider.available()
+            if trocr_avail:
+                self.provider = self.trocr_provider
+            else:
+                self.provider = self.ink_provider
+
+        self.scheduler = RecognitionScheduler(self.provider, on_result=self._on_recognition_result, clock=self.clock)
+        self.session.canvas.scheduler = self.scheduler
+
         try:
             active = self.library.active
             if active:
                 self._activate_profile(active)
         except (TypeError, ValueError, OSError, KeyError) as exc:
             self.error = self.message = f"Could not open the last profile: {exc}. Choose a profile to continue."
+
+    def _on_recognition_result(self, word_id, state):
+        with self.lock:
+            pass
 
     def _activate_profile(self, entry):
         folder = self.library.folder(entry["id"])
@@ -110,6 +137,7 @@ class WebRuntime:
         if restored is not None:
             restored.config = config
             new_session.canvas = restored
+        new_session.canvas.scheduler = self.scheduler
         self.config, self.session, self.tracker = config, new_session, HandTracker(config)
         self.practice, self.profile_settings = practice, stored
         self.tuning_report = {}
@@ -251,6 +279,8 @@ class WebRuntime:
 
     def close(self):
         self.stop_event.set()
+        if hasattr(self, "scheduler") and self.scheduler is not None:
+            self.scheduler.close()
         if self.worker.is_alive():
             self.worker.join(timeout=self.config.capture_join_seconds * 2)
         with self.lock:
@@ -302,6 +332,20 @@ class WebRuntime:
                 self._practice_command(action, payload.get("target_id"))
             elif self.free_session is not None and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
                 raise ValueError("Finish practice before editing the free-writing canvas or settings.")
+            elif action == 'view_mode':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before changing view mode.')
+                session.canvas.set_view_mode(payload.get('mode'))
+            elif action == 'edit_word_text':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before editing word text.')
+                session.canvas.edit_word_text(int(payload['word_id']), str(payload.get('text', '')))
+            elif action == 'typography_settings':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before changing typography settings.')
+                tc = session.canvas.typography_config
+                updates = {k: payload[k] for k in ('font_family', 'tracking_min_em', 'tracking_max_em', 'alignment', 'confidence_threshold', 'overlay_ink_opacity') if k in payload}
+                session.canvas.typography_config = replace(tc, **updates)
             elif action in ('align_toggle', 'line_mode', 'align_now', 'commit_word'):
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing alignment.')
@@ -457,6 +501,7 @@ class WebRuntime:
                         owner=self.owner, preview='/api/preview.jpg' if self.enabled and self.camera_ready else None,
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
+                        recognizer=dict(name=self.provider.name, available=self.provider.available()[0], reason=self.provider.available()[1]),
                         calibration_step=self.wizard.step.value if self.calibrating else None,
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
 
@@ -562,7 +607,7 @@ def make_server(runtime: WebRuntime, port: int):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -589,6 +634,22 @@ def make_server(runtime: WebRuntime, port: int):
                 self.reply(200 if image else 204, image or b'', 'image/jpeg')
             elif route == "/api/ink.png":
                 self.reply(200, runtime.png(), "image/png")
+            elif route.startswith("/assets/fonts/"):
+                filename = route.split("/assets/fonts/", 1)[1]
+                fonts_dir = (Path(__file__).resolve().parent.parent / "assets" / "fonts").resolve()
+                font_file = (fonts_dir / filename).resolve()
+                if fonts_dir in font_file.parents and font_file.is_file():
+                    mime = "font/ttf" if filename.endswith(".ttf") else "font/woff2" if filename.endswith(".woff2") else "application/octet-stream"
+                    self.reply(200, font_file.read_bytes(), mime)
+                else:
+                    self.reply(404, {"error": "Font not found"})
+            elif route == "/api/fonts":
+                fonts_dir = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+                available = [
+                    {"family": f.family, "filename": f.filename, "license_status": f.license_status}
+                    for f in list_available_fonts(fonts_dir)
+                ]
+                self.reply(200, {"fonts": available})
             elif route == "/favicon.ico":
                 self.reply(204, b"", "image/x-icon")
             else:
