@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airwrite · Local studio</title>
+<style>
+:root{color-scheme:light;--ink:#223b37;--muted:#70807b;--line:#dce4df;--paper:#fbfcf9;--green:#285f4e;--wash:#edf3ef}
+*{box-sizing:border-box}body{margin:0;background:#f2f4ef;color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}button,select,input{font:inherit}button,select{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #96b6a2;outline-offset:3px}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:9px 14px;font-weight:600;transition:background .15s}button:hover{background:var(--wash)}button:disabled{opacity:.4;cursor:default}button.primary{background:var(--green);border-color:var(--green);color:white}button.primary:hover{background:#1f4c3e}button.quiet{background:transparent}button.danger:hover{color:#9e4536;background:#faefeb}header{height:86px;max-width:1540px;margin:auto;padding:0 42px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:13px;align-items:center}.mark{width:37px;height:37px;border-radius:10px;background:var(--green);display:grid;place-items:center;color:white;font-family:Georgia,serif;font-size:29px;font-style:italic}.brand strong{font-size:21px;letter-spacing:-.7px}.brand small{margin-left:12px;padding-left:13px;border-left:1px solid #cbd5ce;color:var(--muted);font-size:12px}.local{color:#5c7065;font-size:12px;display:flex;align-items:center;gap:8px}.dot{width:7px;height:7px;border-radius:50%;background:#79a58a;display:inline-block}.shell{max-width:1540px;margin:auto;padding:12px 42px 30px}.intro{display:flex;align-items:end;justify-content:space-between;margin:0 0 26px}h1{font:normal 34px/1.2 Georgia,serif;letter-spacing:-.6px;margin:0 0 7px}.intro p{margin:0;color:var(--muted);font-size:14px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:22px}.panel{background:var(--paper);border:1px solid var(--line);border-radius:13px;overflow:hidden}.canvas-bar{padding:14px 18px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);gap:12px}.canvas-title{font-weight:600;display:flex;align-items:center;gap:10px}.tag{font-size:10px;letter-spacing:1px;text-transform:uppercase;background:var(--wash);border:1px solid var(--line);padding:3px 7px;border-radius:4px;color:#69806e}.actions{display:flex;gap:6px}.actions button{font-size:12px;padding:7px 10px}.canvas-area{position:relative;min-height:280px;background:white;display:flex;align-items:center;justify-content:center;aspect-ratio:3/2}.canvas-area>img{display:block;width:100%;height:100%;object-fit:contain}.empty{position:absolute;text-align:center;pointer-events:none;max-width:310px;padding:18px;color:#829088}.empty svg{width:54px;height:54px;color:#a8b7aa;margin-bottom:14px}.empty h2{font:normal 24px Georgia,serif;color:#718374;margin:0 0 8px}.empty p{font-size:13px;margin:0}.canvas-footer{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}.status{font-size:11px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:#557161;display:flex;align-items:center;gap:7px}.status .dot{background:#b0bcb3}.status.writing .dot{background:#3e9463}.sidebar{display:flex;flex-direction:column;gap:16px}.section-head{padding:15px 17px 11px;display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:13px}.preview{margin:0 12px;background:#e8ede6;aspect-ratio:4/3;border-radius:8px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center}.preview img{display:block;width:100%;height:100%;object-fit:contain}.preview-placeholder{position:absolute;display:flex;align-items:center;flex-direction:column;gap:10px;color:#849386;font-size:12px}.preview-placeholder svg{width:28px;height:28px}.calibration-target{position:absolute;width:12px;height:12px;border:2px solid white;background:#d45b3c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}.camera-actions{padding:12px;display:flex;gap:7px}.camera-actions button{flex:1;font-size:12px}.metrics{display:grid;grid-template-columns:1fr 1fr;margin:0 16px 15px;border-top:1px solid var(--line);padding-top:12px;gap:12px}.metric-label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}.metric-value{font-size:19px;font-weight:500;margin-top:2px}.metric-value span{font-size:11px;color:var(--muted);font-weight:400}.controls{padding:0 17px 17px}.field{margin-bottom:13px}.field label{display:block;font-size:11px;color:#738174;margin-bottom:5px}.field select{width:100%;border:1px solid var(--line);background:white;border-radius:6px;padding:8px 10px;color:var(--ink)}.check{display:flex;align-items:center;gap:8px;font-size:12px;color:#617665}.check input{accent-color:var(--green)}.help{padding:15px 17px;background:#eaf0e8;border-color:#d8e2d6}.help strong{font-size:12px}.help p{font-size:12px;color:#6d7c6c;margin:7px 0 0}.message{min-height:42px;padding:13px 2px;color:#5c7265;font-size:12px;display:flex;align-items:start;gap:8px}.message.error{color:#a24437}.keys{display:flex;gap:17px;flex-wrap:wrap;align-items:center;color:#849185;font-size:11px;margin-top:5px}kbd{display:inline-block;font:10px system-ui;background:#e7ece5;border:1px solid #d8e0d5;border-radius:4px;padding:1px 5px;margin-right:4px;color:#5c6d5d}footer{margin-top:25px;padding-top:17px;border-top:1px solid var(--line);display:flex;justify-content:space-between;color:#93a092;font-size:10px;letter-spacing:.3px}[hidden]{display:none!important}@media(min-width:1450px){.workspace{grid-template-columns:minmax(0,1fr) 340px}}@media(max-width:1000px){header{padding:0 22px}.shell{padding:10px 22px 25px}.workspace{grid-template-columns:minmax(0,1fr) 270px}.canvas-bar{flex-wrap:wrap}.intro h1{font-size:29px}.canvas-area{min-height:320px}}@media(max-width:740px){header{height:72px;padding:0 18px}.brand small{display:none}.shell{padding:8px 16px 22px}.intro{gap:14px;align-items:center}.intro p{font-size:12px}.intro h1{font-size:27px}.workspace{grid-template-columns:1fr}.sidebar{display:grid;grid-template-columns:1fr 1fr}.help{grid-column:1/-1}.canvas-area{min-height:230px}.canvas-footer{gap:10px}.local{font-size:10px}footer{gap:15px}.preview{aspect-ratio:1}.camera-actions{flex-wrap:wrap}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.writing-column{min-width:0;display:flex;flex-direction:column;gap:16px}.profile-panel{margin:0 0 22px;padding:18px 20px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:16px 30px}.profile-title{font-size:14px;margin:0 0 3px}.supporting{font-size:12px;color:var(--muted);margin:0}.profile-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px}.profile-controls .field{margin:0}.field input{width:100%;min-width:0;border:1px solid var(--line);background:white;border-radius:6px;padding:8px 10px;color:var(--ink)}.create-row{display:flex;gap:7px}.create-row button{font-size:12px;padding:8px 12px;white-space:nowrap}.folder-row{grid-column:1/-1;display:flex;align-items:baseline;gap:9px;min-width:0;border-top:1px solid var(--line);padding-top:12px;font-size:11px;color:var(--muted)}.folder-row span{flex-shrink:0}.folder-row code{overflow-wrap:anywhere;color:#4d685b;user-select:all;font:11px/1.6 ui-monospace,Consolas,monospace}.profile-rule{margin-top:8px;font-size:11px;color:#6d7c6c}.practice-panel{padding:18px 20px}.practice-top{display:flex;justify-content:space-between;align-items:start;gap:15px}.practice-top h2{font-size:15px;line-height:1.4;margin:0 0 3px}.practice-steps{display:flex;flex-wrap:wrap;gap:7px;list-style:none;margin:15px 0;padding:0;font-size:11px}.practice-steps li{border:1px solid var(--line);border-radius:5px;padding:4px 9px;color:var(--muted)}.practice-steps li.active{color:#214e3f;background:#e2eee5;border-color:#9ab8a3;font-weight:650}.practice-body{display:grid;grid-template-columns:minmax(180px,1fr) minmax(200px,1fr);gap:20px;align-items:center}.practice-reference{background:#f0f4ee;border:1px solid #dde6da;border-radius:8px;min-height:135px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 16px}.practice-reference svg{width:100%;height:130px;display:block}.practice-target-text{font:36px/1.3 Georgia,serif;text-align:center;overflow-wrap:anywhere;max-width:100%;margin:6px 0}.practice-target-text.sentence{font-size:23px}.practice-target-name{font-size:12px;text-align:center;line-height:1.5;color:#516b5a}.practice-progress{font-size:11px;color:var(--muted);margin:0 0 7px}.practice-guidance{font-size:13px;line-height:1.7;margin:0 0 9px}.practice-count{font-size:12px;font-weight:600;margin:0 0 12px}.practice-actions{display:flex;gap:7px;flex-wrap:wrap}.practice-actions button{font-size:12px;padding:8px 11px}.practice-state{font-size:11px;color:#6d7c6c;margin-top:10px}.practice-state.recording{color:#286246}.practice-suggestion{border-top:1px solid var(--line);margin-top:15px;padding-top:12px;font-size:12px;color:#486652}.practice-empty{margin-top:12px;font-size:12px;color:#627466}.practice-top button{font-size:12px;white-space:nowrap}.profile-panel:focus-within{border-color:#b4c9b7}@media(max-width:1100px){.profile-panel{grid-template-columns:1fr}.practice-body{grid-template-columns:1fr}.practice-reference{min-height:110px}.practice-reference svg{height:110px}}@media(max-width:740px){.profile-panel{padding:15px;margin-bottom:16px;gap:12px}.profile-controls{grid-template-columns:1fr}.practice-panel{padding:15px}.practice-top{flex-wrap:wrap}.practice-body{grid-template-columns:minmax(130px,1fr) minmax(150px,1fr);gap:13px}.folder-row{flex-direction:column;gap:3px}.practice-target-text{font-size:30px}.practice-target-text.sentence{font-size:21px}.canvas-bar .actions{flex-wrap:wrap}}@media(max-width:480px){.practice-body{grid-template-columns:1fr}.sidebar{grid-template-columns:1fr}.practice-steps{gap:4px}.practice-steps li{padding:4px 6px}.profile-rule{max-width:35ch}.canvas-footer{flex-wrap:wrap}}
+.tuning-row{grid-column:1/-1;border-top:1px solid var(--line);padding-top:13px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:10px 30px}.tuning-row h3{font-size:12px;margin:0 0 4px}.tuning-row p{font-size:11px;color:var(--muted);margin:0;max-width:65ch}.tuning-actions{display:flex;gap:7px;align-items:start;flex-wrap:wrap}.tuning-actions button{font-size:12px;padding:8px 11px}.tuning-message{grid-column:1/-1;font-size:12px;color:#486652;white-space:pre-line}.practice-samples{font-size:11px;color:var(--muted);margin:-7px 0 12px}@media(max-width:1100px){.tuning-row{grid-template-columns:1fr}}
+.line-tools{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--paper)}.line-tools button,.line-tools select{font-size:12px;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}.line-tools button[aria-pressed=true]{background:var(--wash);color:var(--green)}.line-tools label{font-size:12px;color:var(--muted)}.canvas-area{min-height:0}.canvas-area canvas{display:block;width:100%;height:auto}
+</style>
+</head>
+<body>
+<header><div class="brand"><div class="mark" aria-hidden="true">a</div><strong>airwrite</strong><small>LOCAL STUDIO</small></div><div class="local"><span class="dot"></span><span id="connection">Connecting to localhost</span></div></header>
+<main class="shell">
+<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><button id="start" class="primary">Start camera</button></div>
+<section class="panel profile-panel" aria-labelledby="profileHeading">
+<div><h2 id="profileHeading" class="profile-title">Your writing profile</h2><p class="supporting"><span id="activeProfile">Choose a profile for your practice.</span> <span id="profileTrials"></span></p><p id="profileRule" class="profile-rule">Stop the camera and exit practice before creating or switching a profile.</p></div>
+<div class="profile-controls"><div class="field"><label for="profileSelect">ACTIVE PROFILE</label><select id="profileSelect" aria-describedby="profileRule" disabled><option value="">Choose a profile</option></select></div><form id="profileForm" class="field"><label for="profileName">NEW PROFILE NAME</label><div class="create-row"><input id="profileName" name="profileName" placeholder="Your name" maxlength="60" autocomplete="off" required disabled><button id="profileCreate" type="submit" disabled>Create</button></div></form></div>
+<div class="tuning-row"><div><h3>Learn from your saved practice</h3><p>Save two steady-dot trials with at least 30 ink samples each, and two line trials with at least 10 each. Then exit practice and stop the camera to compare filter settings.</p></div><div class="tuning-actions"><button id="profileFit" disabled>Tune from my practice</button><button id="profileApply" class="primary" hidden>Apply suggested settings</button><button id="profileRestore" hidden>Restore previous settings</button></div><div id="tuningMessage" class="tuning-message" role="status" aria-live="polite" hidden></div></div>
+<div class="folder-row"><span>Save folder</span><code id="profileFolder">Select or create a profile to see its folder.</code></div>
+</section>
+<div class="workspace">
+<div class="writing-column">
+<section class="panel practice-panel" aria-labelledby="practiceHeading">
+<div class="practice-top"><div><h2 id="practiceHeading">Practice with your index finger</h2><p class="supporting">Build from simple shapes to your own handwriting.</p></div><button id="practiceStart" disabled>Start guided practice</button><button id="practiceExit" class="quiet" hidden>Exit practice</button></div>
+<ol id="practiceSteps" class="practice-steps" aria-label="Practice stages"><li data-stage="symbols">1. Symbols</li><li data-stage="letters">2. Letters</li><li data-stage="words">3. Words</li><li data-stage="sentences">4. Sentences</li></ol>
+<p id="practiceEmpty" class="practice-empty">Select a profile, start the camera, then begin with symbols. Practice uses your index fingertip and Hold-Space.</p>
+<div id="practiceBody" class="practice-body" hidden>
+<div class="practice-reference"><svg id="practiceGuide" viewBox="0 0 960 640" role="img" aria-label="Reference strokes for the current target" hidden></svg><div id="practiceTargetText" class="practice-target-text"></div><div id="practiceTargetName" class="practice-target-name"></div></div>
+<div><p id="practiceProgress" class="practice-progress"></p><p id="practiceGuidance" class="practice-guidance"></p><p id="practiceAttempts" class="practice-count"></p><p id="practiceSamples" class="practice-samples" hidden></p><div class="practice-actions"><button id="practiceSave" class="primary" disabled>Save trial</button><button id="practiceRetry" disabled>Restart trial</button><button id="practiceNext" disabled>Next target</button></div><div id="practiceState" class="practice-state" role="status" aria-live="polite"></div></div>
+</div>
+<div id="practiceSuggestion" class="practice-suggestion" hidden></div>
+</section>
+<section class="panel" aria-label="Writing canvas">
+<div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
+<div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="commitWord" hidden>Commit Word</button></div>
+<div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
+<div class="canvas-footer"><span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span><span><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span></div>
+</section>
+</div>
+<aside class="sidebar">
+<section class="panel"><div class="section-head"><span>Camera view</span><span id="tracking" class="tag">Offline</span></div><div id="previewBox" class="preview"><img id="preview" alt="Camera preview with the calibrated writing area" hidden><div class="preview-placeholder" id="cameraPlaceholder"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg><span>Your camera is off</span></div></div><div class="camera-actions"><button id="pause" disabled>Pause</button><button id="calibrate" disabled>Calibrate</button><button id="calibrationNext" hidden>Finish trace</button></div><div class="metrics"><div><div class="metric-label">Frame rate</div><div class="metric-value"><b id="fps">—</b> <span>fps</span></div></div><div><div class="metric-label">Frame age</div><div class="metric-value"><b id="latency">—</b> <span>ms</span></div></div></div></section>
+<section class="panel help" aria-label="Camera diagnostics"><strong>Writing performance</strong><p id="timing">Start the camera to measure tracking.</p><button id="measure" disabled>Measure 10 seconds</button><p id="measurement" role="status"></p></section>
+<section class="panel"><div class="section-head">Pen settings</div><div class="controls"><div class="field"><label for="trigger">DRAWING TRIGGER</label><select id="trigger"><option value="pinch">Pinch thumb + index</option><option value="space">Hold Space</option></select></div><div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb</option><option value="index" selected>Index finger</option><option value="middle">Middle finger</option><option value="ring">Ring finger</option><option value="little">Little finger</option></select></div><label class="check"><input id="mirror" type="checkbox" checked> Natural mirrored coordinates</label></div></section>
+<section class="panel help"><strong>A steady start</strong><p id="tip">Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.</p></section>
+</aside>
+</div>
+<div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
+<div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
+<footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const client=crypto.randomUUID();
+let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
+let profileBusy=false, practiceBusy=false, connected=false, profileListKey='', targetKey='', stateRequest=0, lastRenderedRequest=0;
+function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
+function notice(text,error=false){setText('message',text);$('message').classList.toggle('error',error);if(error)errorUntil=Date.now()+5000}
+function command(action,extra={}){
+ const profileId=state?.profile?.id??null;
+ const operation=queue.then(async()=>{
+  const response=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-Airwrite':'1'},body:JSON.stringify({action,client,profile_id:profileId,...extra}),keepalive:true});
+  const result=await response.json();if(!response.ok)throw new Error(result.error||'Command failed');return result;
+ });
+ queue=operation.catch(error=>notice(error.message,true));return operation;
+}
+function safeCommand(action,extra={}){return command(action,extra).catch(()=>{})}
+function resetCorners(){corners=[];document.querySelectorAll('.calibration-target').forEach(e=>e.remove())}
+function observedCount(value){return Number.isInteger(value)&&value>=0?String(value):'\u2014'}
+function profileEditable(){return connected&&!!state&&Array.isArray(state.profiles)&&!state.enabled&&!state.practice&&!profileBusy&&!state.tuning?.busy}
+function ownCamera(){return connected&&!!state?.enabled&&(!state.owner||state.owner===client)}
+function updateProfileControls(){
+ const editable=profileEditable();
+ $('profileSelect').disabled=!editable||!state?.profiles?.length;
+ $('profileSelect').title=!editable&&state?.enabled?'Stop the camera above to switch profiles':'Select active profile';
+ $('profileName').disabled=!editable;
+ $('profileName').title=!editable&&state?.enabled?'Stop the camera above to create a new profile':'Enter new profile name';
+ $('profileCreate').disabled=!editable||!$('profileName').value.trim();
+ $('profileCreate').title=!editable&&state?.enabled?'Stop the camera above to create this profile':'Create and activate profile';
+ const tunable=editable&&!!state?.profile;
+ $('profileFit').disabled=!tunable;
+ $('profileFit').textContent=state?.tuning?.busy?'Comparing your recordings...':'Tune from my practice';
+ $('profileApply').hidden=!state?.tuning?.can_apply;
+ $('profileApply').disabled=!tunable||!state?.tuning?.can_apply;
+ $('profileRestore').hidden=!state?.tuning?.can_restore;
+ $('profileRestore').disabled=!tunable||!state?.tuning?.can_restore;
+ $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+}
+function renderProfiles(s){
+ const profiles=Array.isArray(s.profiles)?s.profiles:[];
+ const listKey=JSON.stringify(profiles.map(p=>[p.id,p.name]));
+ if(listKey!==profileListKey){
+  const options=[new Option('Choose a profile','')];
+  for(const profile of profiles)options.push(new Option(profile.name,profile.id));
+  $('profileSelect').replaceChildren(...options);profileListKey=listKey;
+ }
+ $('profileSelect').value=s.profile?.id??'';
+ $('activeProfile').textContent=s.profile?'Writing as '+s.profile.name+'.':'Choose a profile for your practice.';
+ $('profileTrials').textContent=s.profile?observedCount(s.practice_count)+' saved trial'+(s.practice_count===1?'':'s')+'.':'';
+ $('profileFolder').textContent=s.profile?.folder||'Select or create a profile to see its folder.';
+ $('profileRule').textContent=s.tuning?.busy?'Comparing your saved movement. Profile and camera controls will be available when this finishes.':s.practice?'Exit practice, then stop the camera to create or switch profiles.':s.enabled?'Stop the camera to create or switch profiles.':'Each profile keeps its own setup and saved practice. Choose one, or create a new profile.';
+ setText('tuningMessage',s.tuning?.message||'');$('tuningMessage').hidden=!s.tuning?.message;
+ updateProfileControls();
+}
+function showReference(p,s){
+ const target=typeof p.target==='string'?{name:p.target,text:p.target}:p.target||{};
+ const key=JSON.stringify([target,p.stage,s.width,s.height]);
+ if(key===targetKey)return;
+ targetKey=key;
+ const svg=$('practiceGuide'), ns='http://www.w3.org/2000/svg';
+ const width=s.width||960,height=s.height||640;
+ svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+ svg.setAttribute('aria-label',target.name||target.text||'Current writing target');
+ const strokes=Array.isArray(target.strokes)?target.strokes:[];
+ let rendered=0;
+ if(p.stage==='symbols')for(const stroke of strokes){
+  if(!Array.isArray(stroke)||!stroke.length||!stroke.every(point=>Array.isArray(point)&&point.length>=2&&Number.isFinite(point[0])&&Number.isFinite(point[1])))continue;
+  const points=stroke.map(([x,y])=>[x*width,y*height]);
+  const dot=points.every(([x,y])=>Math.hypot(x-points[0][0],y-points[0][1])<1);
+  const mark=document.createElementNS(ns,dot?'circle':'path');
+  if(dot){mark.setAttribute('cx',points[0][0]);mark.setAttribute('cy',points[0][1]);mark.setAttribute('r',9);mark.setAttribute('fill','#285f4e')}
+  else{mark.setAttribute('d',points.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join(' '));mark.setAttribute('fill','none');mark.setAttribute('stroke','#557968');mark.setAttribute('stroke-width','2.5');mark.setAttribute('vector-effect','non-scaling-stroke');mark.setAttribute('stroke-linecap','round');mark.setAttribute('stroke-linejoin','round')}
+  svg.append(mark);rendered++;
+ }
+ svg.hidden=rendered===0;
+ $('practiceTargetText').hidden=rendered>0;
+ $('practiceTargetText').textContent=target.text||target.name||'Your next target';
+ $('practiceTargetText').classList.toggle('sentence',p.stage==='sentences');
+ $('practiceTargetName').textContent=target.name||'';
+}
+function renderPractice(s){
+ const p=s.practice, active=!!p, owner=ownCamera(), usable=owner&&s.camera_ready&&!s.calibrating&&!practiceBusy;
+ $('practiceStart').hidden=active;
+ $('practiceStart').disabled=!connected||!s.profile||!usable||profileBusy||!!s.tuning?.busy;
+ $('practiceStart').title=!s.profile?'Select or create your profile above first':!s.enabled?'Click "Start camera" first to begin practice':!s.camera_ready?'Waiting for camera feed...':'Start guided practice with index finger';
+ $('practiceExit').hidden=!active;
+ $('practiceExit').disabled=practiceBusy||!connected||(s.enabled&&!owner);
+ $('practiceExit').textContent='Exit practice';
+ $('practiceExit').title='Return to free writing; keep the unfinished trial for later';
+ $('practiceBody').hidden=!active;$('practiceEmpty').hidden=active;
+ $('practiceEmpty').textContent=!s.profile?'Create or select your profile first. Then start the camera to practise with your index fingertip.':!s.enabled?'Start the camera, then begin with symbols. Practice uses your index fingertip and Hold-Space.':!s.camera_ready?'Waiting for the camera. Guided practice becomes available when it is ready.':s.calibrating?'Finish or cancel calibration before starting guided practice.':!owner?'The camera is controlled by another studio tab. Stop it there before starting practice here.':'See each target, hold Space to draw it with your index finger, then release and save the trial. Starting practice keeps your free-writing canvas separate.';
+ for(const step of $('practiceSteps').children){
+  const current=!!p&&step.dataset.stage===p.stage;
+  step.classList.toggle('active',current);
+  if(current)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');
+ }
+ $('practiceSuggestion').hidden=true;
+ if(!p){targetKey='';return}
+ showReference(p,s);
+ const stageNames={symbols:'Symbols',letters:'Letters',words:'Words',sentences:'Sentences',free_writing:'Free writing'};
+ const progress=Number.isInteger(p.index)&&Number.isInteger(p.total)&&p.total>0?`Target ${Math.min(p.index+1,p.total)} of ${p.total}`:'';
+ $('practiceProgress').textContent=[stageNames[p.stage]||p.stage,progress].filter(Boolean).join(' \u00b7 ');
+ $('practiceAttempts').textContent=observedCount(p.attempts)+' saved trial'+(p.attempts===1?'':'s')+' for this target';
+ $('practiceSamples').hidden=!Number.isInteger(p.ink_samples);
+ $('practiceSamples').textContent=observedCount(p.ink_samples)+' observed ink samples in this trial';
+ const tips={symbols:'Copy the shape with your index finger. Hold Space for each stroke; release between separate dots or lines.',letters:'Write the letter with your index finger. Hold Space for ink, and release before moving to a dot or a separate stroke.',words:'Write the whole word at a comfortable pace. Release Space between strokes and leave space between letters.',sentences:'Write the sentence at your own pace. Release Space to reposition your hand, and leave clear spaces between words.'};
+ $('practiceGuidance').textContent=p.completed?'You have reached the end of this practice sequence. Your saved trials stay in this profile. Exit to return to free writing.':p.finished?'Trial saved. Repeat this target to collect another example, or move on to the next target.':!p.recording&&p.can_save?'Your unfinished trial is ready to review. Save it, or restart to record a new attempt.':tips[p.stage]||'Hold Space to draw with your index finger. Release when you finish.';
+ const writing=s.state==='WRITING'||held;
+ $('practiceSave').disabled=!usable||!p.can_save||writing||p.finished||p.completed;
+ $('practiceRetry').disabled=!usable||p.completed;
+ $('practiceRetry').textContent=p.finished?'Repeat target':p.recording||p.can_save?'Restart trial':'Start trial';
+ $('practiceRetry').title=p.finished?'Record another trial of this target':'Replace the unsaved attempt with a new recording of this target';
+ $('practiceNext').disabled=!usable||!p.finished||p.completed;
+ let hint=p.completed?'Practice sequence complete.':!s.enabled?'Camera stopped. Start it again before recording.':!s.camera_ready?'Waiting for the camera.':!owner?'Practice is controlled by another tab.':p.finished?'Saved. Repeat or choose Next target to record again.':!p.recording?(p.can_save?'Unfinished trial restored. Save it or restart; Exit keeps it for later.':'Select Start trial when you are ready to record.'):s.state==='PAUSED'?'Paused. Select Resume in Camera view to continue.':writing?'Recording movement. Release Space before saving.':p.can_save?'Movement recorded. Save this trial, or restart to replace it.':'Ready to record: hold Space and draw the target.';
+ setText('practiceState',hint);
+ $('practiceState').classList.toggle('recording',!!p.recording&&s.state==='WRITING');
+ const suggestion=typeof p.suggestion==='string'?p.suggestion:p.suggestion?.message;
+ if(suggestion){$('practiceSuggestion').textContent=suggestion;$('practiceSuggestion').hidden=false}
+}
+const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0;
+function mark(ctx,s,color){const p=s.display_points;if(!p.length)return;ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=s.width;ctx.lineCap=ctx.lineJoin='round';ctx.beginPath();if(s.is_dot){ctx.arc(...p[0],s.width/2,0,Math.PI*2);ctx.fill()}else{ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.stroke()}}
+function renderInk(s){const surface=$('ink');if(s.ink!==null){inkLayer.width=surface.width=s.width;inkLayer.height=surface.height=s.height;const ctx=inkLayer.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,s.width,s.height);if(s.align){if(s.mode==='snap'){ctx.fillStyle='#f4f7f3';ctx.fillRect(0,0,s.width,s.height*.25);ctx.fillStyle='#586f60';ctx.font='12px system-ui';ctx.fillText('SENTENCE LINE',16,20);ctx.fillText('WORD PAD',16,s.height*.25+22)}for(const [y,dash] of [[s.baseline,[]],[s.baseline-s.x_height,[6,6]]]){ctx.setLineDash(dash);ctx.strokeStyle='#aec4b7';ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(s.width,y);ctx.stroke()}ctx.setLineDash([])}for(const stroke of s.ink)mark(ctx,stroke,s.ink_color);inkRevision=s.ink_revision}const ctx=surface.getContext('2d');ctx.drawImage(inkLayer,0,0);if(s.active)mark(ctx,s.active,s.ink_color);if(s.cursor){ctx.beginPath();ctx.arc(...s.cursor,6,0,Math.PI*2);ctx.strokeStyle='#a07752';ctx.lineWidth=1;ctx.stroke()}}
+function updatePreview(s){const img=$('preview');img.hidden=!s.preview;if(!s.preview||previewBusy||performance.now()-lastPreview<125)return;previewBusy=true;lastPreview=performance.now();img.onload=img.onerror=()=>{previewBusy=false};img.src=s.preview+'?t='+Date.now()}
+async function readState(){const request=++stateRequest;const response=await fetch('/api/state?revision='+encodeURIComponent(inkRevision),{cache:'no-store'});if(!response.ok)throw new Error('Local server unavailable');const s=await response.json();if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s)}return s}
+async function profileCommand(action,extra){
+ if(!profileEditable())return;
+ profileBusy=true;updateProfileControls();
+ try{await command(action,extra);if(action==='profile_create')$('profileName').value='';await readState()}
+ catch(error){notice(error.message,true)}
+ finally{profileBusy=false;updateProfileControls()}
+}
+async function practiceCommand(action){
+ if(practiceBusy||!connected)return;
+ practiceBusy=true;if(state)renderPractice(state);
+ try{if(held){held=false;await command('space',{held:false})}await command(action);await readState()}
+ catch(error){notice(error.message,true)}
+ finally{practiceBusy=false;if(state)renderPractice(state)}
+}
+function render(s){
+ state=s;connected=true;heartbeatMs=s.heartbeat_ms;
+ $('connection').textContent='Connected to localhost';
+ $('start').textContent=s.enabled?'Stop camera':'Start camera';
+ $('start').classList.toggle('primary',!s.enabled);
+ renderInk(s);$('align').setAttribute('aria-pressed',String(s.align));setText('align','Single-Line Align: '+(s.align?'ON':'OFF'));$('lineMode').value=s.mode;$('commitWord').hidden=!s.align||s.mode!=='snap';for(const id of ['align','alignNow','lineMode','commitWord'])$(id).disabled=!!s.practice||!!(s.owner&&s.owner!==client);
+ $('empty').hidden=s.strokes>0||s.state==='WRITING'||s.enabled;
+ updatePreview(s);setText('timing',s.camera_ready?`Inference ${s.inference_ms} ms · Lock wait ${s.lock_wait_ms} ms`:'Start the camera to measure tracking.');$('measure').disabled=!s.camera_ready||!!measurement;if(measurement){if(!s.camera_ready)measurement.interrupted=true;else{measurement.polls++;measurement.stale+=Number(s.reason==='STALE');if(s.latency_ms!==null)measurement.ages.push(s.latency_ms);if(s.state==='WRITING')measurement.writing++}}
+ $('cameraPlaceholder').hidden=!!s.preview;
+ $('cameraPlaceholder').querySelector('span').textContent=s.enabled?'Starting camera…':'Your camera is off';
+ $('previewBox').style.aspectRatio=s.preview?'auto':'';
+ $('previewBox').style.cursor='default';
+ $('state').textContent=!s.enabled?'Camera off':s.calibrating?'Calibrating':s.state.toLowerCase();
+ $('status').classList.toggle('writing',s.state==='WRITING');
+ $('tracking').textContent=!s.enabled?'Offline':s.reason==='OK'?'Hand found':s.reason.replaceAll('_',' ');
+ $('fps').textContent=s.enabled?s.fps.toFixed(1):'—';$('latency').textContent=s.enabled&&s.latency_ms!==null?s.latency_ms:'—';
+ $('count').textContent=s.strokes+' stroke'+(s.strokes===1?'':'s');$('dimensions').textContent=s.width+' × '+s.height;
+ $('pause').disabled=!s.enabled||s.calibrating||(!!s.practice&&!s.practice.recording);$('pause').textContent=s.state==='PAUSED'?'Resume':'Pause';
+ $('calibrate').disabled=!s.camera_ready||!s.enabled||!!s.practice;$('calibrate').textContent=s.calibrating?'Cancel':'Calibrate';
+ $('calibrationNext').hidden=!s.calibrating; $('calibrationNext').disabled=!['Trace reach box','Review and save'].includes(s.calibration_step); $('calibrationNext').textContent=s.calibration_step==='Review and save'?'Save setup':'Finish trace';
+ $('undo').disabled=!s.can_undo||!!s.practice;$('redo').disabled=!s.can_redo||!!s.practice;
+ $('clear').disabled=!!s.practice;$('save').disabled=!!s.practice;
+ if(document.activeElement!==$('trigger'))$('trigger').value=s.trigger;
+ if(document.activeElement!==$('finger'))$('finger').value=s.finger;
+ $('trigger').disabled=!!s.practice;$('finger').disabled=!!s.practice;
+ $('mirror').checked=s.mirror;$('mirror').disabled=true;
+ $('tip').textContent=s.trigger==='space'?'Hold Space while this page is focused to draw. Release to finish a stroke. After a tracking gap, release and press Space again.':'Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.';
+ if(!s.calibrating&&corners.length)resetCorners();
+ renderProfiles(s);renderPractice(s);
+ if(Date.now()>errorUntil)notice(s.message,!!s.error);
+}
+async function refresh(){
+ let delay=50;
+ try{const s=await readState();delay=s.poll_ms}
+ catch(error){connected=false;$('connection').textContent='Local server disconnected';notice('Connection lost. Open run_localhost_web.bat and keep its window open. This page reconnects automatically.',true);held=false;updateProfileControls();if(state)renderPractice(state);delay=1000}
+ setTimeout(refresh,delay);
+}
+async function heartbeat(){if(document.visibilityState==='visible'&&state?.owner===client)await safeCommand('heartbeat');setTimeout(heartbeat,heartbeatMs)}
+async function save(){if(state?.practice)return;try{await command('save');const a=document.createElement('a');a.href='/api/ink.png';a.download='airwriting.png';a.click()}catch{}}
+function pause(){if(state?.practice&&!state.practice.recording)return;safeCommand(state?.state==='PAUSED'?'resume':'pause')}
+function calibrate(){if(state?.practice)return;resetCorners();safeCommand(state?.calibrating?'calibration_cancel':'calibrate')}
+$('start').onclick=()=>{held=false;resetCorners();safeCommand(state?.enabled?'stop':'start')};
+$('pause').onclick=pause;$('calibrate').onclick=calibrate; $('calibrationNext').onclick=()=>safeCommand('calibration_next');
+for(const action of ['undo','redo','clear'])$(action).onclick=()=>safeCommand(action);
+let measurement=null;
+$('measure').onclick=()=>{if(!state?.camera_ready||measurement)return;const start=performance.now(),first=state.frame_count;measurement={ages:[],polls:0,stale:0,writing:0,interrupted:false};$('measure').disabled=true;setText('measurement','Write normally for 10 seconds…');setTimeout(async()=>{try{const s=await readState();const m=measurement;m.ages.sort((a,b)=>a-b);const at=q=>m.ages[Math.floor((m.ages.length-1)*q)];setText('measurement',m.interrupted||!m.ages.length?'Camera interrupted. Start a new measurement.':`${((s.frame_count-first)*1000/(performance.now()-start)).toFixed(1)} tracking fps · frame age ${at(.5)} ms median / ${at(.95)} ms p95 · ${m.stale}/${m.polls} stale polls · ${m.writing} writing polls`)}catch{setText('measurement','Measurement interrupted: no server connection.')}finally{measurement=null;$('measure').disabled=!state?.camera_ready}},10000)};
+$('save').onclick=save;
+$('align').onclick=()=>safeCommand('align_toggle');$('alignNow').onclick=()=>safeCommand('align_now');$('lineMode').onchange=()=>safeCommand('line_mode',{mode:$('lineMode').value});$('commitWord').onclick=()=>safeCommand('commit_word');
+$('trigger').onchange=()=>{held=false;safeCommand('settings',{trigger_mode:$('trigger').value})};
+$('finger').onchange=()=>safeCommand('settings',{pen_finger:$('finger').value});
+$('mirror').onchange=()=>safeCommand('settings',{mirror:$('mirror').checked});
+$('profileName').oninput=updateProfileControls;
+$('profileForm').onsubmit=event=>{event.preventDefault();const name=$('profileName').value.trim();if(name)profileCommand('profile_create',{name})};
+$('profileSelect').onchange=()=>{const id=$('profileSelect').value;if(id&&id!==state?.profile?.id)profileCommand('profile_select',{id})};
+for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
+for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
+// Mouse clicks should not leave Start/Stop focused, where the next Space would
+// activate that button. Keyboard navigation retains its normal focus behavior.
+document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});
+document.addEventListener('keydown',event=>{
+ if(['INPUT','SELECT','TEXTAREA'].includes(event.target.tagName))return;
+ const key=event.key.toLowerCase();
+ if(event.code==='Space'){if(event.target.tagName==='BUTTON')return;event.preventDefault();if(!event.repeat&&!held&&state?.enabled&&(!state.practice||state.practice.recording)){held=true;safeCommand('space',{held:true})}return}
+ if(event.repeat)return;
+ if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
+ if(event.ctrlKey||event.metaKey||event.altKey)return;
+ if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice)event.shiftKey?calibrate():safeCommand('clear')}
+ else if(key==='s'){event.preventDefault();save()}
+ else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
+ else if(key==='t'&&state&&!state.practice)safeCommand('settings',{trigger_mode:state.trigger==='space'?'pinch':'space'});
+ else if(key==='escape'&&state?.calibrating){resetCorners();safeCommand('calibration_cancel')}
+});
+document.addEventListener('keyup',event=>{if(event.code==='Space'&&held){held=false;safeCommand('space',{held:false})}});
+function lostFocus(){held=false;if(state?.owner===client&&state.enabled)safeCommand('pause')}
+window.addEventListener('blur',lostFocus);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')lostFocus()});
+window.addEventListener('pagehide',()=>{if(state?.owner===client)fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-Airwrite':'1'},body:JSON.stringify({action:'pause',client,profile_id:state?.profile?.id??null}),keepalive:true}).catch(()=>{})});
+refresh();heartbeat();
+</script>
+</body>
+</html>

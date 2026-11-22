@@ -1,0 +1,116 @@
+[
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.0,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 0.6988743334459855,
+    "jitter_reduction_percent": 68.17745070137413
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.0,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 11.829305126636893,
+    "lag_p95_px": 11.830041653966132,
+    "rmse_px": 11.829305671935197
+  },
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.005,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 0.7191568404946298,
+    "jitter_reduction_percent": 67.2539068687187
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.005,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 8.961602189715153,
+    "lag_p95_px": 8.962849600429204,
+    "rmse_px": 8.978771786659314
+  },
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.01,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 0.7394815622400945,
+    "jitter_reduction_percent": 66.32844083173211
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.01,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 7.242644697294782,
+    "lag_p95_px": 7.243861607310385,
+    "rmse_px": 7.285978765881301
+  },
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.02,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 0.7797837260534101,
+    "jitter_reduction_percent": 64.49332179328246
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.02,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 5.264066276898659,
+    "lag_p95_px": 5.264986670036301,
+    "rmse_px": 5.3467751296507755
+  },
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.05,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 0.8935910064329516,
+    "jitter_reduction_percent": 59.311220209206475
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.05,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 2.9264674662238255,
+    "lag_p95_px": 2.9269819962728625,
+    "rmse_px": 3.042640279796694
+  },
+  {
+    "sequence": "synthetic_stationary.csv",
+    "beta": 0.1,
+    "samples": 269,
+    "kind": "stationary",
+    "input_jitter_px": 2.1961607377450543,
+    "output_jitter_px": 1.0530187479265973,
+    "jitter_reduction_percent": 52.05183619629762
+  },
+  {
+    "sequence": "synthetic_velocity.csv",
+    "beta": 0.1,
+    "samples": 269,
+    "kind": "constant_velocity",
+    "speed_px_per_second": 74.33034373480997,
+    "lag_px": 1.6939351660743676,
+    "lag_p95_px": 1.6942329817137147,
+    "rmse_px": 1.797808792842039
+  }
+]

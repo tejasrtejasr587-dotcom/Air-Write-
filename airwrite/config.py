@@ -1,0 +1,173 @@
+"""All defaults; coordinates use the single mirrored-capture convention."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+
+
+@dataclass
+class Config:
+    wrist: int = 0
+    middle_mcp: int = 9
+    thumb_tip: int = 4
+    index_tip: int = 8
+    index_pip: int = 6
+    middle_tip: int = 12
+    ring_tip: int = 16
+    little_tip: int = 20
+    landmark_count: int = 21
+    num_hands: int = 2
+    stale_ms: float = 150.0
+    hijack_iou: float = 0.15
+    lock_release_ms: float = 500.0
+    max_jump: float = 0.25
+    max_tip_jump_palm: float = 0.8  # per 30 FPS interval, after palm translation
+    reference_fps: float = 30.0  # max_jump is the allowance at this sampling rate
+    confidence: float = 0.5
+    min_detection_confidence: float = 0.5
+    min_presence_confidence: float = 0.5
+    min_tracking_confidence: float = 0.5
+    preferred_handedness: str | None = None
+    pen_finger: str = "index"
+    trigger_mode: str = "pinch"
+    pinch_on: float = 0.28
+    pinch_off: float = 0.38
+    settle_points: int = 2
+    recovery_frames: int = 3
+    reach_box: tuple[float, float, float, float] = (0.15, 0.15, 0.85, 0.85)
+    mirror: bool = True  # compatibility field; capture mirroring is mandatory
+    coordinate_space: str = "mirrored_capture"
+    min_cutoff: float = 1.0
+    beta: float = 0.02  # placeholder, units are pixel^-1; measure using tune_filter
+    d_cutoff: float = 1.0
+    corner_degrees: float = 60.0
+    max_deviation_px: float = 2.0
+    spline_samples: int = 12
+    dot_length_px: float = 2.0
+    pen_width: float = 4.0
+    ink_bgr: tuple[int, int, int] = (35, 35, 35)
+    background_bgr: tuple[int, int, int] = (255, 255, 255)
+    canvas_width: int = 960
+    canvas_height: int = 640
+    camera: int = 0
+    preview_width: int = 480
+    ui_poll_ms: int = 10
+    capture_join_seconds: float = 1.0
+    model: str = "assets/hand_landmarker.task"
+    calibration_file: str = "airwrite-config.json"
+    setup_file: str = "my_setup.json"
+    calibration_guide: tuple[float, float, float, float] = (0.25, 0.15, 0.75, 0.85)
+    calibration_hold_seconds: float = 2.0
+    calibration_samples: int = 60
+    calibration_hold_radius: float = 0.04
+    calibration_min_reach: float = 0.10
+    calibration_min_trace_samples: int = 20
+    tremor_high: float = 0.008
+    tremor_steady: float = 0.003
+    cutoff_stabilized: float = 0.90
+    cutoff_responsive: float = 1.35
+    output: str = "airwriting.png"
+    web_port: int = 8765
+    browser_timeout_ms: float = 750.0
+    browser_poll_ms: int = 50
+    browser_heartbeat_ms: int = 150
+    tuning_warmup_seconds: float = 1.0
+    tuning_betas: tuple[float, ...] = (0.0, 0.005, 0.01, 0.02, 0.05, 0.1)
+    camera_width: int = 640
+    camera_height: int = 480
+    gain_x: float = 1.0
+    gain_y: float = 1.0
+    linked_gain: bool = True
+    practice_pace: float = 1.0
+    pen_cursor_size: float = 8.0
+
+    @property
+    def fingers(self) -> dict[str, int]:
+        return {name: getattr(self, name + "_tip")
+                for name in ("thumb", "index", "middle", "ring", "little")}
+
+    @property
+    def pinch_conflict(self) -> bool:
+        return (self.trigger_mode == "pinch" and
+                self.fingers[self.pen_finger] in (self.thumb_tip, self.index_tip))
+
+    def validate(self) -> Config:
+        for key, value in asdict(self).items():
+            if isinstance(value, (int, float)) and not math.isfinite(value):
+                raise ValueError(f"{key} must be finite")
+        x0, y0, x1, y1 = self.reach_box
+        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+            raise ValueError("reach_box must have ordered, nonzero corners in [0,1]")
+        if self.pen_finger not in self.fingers or self.trigger_mode not in ("space", "pinch"):
+            raise ValueError("Invalid pen finger or trigger mode")
+        if self.preferred_handedness not in (None, "Left", "Right"):
+            raise ValueError("preferred_handedness must be Left, Right or null")
+        if not 0 < self.pinch_on < self.pinch_off:
+            raise ValueError("pinch_on must be positive and below pinch_off")
+        for key in ("min_cutoff", "d_cutoff", "stale_ms", "lock_release_ms", "max_jump",
+                    "reference_fps", "pen_width", "dot_length_px", "capture_join_seconds",
+                    "max_tip_jump_palm", "calibration_hold_seconds", "calibration_hold_radius",
+                    "calibration_min_reach", "cutoff_stabilized", "cutoff_responsive"):
+            if getattr(self, key) <= 0:
+                raise ValueError(f"{key} must be positive")
+        for key in ("canvas_width", "canvas_height", "preview_width", "recovery_frames",
+                    "spline_samples", "ui_poll_ms", "calibration_samples", "calibration_min_trace_samples"):
+            value = getattr(self, key)
+            if not isinstance(value, int) or value < 1:
+                raise ValueError(f"{key} must be a positive integer")
+        if self.canvas_width < 2 or self.canvas_height < 2 or self.spline_samples < 2:
+            raise ValueError("Canvas dimensions and spline_samples must be >= 2")
+        if self.beta < 0 or self.max_deviation_px < 0 or self.settle_points < 0:
+            raise ValueError("beta, deviation and settle count must be nonnegative")
+        if self.gain_x <= 0 or self.gain_y <= 0 or self.practice_pace <= 0:
+            raise ValueError("gains and practice pace must be positive")
+        if self.pen_cursor_size <= 0:
+            raise ValueError("pen cursor size must be positive")
+        if not isinstance(self.settle_points, int) or not 0 < self.corner_degrees <= 180:
+            raise ValueError("Invalid settle count or corner threshold")
+        for key in ("confidence", "min_detection_confidence", "min_presence_confidence",
+                    "min_tracking_confidence", "hijack_iou"):
+            if not 0 <= getattr(self, key) <= 1:
+                raise ValueError(f"{key} must be in [0,1]")
+        if self.num_hands != 2:
+            raise ValueError("Anti-hijack tracking requires num_hands=2")
+        if self.landmark_count != 21 or any(not isinstance(i, int) or not 0 <= i < 21
+                                          for i in [self.wrist, self.middle_mcp, self.index_pip, *self.fingers.values()]):
+            raise ValueError("HandLandmarker indices must be integers in [0,20]")
+        for color in (self.ink_bgr, self.background_bgr):
+            if len(color) != 3 or any(not isinstance(c, int) or not 0 <= c <= 255 for c in color):
+                raise ValueError("Colors must contain three byte values")
+        if not 0 <= self.tremor_steady < self.tremor_high or self.calibration_samples < 2:
+            raise ValueError("Invalid jitter calibration thresholds/sample count")
+        gx0, gy0, gx1, gy1 = self.calibration_guide
+        if not (0 <= gx0 < gx1 <= 1 and 0 <= gy0 < gy1 <= 1):
+            raise ValueError("Invalid calibration guide")
+        if self.coordinate_space != "mirrored_capture":
+            raise ValueError("Only mirrored_capture coordinates are supported")
+        if self.mirror is not True:
+            raise ValueError("Capture mirroring is mandatory; remove --no-mirror")
+        return self
+
+    @classmethod
+    def load(cls, path: str | Path) -> Config:
+        values = json.loads(Path(path).read_text(encoding="utf-8"))
+        if "coordinate_space" not in values:
+            # Migrate legacy unmirrored boxes once, including asymmetric ones.
+            if "reach_box" in values:
+                x0, y0, x1, y1 = values["reach_box"]
+                values["reach_box"] = (1 - x1, y0, 1 - x0, y1)
+            values["mirror"] = True
+        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide"):
+            if key in values:
+                values[key] = tuple(values[key])
+        return cls(**values).validate()
+
+    def save(self, path: str | Path) -> None:
+        self.validate()
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)

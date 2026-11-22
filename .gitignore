@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.venv-airwrite/
+node_modules/
+.cleanup-backups/
+*.log
+my_setup.json
+airwrite-config.json
+airwriting*.png
+recordings/
+profiles/airwrite/
+tests/airwrite/sequences/session*.csv

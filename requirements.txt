@@ -1,0 +1,2 @@
+# Canonical project install delegates to the Airwrite dependency list.
+-r requirements-airwrite.txt

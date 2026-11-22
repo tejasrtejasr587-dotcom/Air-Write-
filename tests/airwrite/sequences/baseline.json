@@ -1,0 +1,9 @@
+{
+  "provenance": "Synthetic fixtures generated with seed 20261117; NOT webcam recordings",
+  "beta": 0.02,
+  "measured_jitter_reduction_percent": 64.493322,
+  "measured_mean_lag_px": 5.264066,
+  "minimum_jitter_reduction_percent": 64.0,
+  "maximum_lag_px": 5.3,
+  "threshold_rule": "Y=floor(measured reduction); X=ceil(measured lag*10)/10. Full precision results in measured.json."
+}
