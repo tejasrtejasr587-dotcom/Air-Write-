@@ -24,7 +24,7 @@ from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorag
 from core.web_practice import WebPractice
 from core.dual_view import (
     WindowsInkProvider,
-    TrOCRProvider,
+    RecognizerRegistry,
     RecognitionScheduler,
     ViewMode,
 )
@@ -85,19 +85,15 @@ class WebRuntime:
         self.tip_xy = None
         self.epoch = 0
 
-        self.ink_provider = WindowsInkProvider()
-        ink_avail, _ = self.ink_provider.available()
-        if ink_avail:
-            self.provider = self.ink_provider
-        else:
-            self.trocr_provider = TrOCRProvider()
-            trocr_avail, _ = self.trocr_provider.available()
-            if trocr_avail:
-                self.provider = self.trocr_provider
-            else:
-                self.provider = self.ink_provider
+        self.registry = RecognizerRegistry()
+        default_provider, reason = self.registry.get_default()
+        self.provider = default_provider
+        self.provider_unavailable_reason = reason
 
-        self.scheduler = RecognitionScheduler(self.provider, on_result=self._on_recognition_result, clock=self.clock)
+        if self.provider is not None:
+            self.scheduler = RecognitionScheduler(self.provider, on_result=self._on_recognition_result, clock=self.clock)
+        else:
+            self.scheduler = None
         self.session.canvas.scheduler = self.scheduler
 
         try:
@@ -501,7 +497,11 @@ class WebRuntime:
                         owner=self.owner, preview='/api/preview.jpg' if self.enabled and self.camera_ready else None,
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
-                        recognizer=dict(name=self.provider.name, available=self.provider.available()[0], reason=self.provider.available()[1]),
+                        recognizer=dict(
+                            name=self.provider.name if self.provider else "none",
+                            available=self.provider.available()[0] if self.provider else False,
+                            reason=self.provider.available()[1] if self.provider else self.provider_unavailable_reason
+                        ),
                         calibration_step=self.wizard.step.value if self.calibrating else None,
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
 
@@ -634,6 +634,9 @@ def make_server(runtime: WebRuntime, port: int):
                 self.reply(200 if image else 204, image or b'', 'image/jpeg')
             elif route == "/api/ink.png":
                 self.reply(200, runtime.png(), "image/png")
+            elif route in ("/typography.js", "/airwrite/typography.js"):
+                js_file = Path(__file__).resolve().parent / "typography.js"
+                self.reply(200, js_file.read_bytes(), "application/javascript")
             elif route.startswith("/assets/fonts/"):
                 filename = route.split("/assets/fonts/", 1)[1]
                 fonts_dir = (Path(__file__).resolve().parent.parent / "assets" / "fonts").resolve()

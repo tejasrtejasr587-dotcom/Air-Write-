@@ -165,10 +165,10 @@ class WindowsInkProvider(RecognizerProvider):
 
     def _check_availability(self) -> Tuple[bool, str]:
         try:
-            import winrt.windows.ui.input.inking as inking  # type: ignore
+            import winsdk.windows.ui.input.inking as inking  # type: ignore
         except ImportError:
             try:
-                import winsdk.windows.ui.input.inking as inking  # type: ignore
+                import winrt.windows.ui.input.inking as inking  # type: ignore
             except ImportError:
                 return False, "winrt/winsdk package not installed"
 
@@ -176,7 +176,7 @@ class WindowsInkProvider(RecognizerProvider):
             recognizers = inking.InkRecognizerContainer().get_recognizers()
             if not recognizers or len(recognizers) == 0:
                 return False, "No installed Windows handwriting recognizer found"
-            return True, "Windows Ink available"
+            return True, f"Windows Ink available ({len(recognizers)} recognizers)"
         except Exception as exc:
             return False, f"Windows Ink initialization failed: {exc}"
 
@@ -195,23 +195,78 @@ class WindowsInkProvider(RecognizerProvider):
 
         t0 = time.perf_counter()
         try:
-            def _run_winrt():
+            try:
+                import winsdk.windows.foundation as foundation  # type: ignore
+                import winsdk.windows.ui.input.inking as inking  # type: ignore
+            except ImportError:
+                import winrt.windows.foundation as foundation  # type: ignore
                 import winrt.windows.ui.input.inking as inking  # type: ignore
-                # Execution with actual API if installed
-                return []
 
-            candidates = asyncio.run(asyncio.to_thread(_run_winrt))
+            builder = inking.InkStrokeBuilder()
+            container = inking.InkStrokeContainer()
+
+            stroke_count = 0
+            for s in strokes:
+                pts = [foundation.Point(float(pt[0]), float(pt[1])) for pt in s.raw_points if len(pt) >= 2]
+                if len(pts) >= 2:
+                    ink_stroke = builder.create_stroke(pts)
+                    container.add_stroke(ink_stroke)
+                    stroke_count += 1
+
+            if stroke_count == 0:
+                latency = (time.perf_counter() - t0) * 1000
+                return RecognitionResult(
+                    status=RecognitionStatus.FAILED,
+                    provider=self.name,
+                    latency_ms=latency,
+                    error_reason="No valid stroke points to recognize",
+                )
+
+            rec_container = inking.InkRecognizerContainer()
+
+            async def _run_async_recognize():
+                op = rec_container.recognize_async(container, inking.InkRecognitionTarget.ALL)
+                deadline = time.perf_counter() + 3.0
+                while op.status.value == 0:
+                    await asyncio.sleep(0.005)
+                    if time.perf_counter() > deadline:
+                        return None
+                if op.status.value == 1:
+                    return op.get_results()
+                return None
+
+            winrt_results = asyncio.run(_run_async_recognize())
             latency = (time.perf_counter() - t0) * 1000
-            if not candidates:
+
+            if not winrt_results or len(winrt_results) == 0:
                 return RecognitionResult(
                     status=RecognitionStatus.FAILED,
                     provider=self.name,
                     latency_ms=latency,
                     error_reason="No recognition candidates returned",
                 )
+
+            all_segment_candidates = []
+            for segment in winrt_results:
+                cands = list(segment.get_text_candidates())
+                if not cands:
+                    return RecognitionResult(
+                        status=RecognitionStatus.FAILED,
+                        provider=self.name,
+                        latency_ms=latency,
+                        error_reason="Segment returned 0 candidates",
+                    )
+                all_segment_candidates.append(cands)
+
+            if len(all_segment_candidates) == 1:
+                candidates_list = [(c, 1.0) for c in all_segment_candidates[0]]
+            else:
+                merged_best = " ".join(cands[0] for cands in all_segment_candidates)
+                candidates_list = [(merged_best, 1.0)]
+
             return RecognitionResult(
                 status=RecognitionStatus.OK,
-                candidates=tuple(candidates),
+                candidates=tuple(candidates_list),
                 provider=self.name,
                 latency_ms=latency,
             )
@@ -225,48 +280,36 @@ class WindowsInkProvider(RecognizerProvider):
             )
 
 
-class TrOCRProvider(RecognizerProvider):
-    """TrOCR handwriting recognizer provider."""
+class RecognizerRegistry:
+    """Registry of verified, working recognizer providers.
+    Placeholder providers that always fail are never registered.
+    """
 
     def __init__(self):
-        self._available, self._reason = self._check_availability()
+        self._providers: Dict[str, RecognizerProvider] = {}
+        self._unavailable_reason: str = "No recognizer providers available"
+        self._discover()
+
+    def _discover(self):
+        win_ink = WindowsInkProvider()
+        avail, reason = win_ink.available()
+        if avail:
+            self._providers[win_ink.name] = win_ink
+        else:
+            self._unavailable_reason = reason
 
     @property
-    def name(self) -> str:
-        return "trocr"
+    def providers(self) -> Dict[str, RecognizerProvider]:
+        return dict(self._providers)
 
-    def available(self) -> Tuple[bool, str]:
-        return self._available, self._reason
+    def get_available(self) -> List[RecognizerProvider]:
+        return list(self._providers.values())
 
-    def _check_availability(self) -> Tuple[bool, str]:
-        try:
-            import torch  # type: ignore
-            import transformers  # type: ignore
-            return True, "TrOCR available"
-        except ImportError as exc:
-            mod_name = getattr(exc, "name", str(exc))
-            return False, f"Missing dependency: {mod_name}"
-
-    def recognize(
-        self,
-        word_geometry: WordGeometry,
-        strokes: List[Mark],
-        language: str = "en",
-    ) -> RecognitionResult:
-        if not self._available:
-            return RecognitionResult(
-                status=RecognitionStatus.UNAVAILABLE,
-                provider=self.name,
-                error_reason=self._reason,
-            )
-        t0 = time.perf_counter()
-        latency = (time.perf_counter() - t0) * 1000
-        return RecognitionResult(
-            status=RecognitionStatus.FAILED,
-            provider=self.name,
-            latency_ms=latency,
-            error_reason="TrOCR model not loaded",
-        )
+    def get_default(self) -> Tuple[Optional[RecognizerProvider], str]:
+        if self._providers:
+            first = next(iter(self._providers.values()))
+            return first, "OK"
+        return None, self._unavailable_reason
 
 
 def extract_word_geometries(
@@ -326,7 +369,8 @@ def stroke_hash(strokes: List[Mark]) -> str:
     return hasher.hexdigest()
 
 
-LATE_ATTACH_DELAY = 0.5  # Seconds after commit deadline before late-attach window closes
+LATE_ATTACH_WINDOW = 2.0  # Seconds after commit deadline before late-attach window closes
+LATE_ATTACH_DELAY = LATE_ATTACH_WINDOW  # Backward compatibility alias
 
 
 class RecognitionScheduler:
@@ -358,12 +402,17 @@ class RecognitionScheduler:
     def get_state(self, word_id: int) -> Optional[RecognitionState]:
         return self._states.get(word_id)
 
+    def cancel_pending(self, word_id: int):
+        """Cancel any scheduled recognition job for word_id before it fires."""
+        if word_id in self._scheduled_times:
+            del self._scheduled_times[word_id]
+
     def schedule_recognition(
         self,
         word_geometry: WordGeometry,
         strokes: List[Mark],
         state: RecognitionState,
-        delay: float = LATE_ATTACH_DELAY,
+        delay: float = LATE_ATTACH_WINDOW,
         immediate: bool = False,
     ):
         """Schedule recognition for a word.

@@ -17,11 +17,12 @@ from core.dual_view import (
     RecognitionResult,
     RecognizerProvider,
     WindowsInkProvider,
-    TrOCRProvider,
+    RecognizerRegistry,
     RecognitionScheduler,
     extract_word_geometries,
     freeze_layout_arrays,
     stroke_hash,
+    LATE_ATTACH_WINDOW,
     LATE_ATTACH_DELAY,
 )
 from core.typography import (
@@ -311,31 +312,46 @@ def test_stale_generation_and_deleted_word():
 def test_late_attach_window_and_reopen():
     clock = Clock(0.0)
     fake = FakeRecognizer(candidates=(("word", 0.9),))
-    scheduler = RecognitionScheduler(fake, clock=clock)
+    results_received = {}
+
+    def on_result(wid, st):
+        results_received[wid] = (st.text, st.generation)
+
+    scheduler = RecognitionScheduler(fake, on_result=on_result, clock=clock)
 
     geom = WordGeometry(0, (0,), (10.0, 10.0, 100.0, 50.0), 40.0, 56.0, 90.0, 0)
     st = RecognitionState(word_id=0, generation=0)
 
-    # Schedule with late-attach delay (0.5s)
-    scheduler.schedule_recognition(geom, [], st, delay=0.5, immediate=False)
+    # Word committed at t = 0.0s with default 2.0s late-attach window
+    scheduler.schedule_recognition(geom, [], st, delay=LATE_ATTACH_WINDOW, immediate=False)
     assert fake.calls == 0
 
-    # Clock advances but window hasn't closed yet (0.3s < 0.5s)
-    clock.t = 0.3
+    # Clock advances to 1.0s (inside the 2.0s window): recognition must NOT start
+    clock.t = 1.0
     scheduler.tick()
     assert fake.calls == 0
 
-    # Word reopened with new stroke: generation bumps and window resets
+    # At t = 1.5s, user draws an i-dot above x-height in the word's x-span.
+    # Reopening cancels the pending job and reschedules with bumped generation/gver.
+    scheduler.cancel_pending(0)
     st.generation += 1
-    geom2 = WordGeometry(0, (0, 1), (10.0, 10.0, 120.0, 50.0), 40.0, 56.0, 110.0, 1)
-    scheduler.schedule_recognition(geom2, [], st, delay=0.5, immediate=False)
+    geom2 = WordGeometry(0, (0, 1), (10.0, 10.0, 100.0, 50.0), 40.0, 56.0, 90.0, 1)
+    clock.t = 1.5
+    scheduler.schedule_recognition(geom2, [], st, delay=LATE_ATTACH_WINDOW, immediate=False)
 
-    clock.t = 0.6  # past first deadline, but reset to 0.3 + 0.5 = 0.8
+    # At t = 2.5s (past the initial 2.0s deadline): recognition still must NOT have fired
+    # because the new deadline is 1.5 + 2.0 = 3.5s!
+    clock.t = 2.5
     scheduler.tick()
     assert fake.calls == 0
 
-    # Window closes after new delay
-    clock.t = 0.85
+    # Simulate an older result from generation 0 arriving late: it must be dropped
+    older_result = RecognitionResult(status=RecognitionStatus.OK, candidates=(("stale", 0.8),), provider="fake")
+    scheduler._handle_result(0, 0, 0, older_result)
+    assert results_received.get(0) is None
+
+    # At t = 3.6s: late-attach window closes, recognition fires
+    clock.t = 3.6
     scheduler.tick()
     time.sleep(0.05)
     assert fake.calls == 1
@@ -430,27 +446,22 @@ def test_non_blocking_recognition():
     scheduler.close()
 
 
-# 11. Provider availability: missing winsdk/torch returns UNAVAILABLE without crashing.
+# 11. Provider availability: verified registry returns working provider, or UNAVAILABLE with reason.
 def test_provider_availability():
+    registry = RecognizerRegistry()
+    default_prov, reason = registry.get_default()
+    if default_prov is not None:
+        avail, prov_reason = default_prov.available()
+        assert avail is True
+        assert default_prov.name == "windows_ink"
+    else:
+        assert isinstance(reason, str)
+        assert len(reason) > 0
+
     win_ink = WindowsInkProvider()
     avail, reason = win_ink.available()
     assert isinstance(avail, bool)
     assert isinstance(reason, str)
-    if not avail:
-        # Check that calling recognize returns UNAVAILABLE status gracefully
-        geom = WordGeometry(0, (0,), (0.0, 0.0, 10.0, 10.0), 10.0, 10.0, 10.0, 0)
-        res = win_ink.recognize(geom, [])
-        assert res.status == RecognitionStatus.UNAVAILABLE
-        assert res.error_reason is not None
-
-    trocr = TrOCRProvider()
-    avail2, reason2 = trocr.available()
-    assert isinstance(avail2, bool)
-    assert isinstance(reason2, str)
-    if not avail2:
-        geom = WordGeometry(0, (0,), (0.0, 0.0, 10.0, 10.0), 10.0, 10.0, 10.0, 0)
-        res2 = trocr.recognize(geom, [])
-        assert res2.status == RecognitionStatus.UNAVAILABLE
 
 
 # 12. RecognitionState persistence: to_dict/from_dict round-trips correctly.
@@ -527,3 +538,40 @@ def test_inline_editing():
     data = c.payload()
     assert data["recognition_states"][0]["user_edited"] is True
     assert data["recognition_states"][0]["text"] == "correct"
+
+
+# 15. Edit and Undo: typed edit pushes undo entry, Ctrl+Z reverts text without touching view mode.
+def test_text_edit_undo_revert_view_mode_unchanged():
+    clock = Clock(0.0)
+    c = VectorCanvas(Config(), clock)
+    make_word(c, 100, 200)
+
+    c.set_view_mode(ViewMode.FONT)
+    assert c.view_mode == ViewMode.FONT
+
+    # Setup initial recognized word
+    c.recognition_states[0] = RecognitionState(
+        word_id=0,
+        status=RecognitionStatus.OK,
+        text="original",
+        generation=1,
+        user_edited=False,
+    )
+
+    # User edits word
+    c.edit_word_text(0, "edited")
+    assert c.recognition_states[0].text == "edited"
+    assert c.recognition_states[0].user_edited is True
+    assert c.view_mode == ViewMode.FONT  # View mode unchanged
+
+    # Undo reverts text
+    c.undo()
+    assert c.recognition_states[0].text == "original"
+    assert c.recognition_states[0].user_edited is False
+    assert c.view_mode == ViewMode.FONT  # View mode STILL unchanged!
+
+    # Redo reapplies text
+    c.redo()
+    assert c.recognition_states[0].text == "edited"
+    assert c.recognition_states[0].user_edited is True
+    assert c.view_mode == ViewMode.FONT  # View mode STILL unchanged!

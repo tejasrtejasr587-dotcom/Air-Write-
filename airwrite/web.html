@@ -17,6 +17,9 @@
 .word-editor{position:absolute;z-index:20;background:white;border:1px solid var(--green);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,0.15);padding:4px 6px;display:flex;gap:4px}
 .word-editor input{font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:4px;outline:none;width:130px}
 .word-editor button{font-size:11px;padding:3px 7px}
+@font-face{font-family:'Caveat';src:url('/assets/fonts/Caveat[wght].ttf') format('truetype');font-weight:100 900;font-display:block}
+@font-face{font-family:'Lato';src:url('/assets/fonts/Lato-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:block}
+@font-face{font-family:'Open Sans';src:url('/assets/fonts/OpenSans[wdth,wght].ttf') format('truetype');font-weight:300 800;font-display:block}
 </style>
 </head>
 <body>
@@ -44,7 +47,7 @@
 <section class="panel" aria-label="Writing canvas">
 <div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
 <div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="commitWord" hidden>Commit Word</button></div>
-<div class="line-tools" role="group" aria-label="Dual-view display mode"><label>View</label><div class="segmented" role="radiogroup" aria-label="View mode"><button id="viewInk" aria-pressed="true" data-mode="INK">Ink</button><button id="viewFont" aria-pressed="false" data-mode="FONT">Font</button><button id="viewCompare" aria-pressed="false" data-mode="COMPARE">Compare</button><button id="viewOverlay" aria-pressed="false" data-mode="OVERLAY">Overlay</button></div><label for="fontSelect">Font</label><select id="fontSelect"><option value="Caveat">Caveat (Handwriting)</option><option value="Lato">Lato (Sans)</option><option value="Open Sans">Open Sans</option><option value="sans-serif">System Sans</option></select><span id="recognizerBadge" class="recognizer-badge" hidden></span></div>
+<div class="line-tools" role="group" aria-label="Dual-view display mode"><label>View</label><div class="segmented" role="radiogroup" aria-label="View mode"><button id="viewInk" aria-pressed="true" data-mode="INK">Ink</button><button id="viewFont" aria-pressed="false" data-mode="FONT">Font</button><button id="viewCompare" aria-pressed="false" data-mode="COMPARE">Compare</button><button id="viewOverlay" aria-pressed="false" data-mode="OVERLAY">Overlay</button></div><label for="fontSelect">Font</label><select id="fontSelect"><option value="Caveat">Caveat (Handwriting)</option><option value="Lato">Lato (Sans)</option><option value="Open Sans">Open Sans</option></select><span id="recognizerBadge" class="recognizer-badge" hidden></span></div>
 <div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div id="wordEditor" class="word-editor" hidden><input id="wordInput" type="text" autocomplete="off" placeholder="Edit word…"><button id="wordSave" class="primary">Save</button><button id="wordCancel" class="quiet">Cancel</button></div><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
 <div class="canvas-footer"><span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span><span><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span></div>
 </section>
@@ -60,6 +63,7 @@
 <div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
+<script src="/typography.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -181,7 +185,18 @@ function renderPractice(s){
 }
 const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0,cachedStrokes=[];
 const layoutCache=new Map();
-const fontMetricsCache={};
+const measureCanvas=document.createElement('canvas');
+const measureCtx=measureCanvas.getContext('2d');
+const measureFn=(text,fontStr)=>{measureCtx.font=fontStr;return measureCtx.measureText(text)};
+const typographyManager=window.AirwriteTypography?new window.AirwriteTypography.TypographyMetricsManager(measureFn):null;
+
+if(document.fonts){
+ document.fonts.addEventListener('loadingdone',()=>{
+  if(typographyManager)typographyManager.clear();
+  layoutCache.clear();
+  if(state)renderInk(state);
+ });
+}
 let editingWordId=null;
 
 function mark(ctx,s,color,alpha=1.0){
@@ -194,70 +209,24 @@ function mark(ctx,s,color,alpha=1.0){
  ctx.restore();
 }
 
-function getFontScaleRatio(fontFamily){
- if(!fontMetricsCache[fontFamily]){
-  const refPx=200;
-  const off=document.createElement('canvas');
-  const octx=off.getContext('2d');
-  octx.font=`${refPx}px "${fontFamily}", sans-serif`;
-  const m=octx.measureText('x');
-  const ascent=m.actualBoundingBoxAscent||100;
-  fontMetricsCache[fontFamily]=ascent/refPx;
- }
- return fontMetricsCache[fontFamily];
-}
-
 function getWordLayout(wordId, text, fontFamily, xHeightPx, inkWidthPx, baselineY, leftX, config){
  const key=`${wordId}:${text}:${fontFamily}:${xHeightPx.toFixed(1)}:${inkWidthPx.toFixed(1)}`;
  if(layoutCache.has(key))return layoutCache.get(key);
- const ratio=getFontScaleRatio(fontFamily);
- const fontPx=xHeightPx/ratio;
- const off=document.createElement('canvas');
- const octx=off.getContext('2d');
- octx.font=`${fontPx}px "${fontFamily}", sans-serif`;
- const naturalAdv=octx.measureText(text).width;
- const nChars=text.length;
- let trackingPx=0, offsetX=0;
- const minEm=config?.tracking_min_em??-0.04;
- const maxEm=config?.tracking_max_em??0.25;
- const alignment=config?.alignment??'center';
-
- if(nChars<=1){
-  trackingPx=0;
-  offsetX=(inkWidthPx-naturalAdv)/2.0;
- }else{
-  const gap=inkWidthPx-naturalAdv;
-  const rawTracking=gap/(nChars-1);
-  trackingPx=Math.max(minEm*fontPx, Math.min(rawTracking, maxEm*fontPx));
-  const totalW=naturalAdv+trackingPx*(nChars-1);
-  if(totalW<inkWidthPx){
-   offsetX=alignment==='center'?(inkWidthPx-totalW)/2.0:0;
-  }else{
-   offsetX=0;
-  }
+ if(window.AirwriteTypography){
+  const layout=window.AirwriteTypography.computeWordLayout({
+   wordId, text, fontFamily, xHeightPx, inkWidthPx, baselineY, leftX,
+   measure: measureFn, config: config || {}
+  });
+  layoutCache.set(key, layout);
+  return layout;
  }
- const layout={wordId, text, fontFamily, fontPx, trackingPx, offsetX:leftX+offsetX, baselineY};
- layoutCache.set(key, layout);
- return layout;
+ return {usable:false, error:'Typography module not loaded'};
 }
 
 function drawFontGlyphs(ctx, layout, color='#223b37'){
- ctx.save();
- ctx.font=`${layout.fontPx}px "${layout.fontFamily}", sans-serif`;
- ctx.textBaseline='alphabetic';
- ctx.fillStyle=color;
- if('letterSpacing' in ctx && typeof ctx.letterSpacing==='string'){
-  ctx.letterSpacing=`${layout.trackingPx}px`;
-  ctx.fillText(layout.text, layout.offsetX, layout.baselineY);
- }else{
-  let curX=layout.offsetX;
-  for(let i=0;i<layout.text.length;i++){
-   const ch=layout.text[i];
-   ctx.fillText(ch, curX, layout.baselineY);
-   curX+=ctx.measureText(ch).width+layout.trackingPx;
-  }
+ if(window.AirwriteTypography){
+  window.AirwriteTypography.renderWordText(ctx, layout, color);
  }
- ctx.restore();
 }
 
 function drawWordBadge(ctx, geom, status){
@@ -309,16 +278,23 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
  if(mode === 'INK'){
   for(const stroke of strokes) mark(ctx, stroke, s.ink_color);
  }else if(mode === 'FONT'){
-  for(const stroke of strokes){
-   if(stroke.word_id === null || !fontEligible.has(stroke.word_id)){
-    mark(ctx, stroke, s.ink_color);
-   }
-  }
+  const fallbackInkWords = new Set();
   for(const wid of fontEligible){
    const geom = wordGeoms[wid], st = recStates[wid];
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
-    drawFontGlyphs(ctx, layout, s.ink_color);
+    if(layout && layout.usable){
+     drawFontGlyphs(ctx, layout, s.ink_color);
+    }else{
+     fallbackInkWords.add(wid);
+    }
+   }else{
+    fallbackInkWords.add(wid);
+   }
+  }
+  for(const stroke of strokes){
+   if(stroke.word_id === null || !fontEligible.has(stroke.word_id) || fallbackInkWords.has(stroke.word_id)){
+    mark(ctx, stroke, s.ink_color);
    }
   }
   if(!isExport){
@@ -326,6 +302,8 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
     const wid = Number(widStr);
     if(!fontEligible.has(wid) && wordGeoms[wid]){
      drawWordBadge(ctx, wordGeoms[wid], st.status);
+    }else if(fallbackInkWords.has(wid) && wordGeoms[wid]){
+     drawWordBadge(ctx, wordGeoms[wid], 'UNAVAILABLE');
     }
    }
   }
@@ -336,7 +314,7 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
    const geom = wordGeoms[wid], st = recStates[wid];
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
-    drawFontGlyphs(ctx, layout, s.ink_color);
+    if(layout && layout.usable) drawFontGlyphs(ctx, layout, s.ink_color);
    }
   }
  }else if(mode === 'COMPARE'){
@@ -345,7 +323,7 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
    const geom = wordGeoms[wid], st = recStates[wid];
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px * 0.8, geom.ink_width_px, geom.baseline_y + (geom.x_height_px * 0.4), geom.bbox[0], s.typography_config);
-    drawFontGlyphs(ctx, layout, '#1f4c3e');
+    if(layout && layout.usable) drawFontGlyphs(ctx, layout, '#1f4c3e');
    }
   }
  }
@@ -551,16 +529,26 @@ for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','pr
 // activate that button. Keyboard navigation retains its normal focus behavior.
 document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});
 document.addEventListener('keydown',event=>{
- if(['INPUT','SELECT','TEXTAREA'].includes(event.target.tagName))return;
+ const isEditable=el=>{
+  if(!el)return false;
+  const tag=el.tagName?el.tagName.toUpperCase():'';
+  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return true;
+  if(el.isContentEditable)return true;
+  if(el.getAttribute&&(el.getAttribute('role')==='textbox'||el.getAttribute('contenteditable')==='true'))return true;
+  return false;
+ };
+ if(isEditable(event.target)||isEditable(document.activeElement))return;
  const key=event.key.toLowerCase();
  if(event.code==='Space'){if(event.target.tagName==='BUTTON')return;event.preventDefault();if(!event.repeat&&!held&&state?.enabled&&(!state.practice||state.practice.recording)){held=true;safeCommand('space',{held:true})}return}
  if(event.repeat)return;
  if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
  if(event.ctrlKey||event.metaKey||event.altKey)return;
+ if(event.isComposing||event.keyCode===229)return;
  if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice)event.shiftKey?calibrate():safeCommand('clear')}
  else if(key==='s'){event.preventDefault();save()}
  else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
  else if(key==='t'&&state&&!state.practice){
+  if(window.AirwriteTypography&&!window.AirwriteTypography.shouldHandleHotkeyT(event,document.activeElement))return;
   const modes=['INK','FONT','COMPARE','OVERLAY'];
   const cur=(state.view_mode||'INK').toUpperCase();
   const next=modes[(modes.indexOf(cur)+1)%modes.length];

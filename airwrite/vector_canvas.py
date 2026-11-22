@@ -10,6 +10,7 @@ from core.dual_view import (
     RecognitionState,
     extract_word_geometries,
     freeze_layout_arrays,
+    LATE_ATTACH_WINDOW,
     LATE_ATTACH_DELAY,
 )
 from core.typography import TypographyConfig
@@ -48,19 +49,31 @@ class VectorCanvas:
 
     def edit_word_text(self, word_id: int, new_text: str):
         if word_id not in self.recognition_states:
-            self.recognition_states[word_id] = RecognitionState(
+            st = RecognitionState(
                 word_id=word_id,
                 status=RecognitionStatus.OK,
                 text=new_text,
                 user_edited=True,
                 generation=1,
             )
+            self.history.append(('text_edit', (word_id, None, RecognitionStatus.PENDING, False, new_text)))
+            self.redo_strokes.clear()
+            self.recognition_states[word_id] = st
+            self.invalidate()
         else:
             st = self.recognition_states[word_id]
+            old_text = st.text
+            old_status = st.status
+            old_user_edited = st.user_edited
+            if old_text == new_text:
+                return
+            self.history.append(('text_edit', (word_id, old_text, old_status, old_user_edited, new_text)))
+            self.redo_strokes.clear()
             st.text = new_text
             st.status = RecognitionStatus.OK
             st.user_edited = True
             st.generation += 1
+            self.invalidate()
 
     def invalidate(self):
         self.version += 1
@@ -81,6 +94,8 @@ class VectorCanvas:
             mark = Mark(self.seq, raw, word, accent, dot, self.clock()); self.seq += 1
             self.strokes.append(mark); self.history.append(('stroke', mark)); self.redo_strokes.clear()
             self.deadline = mark.ended + WORD_PAUSE; self.invalidate()
+            if self.scheduler and (accent or word in self.word_geometries):
+                self.scheduler.cancel_pending(word)
         self.active = None
 
     def tick(self):
@@ -105,6 +120,8 @@ class VectorCanvas:
         for wid in to_remove:
             del self.word_geometries[wid]
 
+        late_window = getattr(self.config, "late_attach_window", LATE_ATTACH_WINDOW)
+
         for wid, geom in new_geoms.items():
             prev_geom = self.word_geometries.get(wid)
             gver = 0
@@ -128,14 +145,14 @@ class VectorCanvas:
                 st = RecognitionState(word_id=wid, status=RecognitionStatus.PENDING, generation=0)
                 self.recognition_states[wid] = st
                 if self.scheduler:
-                    self.scheduler.schedule_recognition(geom, word_strokes, st, delay=LATE_ATTACH_DELAY)
+                    self.scheduler.schedule_recognition(geom, word_strokes, st, delay=late_window)
             else:
                 st = self.recognition_states[wid]
                 if not st.user_edited and (prev_geom is None or prev_geom.bbox != geom.bbox or prev_geom.stroke_ids != geom.stroke_ids):
                     st.generation += 1
                     st.status = RecognitionStatus.PENDING
                     if self.scheduler:
-                        self.scheduler.schedule_recognition(geom, word_strokes, st, delay=LATE_ATTACH_DELAY)
+                        self.scheduler.schedule_recognition(geom, word_strokes, st, delay=late_window)
 
     def commit(self):
         self.deadline = None
@@ -149,19 +166,41 @@ class VectorCanvas:
         self.end(); self.deadline = None
         if self.history:
             op, value = self.history.pop(); self.redo_strokes.append((op, value))
-            if op == 'layout': self.packed = value[0]
-            else: self.strokes.pop()
+            if op == 'layout':
+                self.packed = value[0]
+                self._ensure_layout()
+            elif op == 'text_edit':
+                wid, old_text, old_status, old_user_edited, _ = value
+                if wid in self.recognition_states:
+                    st = self.recognition_states[wid]
+                    st.text = old_text
+                    st.status = old_status
+                    st.user_edited = old_user_edited
+                    st.generation += 1
+            else:
+                self.strokes.pop()
+                self._ensure_layout()
             self.invalidate()
-            self._ensure_layout()
 
     def redo(self):
         self.end(); self.deadline = None
         if self.redo_strokes:
             op, value = self.redo_strokes.pop(); self.history.append((op, value))
-            if op == 'layout': self.packed = value[1]
-            else: self.strokes.append(value)
+            if op == 'layout':
+                self.packed = value[1]
+                self._ensure_layout()
+            elif op == 'text_edit':
+                wid, _, _, _, new_text = value
+                if wid in self.recognition_states:
+                    st = self.recognition_states[wid]
+                    st.text = new_text
+                    st.status = RecognitionStatus.OK
+                    st.user_edited = True
+                    st.generation += 1
+            else:
+                self.strokes.append(value)
+                self._ensure_layout()
             self.invalidate()
-            self._ensure_layout()
 
     def clear(self):
         self.active = self.deadline = None; self.packed = frozenset()
@@ -227,23 +266,8 @@ class VectorCanvas:
         else:
             cv2.polylines(img, [p], False, color, max(1, round(w)), cv2.LINE_AA, shift=8)
 
-    def _draw_word_font(self, img, wid, offset_y=0.0):
-        geom = self.word_geometries.get(wid)
-        st = self.recognition_states.get(wid)
-        if not geom or not st or not st.text:
-            return
-        text = st.text
-        scale = geom.x_height_px / 30.0
-        font_face = cv2.FONT_HERSHEY_SIMPLEX
-        thickness = max(1, round(scale * 1.5))
-        x = int(geom.bbox[0])
-        y = int(geom.baseline_y + offset_y)
-        cv2.putText(img, text, (x, y), font_face, scale, (35, 35, 35), thickness, cv2.LINE_AA)
-
     def render(self, view_mode=None):
-        mode = self.view_mode if view_mode is None else view_mode
-        if isinstance(mode, str):
-            mode = ViewMode(mode.upper())
+        """Render canvas as image. Ink-only: font rendering is handled browser-side."""
         c = self.config
         img = np.full((c.canvas_height, c.canvas_width, 3), c.background_bgr, np.uint8)
         data = self.payload()
@@ -252,42 +276,16 @@ class VectorCanvas:
             ink_strokes = []
         active_stroke = data['active']
 
-        render_as_font = set()
-        if mode in (ViewMode.FONT, ViewMode.OVERLAY, ViewMode.COMPARE):
-            for wid, st in self.recognition_states.items():
-                if st.user_edited or (st.status == RecognitionStatus.OK and (st.confidence or 0.0) >= self.typography_config.confidence_threshold):
-                    render_as_font.add(wid)
-
-        if mode == ViewMode.INK or mode not in (ViewMode.FONT, ViewMode.OVERLAY, ViewMode.COMPARE):
-            for s in ink_strokes:
-                self._draw_stroke(img, s, c.ink_bgr)
-        elif mode == ViewMode.FONT:
-            for s in ink_strokes:
-                if s['word_id'] not in render_as_font:
-                    self._draw_stroke(img, s, c.ink_bgr)
-            for wid in render_as_font:
-                self._draw_word_font(img, wid)
-        elif mode == ViewMode.OVERLAY:
-            overlay_layer = img.copy()
-            for s in ink_strokes:
-                self._draw_stroke(overlay_layer, s, c.ink_bgr)
-            alpha = self.typography_config.overlay_ink_opacity
-            cv2.addWeighted(overlay_layer, alpha, img, 1 - alpha, 0, img)
-            for wid in render_as_font:
-                self._draw_word_font(img, wid)
-        elif mode == ViewMode.COMPARE:
-            for s in ink_strokes:
-                self._draw_stroke(img, s, c.ink_bgr)
-            for wid in render_as_font:
-                self._draw_word_font(img, wid, offset_y=TARGET_X_HEIGHT * self.zoom * 0.5)
+        for s in ink_strokes:
+            self._draw_stroke(img, s, c.ink_bgr)
 
         # Invariant 6: Active stroke and uncommitted strokes are drawn as ink in EVERY view mode
         if active_stroke:
             self._draw_stroke(img, active_stroke, c.ink_bgr)
         return img
 
-    def save(self, path, ink_only=False):
+    def save(self, path, ink_only=True):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        img = self.render(view_mode=ViewMode.INK if ink_only else self.view_mode)
+        img = self.render()
         if not cv2.imwrite(str(path), img):
             raise OSError(f'Could not save {path}')

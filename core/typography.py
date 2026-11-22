@@ -15,25 +15,28 @@ class FontInfo:
     weight: int = 400
 
 
-# Bundle candidate definitions (verify licenses: "not verified")
+# Bundled font definitions with verified OFL-1.1 licenses
 FONT_CANDIDATES: Tuple[FontInfo, ...] = (
     FontInfo(
         family="Caveat",
-        filename="Caveat-Regular.ttf",
-        license_status="not verified",
-        is_variable=False,
+        filename="Caveat[wght].ttf",
+        license_status="OFL-1.1",
+        is_variable=True,
+        weight=400,
     ),
     FontInfo(
         family="Lato",
         filename="Lato-Regular.ttf",
-        license_status="not verified",
+        license_status="OFL-1.1",
         is_variable=False,
+        weight=400,
     ),
     FontInfo(
         family="Open Sans",
-        filename="OpenSans-Regular.ttf",
-        license_status="not verified",
-        is_variable=False,
+        filename="OpenSans[wdth,wght].ttf",
+        license_status="OFL-1.1",
+        is_variable=True,
+        weight=400,
     ),
 )
 
