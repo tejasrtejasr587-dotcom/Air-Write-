@@ -14,6 +14,7 @@ class Mark:
     accent: bool
     is_dot: bool
     ended: float
+    letter_gap: bool = False
 
 
 def classify(points, dot, strokes, started, pending, snap):

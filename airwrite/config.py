@@ -82,6 +82,8 @@ class Config:
     linked_gain: bool = True
     practice_pace: float = 1.0
     pen_cursor_size: float = 8.0
+    t_word: float = 3.0
+    late_attach_window: float = 1.0
 
     @property
     def fingers(self) -> dict[str, int]:
@@ -119,8 +121,8 @@ class Config:
                 raise ValueError(f"{key} must be a positive integer")
         if self.canvas_width < 2 or self.canvas_height < 2 or self.spline_samples < 2:
             raise ValueError("Canvas dimensions and spline_samples must be >= 2")
-        if self.beta < 0 or self.max_deviation_px < 0 or self.settle_points < 0:
-            raise ValueError("beta, deviation and settle count must be nonnegative")
+        if self.beta < 0 or self.max_deviation_px < 0 or self.settle_points < 0 or self.t_word < 0 or self.late_attach_window < 0:
+            raise ValueError("beta, deviation, settle count, t_word and late_attach_window must be nonnegative")
         if self.gain_x <= 0 or self.gain_y <= 0 or self.practice_pace <= 0:
             raise ValueError("gains and practice pace must be positive")
         if self.pen_cursor_size <= 0:

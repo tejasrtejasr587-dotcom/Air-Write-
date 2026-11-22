@@ -14,6 +14,7 @@ from core.dual_view import (
     LATE_ATTACH_DELAY,
 )
 from core.typography import TypographyConfig
+from core.word_buffer import WordBuffer, WordBufferState
 from .canvas import Stroke
 
 
@@ -38,6 +39,13 @@ class VectorCanvas:
         self.word_geometries = {}
         self.typography_config = TypographyConfig()
         self.scheduler = None
+
+        # WordBuffer state machine (Step 6A)
+        self.word_buffer = WordBuffer(
+            t_word=getattr(self.config, 't_word', 3.0),
+            late_attach_window=getattr(self.config, 'late_attach_window', 1.0),
+        )
+        self.last_stroke_ended = None
 
     def set_view_mode(self, mode):
         if isinstance(mode, str):
@@ -88,19 +96,127 @@ class VectorCanvas:
 
     def end(self):
         if self.active:
-            raw = tuple(self.active); dot = Stroke(raw).is_dot(self.config)
+            raw = tuple(self.active)
+            dot = Stroke(raw).is_dot(self.config)
+            now = self.clock()
+
+            is_letter_gap = False
+            if self.strokes:
+                is_letter_gap = (self.started - self.strokes[-1].ended >= WORD_PAUSE)
+
             pending = {m.word_id for m in self.strokes if m.id not in self.packed}
-            word, accent = classify(raw, dot, self.strokes, self.started, pending, self.mode == 'snap')
-            mark = Mark(self.seq, raw, word, accent, dot, self.clock()); self.seq += 1
-            self.strokes.append(mark); self.history.append(('stroke', mark)); self.redo_strokes.clear()
-            self.deadline = mark.ended + WORD_PAUSE; self.invalidate()
-            if self.scheduler and (accent or word in self.word_geometries):
-                self.scheduler.cancel_pending(word)
+            matched_wid, matched_accent = classify(raw, dot, self.strokes, self.started, pending, self.mode == 'snap')
+
+            word_id = None
+            accent = False
+
+            if self.word_buffer.is_complete:
+                late_win = getattr(self.config, 'late_attach_window', 1.0)
+                time_since_complete = (self.started - self.word_buffer.completed_at) if self.word_buffer.completed_at is not None else 999.0
+
+                is_near = False
+                prev_wid = None
+                if self.mode != 'snap':
+                    if matched_accent:
+                        is_near = True
+                        prev_wid = matched_wid
+                    elif self.strokes:
+                        prev_wid = self.strokes[-1].word_id
+                        prev_marks = [s for s in self.strokes if s.word_id == prev_wid]
+                        body = [v for m in prev_marks if not m.accent and not m.is_dot for v in m.raw_points] or [v for m in prev_marks for v in m.raw_points]
+                        if body:
+                            b = np.asarray(body)
+                            p = np.asarray(raw)
+                            lo, hi = p.min(0), p.max(0)
+                            h = max(12., np.ptp(b[:, 1]))
+                            gap = max(lo[0] - b[:, 0].max(), b[:, 0].min() - hi[0], 0.)
+                            if gap <= max(24., h * 0.8):
+                                is_near = True
+
+                if time_since_complete <= late_win and is_near and prev_wid is not None:
+                    # Reopen previous word within late window
+                    word_id = prev_wid
+                    accent = matched_accent
+                    self.word_buffer.reopen_word(word_id)
+                    # Unpack this word so it displays as ink while open
+                    self.packed = frozenset(s.id for s in self.strokes if s.word_id != word_id and s.id in self.packed)
+                    if word_id in self.recognition_states:
+                        st = self.recognition_states[word_id]
+                        st.generation += 1
+                        st.status = RecognitionStatus.PENDING
+                    if self.scheduler:
+                        self.scheduler.cancel_pending(word_id)
+                    self._ensure_layout()
+                else:
+                    # Starting far to the right or outside late window opens a new word
+                    new_wid = max((s.word_id for s in self.strokes), default=-1) + 1
+                    word_id = new_wid
+                    accent = False
+                    self.word_buffer.open_word(word_id)
+            else:
+                # Buffer is OPEN
+                if self.word_buffer.current_word_id is None:
+                    new_wid = max((s.word_id for s in self.strokes), default=-1) + 1
+                    self.word_buffer.open_word(new_wid)
+
+                if matched_accent:
+                    word_id = matched_wid
+                    accent = True
+                else:
+                    # Check if starting far to the right of current word
+                    cur_wid = self.word_buffer.current_word_id
+                    cur_marks = [s for s in self.strokes if s.word_id == cur_wid]
+                    body = [v for m in cur_marks if not m.accent and not m.is_dot for v in m.raw_points] or [v for m in cur_marks for v in m.raw_points]
+                    if body and not dot and self.mode != 'snap':
+                        b = np.asarray(body)
+                        p = np.asarray(raw)
+                        lo, hi = p.min(0), p.max(0)
+                        h = max(12., np.ptp(b[:, 1]))
+                        gap = max(lo[0] - b[:, 0].max(), b[:, 0].min() - hi[0], 0.)
+                        if gap > max(48., h * 1.5) and lo[0] > b[:, 0].max():
+                            # Far to the right: completes current word and opens a new one
+                            self.complete_word()
+                            new_wid = max((s.word_id for s in self.strokes), default=-1) + 1
+                            self.word_buffer.open_word(new_wid)
+                            word_id = new_wid
+                            accent = False
+                        else:
+                            word_id = cur_wid
+                            accent = False
+                    else:
+                        word_id = cur_wid
+                        accent = False
+
+            mark = Mark(self.seq, raw, word_id, accent, dot, now, letter_gap=is_letter_gap)
+            self.seq += 1
+            self.strokes.append(mark)
+            self.word_buffer.add_stroke(mark.id, word_id, mark.ended)
+            self.history.append(('stroke', mark))
+            self.redo_strokes.clear()
+            self.last_stroke_ended = mark.ended
+
+            # Setup idle completion deadline
+            t = WORD_PAUSE if self.mode == 'snap' else getattr(self.config, 't_word', 3.0)
+            self.deadline = (mark.ended + t) if t > 0 else None
+
+            self.invalidate()
+            if self.scheduler and (accent or word_id in self.word_geometries):
+                self.scheduler.cancel_pending(word_id)
         self.active = None
 
     def tick(self):
-        if self.deadline is not None and self.active is None and self.clock() >= self.deadline:
-            self.commit()
+        now = self.clock()
+        if self.word_buffer.is_open and self.active is None and self.deadline is not None:
+            if now >= self.deadline:
+                self.complete_word()
+
+        if self.word_buffer.gesture_trigger is not None:
+            try:
+                if self.word_buffer.gesture_trigger():
+                    self.complete_word()
+            except Exception:
+                pass
+
         if self.scheduler:
             self.scheduler.tick()
 
@@ -154,19 +270,56 @@ class VectorCanvas:
                     if self.scheduler:
                         self.scheduler.schedule_recognition(geom, word_strokes, st, delay=late_window)
 
+    def complete_word(self):
+        self.deadline = None
+        if self.word_buffer.is_complete:
+            return
+        wid = self.word_buffer.current_word_id
+        if wid is None:
+            return
+        word_strokes = [s for s in self.strokes if s.word_id == wid]
+        if not word_strokes:
+            self.word_buffer.state = WordBufferState.COMPLETE
+            return
+
+        old_packed = self.packed
+        new_packed = (self.packed | frozenset(s.id for s in word_strokes)) if self.enabled else frozenset()
+        prev_state = self.word_buffer.snapshot()
+        self.word_buffer.trigger_complete(self.clock())
+
+        self.history.append(('word_complete', (old_packed, new_packed, wid, prev_state)))
+        self.redo_strokes.clear()
+        self.packed = new_packed
+        self.invalidate()
+        self._ensure_layout()
+
     def commit(self):
         self.deadline = None
+        self.complete_word()
         new = frozenset(m.id for m in self.strokes)
         if self.enabled and self.packed != new:
-            self.history.append(('layout', (self.packed, new))); self.redo_strokes.clear()
-            self.packed = new; self.invalidate()
+            self.history.append(('layout', (self.packed, new)))
+            self.redo_strokes.clear()
+            self.packed = new
+            self.invalidate()
             self._ensure_layout()
 
     def undo(self):
         self.end(); self.deadline = None
         if self.history:
             op, value = self.history.pop(); self.redo_strokes.append((op, value))
-            if op == 'layout':
+            if op == 'word_complete':
+                old_packed, new_packed, wid, prev_state = value
+                self.packed = old_packed
+                self.word_buffer.restore(prev_state)
+                if wid in self.recognition_states:
+                    st = self.recognition_states[wid]
+                    st.generation += 1
+                    st.status = RecognitionStatus.PENDING
+                if self.scheduler:
+                    self.scheduler.cancel_pending(wid)
+                self._ensure_layout()
+            elif op == 'layout':
                 self.packed = value[0]
                 self._ensure_layout()
             elif op == 'text_edit':
@@ -178,7 +331,8 @@ class VectorCanvas:
                     st.user_edited = old_user_edited
                     st.generation += 1
             else:
-                self.strokes.pop()
+                s = self.strokes.pop()
+                self.word_buffer.remove_stroke(s.id)
                 self._ensure_layout()
             self.invalidate()
 
@@ -186,7 +340,12 @@ class VectorCanvas:
         self.end(); self.deadline = None
         if self.redo_strokes:
             op, value = self.redo_strokes.pop(); self.history.append((op, value))
-            if op == 'layout':
+            if op == 'word_complete':
+                old_packed, new_packed, wid, _ = value
+                self.packed = new_packed
+                self.word_buffer.trigger_complete(self.clock())
+                self._ensure_layout()
+            elif op == 'layout':
                 self.packed = value[1]
                 self._ensure_layout()
             elif op == 'text_edit':
@@ -199,6 +358,7 @@ class VectorCanvas:
                     st.generation += 1
             else:
                 self.strokes.append(value)
+                self.word_buffer.add_stroke(value.id, value.word_id, value.ended)
                 self._ensure_layout()
             self.invalidate()
 
@@ -206,6 +366,8 @@ class VectorCanvas:
         self.active = self.deadline = None; self.packed = frozenset()
         self.strokes.clear(); self.history.clear(); self.redo_strokes.clear()
         self.word_geometries.clear(); self.recognition_states.clear()
+        self.word_buffer.open_word(0)
+        self.last_stroke_ended = None
         self.invalidate()
 
     @property
@@ -256,6 +418,7 @@ class VectorCanvas:
             word_geometries={w: g.to_dict() for w, g in self.word_geometries.items()},
             recognition_states={w: s.to_dict() for w, s in self.recognition_states.items()},
             typography_config=self.typography_config.to_dict(),
+            word_buffer=self.word_buffer.to_dict(self.clock()),
         )
 
     def _draw_stroke(self, img, s, color):

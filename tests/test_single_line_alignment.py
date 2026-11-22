@@ -23,7 +23,7 @@ def word(c, x, y, scale, angle):
     for offset in [0,26,52]:
         u = np.linspace(0,24,97); v = np.clip(np.cos(u*np.pi/6)*50,-20,20)
         stroke(c,np.column_stack([u+offset,v])@mat*scale+[x,y])
-    c.clock.t += .9; c.tick()
+    c.clock.t += getattr(c.config, 't_word', 3.0) + 0.1; c.tick()
 
 
 def test_three_words_deskew_height_baseline_and_spacing():

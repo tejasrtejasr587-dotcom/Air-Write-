@@ -45,8 +45,8 @@
 <div id="practiceSuggestion" class="practice-suggestion" hidden></div>
 </section>
 <section class="panel" aria-label="Writing canvas">
-<div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
-<div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="commitWord" hidden>Commit Word</button></div>
+<div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span> <span id="wordOpenIndicator" class="tag word-open" hidden style="display:inline-flex;align-items:center;gap:6px;background:#e2eee5;color:#214e3f;border-color:#9ab8a3"><span class="dot" style="background:#285f4e"></span>Word open <svg width="14" height="14" viewBox="0 0 20 20" style="vertical-align:middle;transform:rotate(-90deg)"><circle cx="10" cy="10" r="7" fill="none" stroke="#cbd5ce" stroke-width="2.5"/><circle id="countdownRingCircle" cx="10" cy="10" r="7" fill="none" stroke="#285f4e" stroke-width="2.5" stroke-dasharray="44" stroke-dashoffset="0"/></svg></span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
+<div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="nextWord" class="primary" title="Complete word (Enter)">Next Word ↵</button><button id="commitWord" hidden>Commit Word</button></div>
 <div class="line-tools" role="group" aria-label="Dual-view display mode"><label>View</label><div class="segmented" role="radiogroup" aria-label="View mode"><button id="viewInk" aria-pressed="true" data-mode="INK">Ink</button><button id="viewFont" aria-pressed="false" data-mode="FONT">Font</button><button id="viewCompare" aria-pressed="false" data-mode="COMPARE">Compare</button><button id="viewOverlay" aria-pressed="false" data-mode="OVERLAY">Overlay</button></div><label for="fontSelect">Font</label><select id="fontSelect"><option value="Caveat">Caveat (Handwriting)</option><option value="Lato">Lato (Sans)</option><option value="Open Sans">Open Sans</option></select><span id="recognizerBadge" class="recognizer-badge" hidden></span></div>
 <div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div id="wordEditor" class="word-editor" hidden><input id="wordInput" type="text" autocomplete="off" placeholder="Edit word…"><button id="wordSave" class="primary">Save</button><button id="wordCancel" class="quiet">Cancel</button></div><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
 <div class="canvas-footer"><span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span><span><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span></div>
@@ -60,7 +60,7 @@
 </aside>
 </div>
 <div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
-<div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
+<div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>Enter</kbd>Next word</span><span><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
 <script src="/typography.js"></script>
@@ -441,7 +441,15 @@ function render(s){
  $('connection').textContent='Connected to localhost';
  $('start').textContent=s.enabled?'Stop camera':'Start camera';
  $('start').classList.toggle('primary',!s.enabled);
- renderInk(s);$('align').setAttribute('aria-pressed',String(s.align));setText('align','Single-Line Align: '+(s.align?'ON':'OFF'));$('lineMode').value=s.mode;$('commitWord').hidden=!s.align||s.mode!=='snap';for(const id of ['align','alignNow','lineMode','commitWord'])$(id).disabled=!!s.practice||!!(s.owner&&s.owner!==client);
+ renderInk(s);$('align').setAttribute('aria-pressed',String(s.align));setText('align','Single-Line Align: '+(s.align?'ON':'OFF'));$('lineMode').value=s.mode;$('commitWord').hidden=!s.align||s.mode!=='snap';for(const id of ['align','alignNow','lineMode','commitWord','nextWord'])$(id).disabled=!!s.practice||!!(s.owner&&s.owner!==client);
+ const wb=s.word_buffer, openInd=$('wordOpenIndicator');
+ if(openInd){
+  if(wb&&wb.state==='OPEN'&&wb.stroke_count>0){
+   openInd.hidden=false;
+   const ring=$('countdownRingCircle');
+   if(ring&&wb.t_word>0){const frac=Math.max(0,Math.min(1,(wb.time_remaining||0)/wb.t_word));ring.style.strokeDashoffset=(44*(1-frac))+'px';}
+  }else{openInd.hidden=true}
+ }
  const vmode=(s.view_mode||'INK').toUpperCase();
  for(const m of ['Ink','Font','Compare','Overlay']){
   const btn=$('view'+m);
@@ -516,7 +524,7 @@ for(const m of ['Ink','Font','Compare','Overlay']){
  if(btn)btn.onclick=()=>safeCommand('view_mode',{mode:m.toUpperCase()});
 }
 $('fontSelect').onchange=()=>safeCommand('typography_settings',{font_family:$('fontSelect').value});
-$('align').onclick=()=>safeCommand('align_toggle');$('alignNow').onclick=()=>safeCommand('align_now');$('lineMode').onchange=()=>safeCommand('line_mode',{mode:$('lineMode').value});$('commitWord').onclick=()=>safeCommand('commit_word');
+$('align').onclick=()=>safeCommand('align_toggle');$('alignNow').onclick=()=>safeCommand('align_now');$('lineMode').onchange=()=>safeCommand('line_mode',{mode:$('lineMode').value});$('commitWord').onclick=()=>safeCommand('commit_word');$('nextWord').onclick=()=>safeCommand('word_complete');
 $('trigger').onchange=()=>{held=false;safeCommand('settings',{trigger_mode:$('trigger').value})};
 $('finger').onchange=()=>safeCommand('settings',{pen_finger:$('finger').value});
 $('mirror').onchange=()=>safeCommand('settings',{mirror:$('mirror').checked});
@@ -541,6 +549,7 @@ document.addEventListener('keydown',event=>{
  const key=event.key.toLowerCase();
  if(event.code==='Space'){if(event.target.tagName==='BUTTON')return;event.preventDefault();if(!event.repeat&&!held&&state?.enabled&&(!state.practice||state.practice.recording)){held=true;safeCommand('space',{held:true})}return}
  if(event.repeat)return;
+ if(event.key==='Enter'){event.preventDefault();safeCommand('word_complete');return}
  if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
  if(event.ctrlKey||event.metaKey||event.altKey)return;
  if(event.isComposing||event.keyCode===229)return;

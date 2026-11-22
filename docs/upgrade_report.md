@@ -138,3 +138,43 @@ The font layout math is implemented in pure JavaScript (`airwrite/typography.js`
 | 19 | Metric cache keying and reload clear | `TypographyMetricsManager caches and clears` | Node.js Test | PASSED |
 | 20 | Hotkey T ignored in inputs/modifiers/IME | `shouldHandleHotkeyT ignores editable/IME` | Node.js Test | PASSED |
 | 21 | Headless browser golden render comparison | Requires Playwright + Chromium | Real Browser | NOT COVERED (Pending User Approval) |
+
+---
+
+## 7. Step 6A: Word-Complete State Machine & Test Suite Verification
+
+### Implementation Summary
+- **WordBuffer state machine (`core/word_buffer.py`):**
+  - Manages `OPEN` (accumulating strokes) -> `COMPLETE` transitions.
+  - Complete triggers: Enter key, Next Word button, optional gesture slot (default None), idle timeout $T_{\text{word}}$ (config, default 3.0 s, 0 = off).
+  - Space is preserved strictly as Hold-Space drawing trigger and never completes a word.
+  - 850 ms pause no longer commits; kept strictly as letter-gap hint on `Mark(letter_gap=True)`.
+  - Mid-word pauses of 0.9 s, 1.5 s, and 2.9 s cause no commit, no font swap, and no recognition.
+  - While `OPEN`: strokes stay as raw ink; uncommitted strokes do not receive font swap or alignment moves.
+  - On `COMPLETE`: single-line alignment runs from raw strokes, and recognition is scheduled after `LATE_ATTACH_WINDOW` (default 1.0 s).
+  - Reopening: strokes within `late_attach_window` near the previous word (or accents/dots) reopen the word, bump generation, unpack layout to raw ink, and drop older recognition results.
+  - Strokes starting far to the right open a new word.
+  - Undo/redo: stepping over `word_complete` restores the `OPEN` buffer state and unpacks layout.
+  - UI integration: Next Word button, Enter hotkey, and dynamic "Word open" badge with SVG countdown ring.
+
+### Step 6A Test Suite Mapping
+
+| Test Spec | Implementation Test | Type | Status |
+|:---|:---|:---|:---|
+| Pauses of 0.9s, 1.5s, 2.9s mid-word cause no commit/swap/rec | `test_mid_word_pauses_cause_no_commit_or_font_swap_or_recognition` | Python Logic | PASSED |
+| Enter, button, and idle timeout each trigger COMPLETE once | `test_complete_triggers_enter_button_idle_timeout_each_once` | Python Logic | PASSED |
+| Space never completes a word | `test_space_never_completes_word` | Python Logic | PASSED |
+| Dot drawn 0.8s after COMPLETE attaches; older result dropped | `test_late_dot_attaches_and_drops_older_recognition` | Python Logic | PASSED |
+| $T_{\text{word}} = 0$ never auto-completes | `test_t_word_zero_never_auto_completes` | Python Logic | PASSED |
+| Undo restores OPEN state | `test_undo_restores_open_state` | Python Logic | PASSED |
+| Far stroke after COMPLETE opens new word | `test_far_stroke_after_complete_opens_new_word` | Python Logic | PASSED |
+
+### Step 6A Empirical Test Measurements
+- **Hardware Platform:** AMD64 (`Intel64 Family 6 Model 140 Stepping 1, GenuineIntel`)
+- **Operating System:** Windows 11 Build 26200
+- **Python Runtime:** Python 3.11.9
+- **`tests/test_step6a_word_complete.py`:** 7 passed in 0.58s
+- **Full Pytest Suite:** 126 passed in 9.42s
+- **Node.js Typography Suite:** 8 passed in 11.8ms
+- **Total Combined Passing Tests:** 134 passed, 0 failed
+

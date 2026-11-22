@@ -57,7 +57,7 @@ def make_word(c: VectorCanvas, x: float, y: float, scale: float = 1.0, angle: fl
         u = np.linspace(0, 24, 97)
         v = np.clip(np.cos(u * np.pi / 6) * 50, -20, 20)
         make_stroke(c, np.column_stack([u + offset, v]) @ mat * scale + [x, y])
-    c.clock.t += 0.9
+    c.clock.t += getattr(c.config, 't_word', 3.0) + 0.1
     c.tick()
 
 

@@ -342,7 +342,7 @@ class WebRuntime:
                 tc = session.canvas.typography_config
                 updates = {k: payload[k] for k in ('font_family', 'tracking_min_em', 'tracking_max_em', 'alignment', 'confidence_threshold', 'overlay_ink_opacity') if k in payload}
                 session.canvas.typography_config = replace(tc, **updates)
-            elif action in ('align_toggle', 'line_mode', 'align_now', 'commit_word'):
+            elif action in ('align_toggle', 'line_mode', 'align_now', 'commit_word', 'word_complete'):
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing alignment.')
                 canvas = session.canvas
@@ -352,7 +352,11 @@ class WebRuntime:
                 if action == 'align_toggle': canvas.enabled = not canvas.enabled
                 elif action == 'line_mode': canvas.mode = payload['mode']
                 elif action == 'align_now': canvas.enabled = True
-                canvas.commit(); canvas.invalidate()
+                if action == 'word_complete':
+                    canvas.complete_word()
+                else:
+                    canvas.commit()
+                canvas.invalidate()
             elif action == "start":
                 self.epoch += 1
                 self.enabled, self.error = True, None
