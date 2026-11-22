@@ -72,10 +72,10 @@ class ProfileLibrary:
             raise ValueError("Unknown profile")
         try:
             data = json.loads(metadata.read_text(encoding="utf-8"))
-            if (not isinstance(data, dict) or data.get("schema_version") != 1
+            if (not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3)
                     or data.get("id") != profile_id):
                 raise ValueError("Invalid profile metadata")
-            return {"id": profile_id, "name": self._name(data.get("name"))}
+            return {"id": profile_id, "name": self._name(data.get("name")), "schema_version": data.get("schema_version", 1)}
         except (OSError, ValueError, TypeError) as exc:
             raise ValueError(f"Cannot read profile {profile_id}: {exc}") from exc
 
@@ -87,20 +87,121 @@ class ProfileLibrary:
                    and (path / "metadata.json").exists()]
         return sorted(entries, key=lambda entry: (entry["name"].casefold(), entry["id"]))
 
-    def create(self, name: str) -> dict:
+    def create(self, name: str, **kwargs) -> dict:
         """Create and select a blank profile; never inherit guest calibration."""
         name = self._name(name)
         if any(entry["name"].casefold() == name.casefold() for entry in self.list_profiles()):
             raise ValueError("A profile with that name already exists")
+        
+        pen_trigger = kwargs.get("pen_trigger", kwargs.get("trigger_mode", "space"))
+        preferred_pen_finger = kwargs.get("preferred_pen_finger", "index")
+        if pen_trigger == "pinch" and preferred_pen_finger in ("thumb", "index"):
+            raise ValueError("Pinch trigger conflicts with pen finger (thumb or index)")
+
         profile_id = uuid4().hex
         folder = self._path(profile_id)
         folder.mkdir(parents=True, exist_ok=False)
-        ProfileStorage(folder / PROFILE_FILENAME).save(PersonalProfile(name=name))
+        profile = PersonalProfile(name=name, **kwargs)
+        ProfileStorage(folder / PROFILE_FILENAME).save(profile)
         _write_json(folder / "metadata.json", {
-            "schema_version": 1, "id": profile_id, "name": name,
-            "created_at": time.time(),
+            "schema_version": PROFILE_SCHEMA_VERSION, "id": profile_id, "name": name,
+            "created_at": time.time(), "updated_at": time.time(),
         })
         return self.select(profile_id)
+
+    def rename(self, profile_id: str, new_name: str) -> dict:
+        new_name = self._name(new_name)
+        if any(entry["name"].casefold() == new_name.casefold() and entry["id"] != profile_id for entry in self.list_profiles()):
+            raise ValueError("A profile with that name already exists")
+        folder = self._path(profile_id)
+        storage = ProfileStorage(folder / PROFILE_FILENAME)
+        storage.backup()
+        profile = storage.load()
+        profile = replace(profile, name=new_name, updated_at=time.time())
+        storage.save(profile)
+        meta_path = folder / "metadata.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["name"] = new_name
+        meta["updated_at"] = time.time()
+        _write_json(meta_path, meta)
+        return self._entry(profile_id)
+
+    def delete(self, profile_id: str) -> bool:
+        folder = self._path(profile_id)
+        if not folder.exists():
+            return False
+        import shutil
+        shutil.rmtree(folder)
+        if self.selection_path.exists():
+            try:
+                data = json.loads(self.selection_path.read_text(encoding="utf-8"))
+                if data.get("active_id") == profile_id:
+                    self.selection_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return True
+
+    def export_profile(self, profile_id: str, output_path: str | Path | None = None) -> Path:
+        folder = self._path(profile_id)
+        if not folder.is_dir():
+            raise ValueError("Unknown profile")
+        import zipfile
+        if output_path is None:
+            output_path = folder.parent / f"{profile_id}.zip"
+        else:
+            output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for file_path in folder.rglob("*"):
+                if file_path.is_file():
+                    # Rule: never export frames or video files (.png, .jpg, .jpeg, etc.)
+                    if file_path.suffix.lower() in (".png", ".jpg", ".jpeg", ".mp4", ".avi"):
+                        continue
+                    arcname = file_path.relative_to(folder)
+                    zf.write(file_path, arcname)
+        return output_path
+
+    def import_profile(self, zip_path: str | Path) -> dict:
+        zip_path = Path(zip_path)
+        if not zip_path.is_file():
+            raise ValueError("Import file not found")
+        import zipfile
+        new_id = uuid4().hex
+        folder = self._path(new_id)
+        folder.mkdir(parents=True, exist_ok=False)
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for member in zf.infolist():
+                    if ".." in member.filename or member.filename.startswith(("/", "\\")):
+                        continue
+                    if any(member.filename.lower().endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".mp4", ".avi")):
+                        continue
+                    zf.extract(member, folder)
+            prof_path = folder / PROFILE_FILENAME
+            if not prof_path.is_file():
+                raise ValueError("Zip archive missing personal-profile.json")
+            prof = ProfileStorage(prof_path).load()
+            name = prof.name
+            meta_path = folder / "metadata.json"
+            meta = {
+                "schema_version": PROFILE_SCHEMA_VERSION,
+                "id": new_id,
+                "name": name,
+                "imported_at": time.time(),
+            }
+            _write_json(meta_path, meta)
+            existing_names = {p["name"].casefold() for p in self.list_profiles() if p["id"] != new_id}
+            if name.casefold() in existing_names:
+                name = f"{name} (Imported)"
+                meta["name"] = name
+                _write_json(meta_path, meta)
+            prof = replace(prof, name=name, schema_version=PROFILE_SCHEMA_VERSION, updated_at=time.time())
+            ProfileStorage(prof_path).save(prof)
+            return self.select(new_id)
+        except Exception:
+            import shutil
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
 
     def select(self, profile_id: str) -> dict:
         entry = self._entry(profile_id)
@@ -113,7 +214,7 @@ class ProfileLibrary:
             return None
         try:
             data = json.loads(self.selection_path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("schema_version") != 1:
+            if not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3):
                 raise ValueError("Unsupported profile library format")
             return self._entry(data.get("active_id"))
         except (OSError, ValueError, TypeError) as exc:
@@ -137,6 +238,32 @@ class ProfileStorage:
         # Missing or damaged named profiles must not read another user's files.
         self._allow_legacy = path is None
 
+    def backup(self) -> Path | None:
+        if self.path.exists():
+            bak_path = self.path.with_name(self.path.name + ".bak")
+            bak_path.write_bytes(self.path.read_bytes())
+            return bak_path
+        return None
+
+    def rollback(self) -> bool:
+        bak_path = self.path.with_name(self.path.name + ".bak")
+        if bak_path.exists():
+            self.path.write_bytes(bak_path.read_bytes())
+            return True
+        return False
+
+    def delete_all_samples(self) -> int:
+        recordings_dir = self.path.parent / "recordings"
+        deleted = 0
+        if recordings_dir.exists():
+            for f in recordings_dir.glob("*.json"):
+                f.unlink()
+                deleted += 1
+        prof = self.load()
+        prof = replace(prof, keep_samples=False, training_trial_ids=(), validation_trial_ids=(), updated_at=time.time())
+        self.save(prof)
+        return deleted
+
     def load(self) -> PersonalProfile:
         """Load the selected profile, migrating legacy formats. Returns default if none."""
         if self.path.exists():
@@ -156,8 +283,9 @@ class ProfileStorage:
         return PersonalProfile(name="default", created_at=time.time(), updated_at=time.time())
 
     def save(self, profile: PersonalProfile) -> None:
-        """Atomically save a versioned profile."""
-        profile = replace(profile, updated_at=time.time())
+        """Atomically save a versioned profile with backup."""
+        self.backup()
+        profile = replace(profile, updated_at=time.time(), schema_version=PROFILE_SCHEMA_VERSION)
         if profile.created_at == 0.0:
             profile = replace(profile, created_at=profile.updated_at)
         profile._validate()

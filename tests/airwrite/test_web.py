@@ -168,8 +168,22 @@ def test_settings_end_active_stroke_and_validate():
 
 
 @pytest.fixture
-def http_server():
-    runtime = WebRuntime(Config())
+def http_server(tmp_path):
+    from core.profile_storage import ProfileLibrary, ProfileStorage, PROFILE_FILENAME
+    from dataclasses import replace
+    import time
+    lib = ProfileLibrary(tmp_path / "web_test_profiles")
+    entry = lib.create("WebTestUser")
+    folder = lib.folder(entry["id"])
+    prof = ProfileStorage(folder / PROFILE_FILENAME).load()
+    prof = replace(prof, short_calibration={
+        "passed": True,
+        "timestamp": time.time(),
+        "steps_completed": ["S0", "S1", "S2", "S3", "S4", "S5", "S6"],
+        "fingerprint": {"camera_id": 0, "width": 640, "height": 480, "fps": 30.0, "mode": "HAND"}
+    })
+    ProfileStorage(folder / PROFILE_FILENAME).save(prof)
+    runtime = WebRuntime(Config(), profile_library=lib)
     server = make_server(runtime, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

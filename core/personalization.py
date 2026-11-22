@@ -17,7 +17,7 @@ import numpy as np
 from airwrite.config import Config
 from airwrite.filters import OneEuro2D, map_reach
 
-PROFILE_SCHEMA_VERSION = 2
+PROFILE_SCHEMA_VERSION = 3
 
 SEARCH_RANGES = {
     "min_cutoff": (0.4, 3.0, 1.0),
@@ -92,12 +92,26 @@ class PersonalProfile:
     previous_settings: dict | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
+    # Step 7 fields
+    handedness: str = "Right"
+    writing_language: str = "en"
+    tracking_mode: str = "HAND"
+    preferred_pen_finger: str = "index"
+    pen_trigger: str = "space"
+    lighting_tag: str = "normal"
+    notes: str = ""
+    is_assisted: bool = False
+    camera_fingerprint: dict = field(default_factory=lambda: {"camera_id": 0, "width": 640, "height": 480, "fps": 30.0, "mode": "HAND"})
+    short_calibration: dict | None = None
+    full_calibration: dict | None = None
+    keep_samples: bool = False
+    fail_count_per_step: dict = field(default_factory=dict)
 
     def to_config(self) -> Config:
         """Build a Config from this profile, validated."""
         return Config(
-            pen_finger="index",
-            trigger_mode=self.trigger_mode,
+            pen_finger=self.preferred_pen_finger,
+            trigger_mode=self.pen_trigger or self.trigger_mode,
             reach_box=self.reach_box,
             mirror=True,
             coordinate_space="mirrored_capture",
@@ -120,7 +134,7 @@ class PersonalProfile:
     def from_dict(cls, data: dict) -> "PersonalProfile":
         """Load with schema validation and migration. Rejects incompatible settings."""
         version = int(data.get("schema_version", 1))
-        if version not in (1, 2):
+        if version not in (1, 2, 3):
             raise ValueError(f"Unsupported profile schema version: {version}")
         gain_x = float(data.get("gain_x", data.get("gain", 1.0)))
         gain_y = float(data.get("gain_y", data.get("gain", 1.0)))
@@ -128,10 +142,27 @@ class PersonalProfile:
         ns = data.get("noise_summary", {})
         ms = data.get("movement_summary", {})
         ev = data.get("evaluation")
+        
+        # In schema version 1 and 2, legacy profiles need short calibration
+        short_cal = data.get("short_calibration") if version >= 3 else None
+        full_cal = data.get("full_calibration") if version >= 3 else None
+        
+        handedness = str(data.get("handedness", data.get("hand", "Right")))
+        pen_trigger = str(data.get("pen_trigger", data.get("trigger_mode", "space")))
+        preferred_pen_finger = str(data.get("preferred_pen_finger", "index" if data.get("index_only", True) else "index"))
+        tracking_mode = str(data.get("tracking_mode", "HAND"))
+        camera_fingerprint = data.get("camera_fingerprint", {
+            "camera_id": 0,
+            "width": int(data.get("camera_width", 640)),
+            "height": int(data.get("camera_height", 480)),
+            "fps": 30.0,
+            "mode": tracking_mode
+        })
+        
         return cls(
-            schema_version=version,
+            schema_version=PROFILE_SCHEMA_VERSION,
             name=str(data.get("name", "default")),
-            hand=str(data.get("hand", "Right")),
+            hand=handedness,
             index_only=bool(data.get("index_only", True)),
             reach_box=tuple(float(v) for v in data.get("reach_box", (0.15, 0.15, 0.85, 0.85))),
             gain_x=gain_x,
@@ -140,7 +171,7 @@ class PersonalProfile:
             min_cutoff=float(data.get("min_cutoff", 1.0)),
             beta=float(data.get("beta", 0.02)),
             d_cutoff=float(data.get("d_cutoff", 1.0)),
-            trigger_mode=str(data.get("trigger_mode", "space")),
+            trigger_mode=pen_trigger,
             camera_width=int(data.get("camera_width", 640)),
             camera_height=int(data.get("camera_height", 480)),
             canvas_width=int(data.get("canvas_width", 960)),
@@ -172,6 +203,19 @@ class PersonalProfile:
             previous_settings=data.get("previous_settings"),
             created_at=float(data.get("created_at", 0.0)),
             updated_at=float(data.get("updated_at", 0.0)),
+            handedness=handedness,
+            writing_language=str(data.get("writing_language", "en")),
+            tracking_mode=tracking_mode,
+            preferred_pen_finger=preferred_pen_finger,
+            pen_trigger=pen_trigger,
+            lighting_tag=str(data.get("lighting_tag", "normal")),
+            notes=str(data.get("notes", "")),
+            is_assisted=bool(data.get("is_assisted", False)),
+            camera_fingerprint=camera_fingerprint,
+            short_calibration=short_cal,
+            full_calibration=full_cal,
+            keep_samples=bool(data.get("keep_samples", False)),
+            fail_count_per_step=dict(data.get("fail_count_per_step", {})),
         )
 
     def save(self, path: str | Path) -> None:

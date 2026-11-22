@@ -27,7 +27,7 @@
 <main class="shell">
 <div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><button id="start" class="primary">Start camera</button></div>
 <section class="panel profile-panel" aria-labelledby="profileHeading">
-<div><h2 id="profileHeading" class="profile-title">Your writing profile</h2><p class="supporting"><span id="activeProfile">Choose a profile for your practice.</span> <span id="profileTrials"></span></p><p id="profileRule" class="profile-rule">Stop the camera and exit practice before creating or switching a profile.</p></div>
+<div><h2 id="profileHeading" class="profile-title">Your writing profile <span id="gateBadge" class="tag" style="margin-left:8px"></span></h2><p class="supporting"><span id="activeProfile">Choose a profile for your practice.</span> <span id="profileTrials"></span></p><div style="margin-top:6px;display:flex;gap:6px"><button id="profileRename" class="quiet" style="font-size:11px;padding:3px 7px" disabled>Rename</button><button id="profileDelete" class="quiet danger" style="font-size:11px;padding:3px 7px" disabled>Delete</button><button id="profileExport" class="quiet" style="font-size:11px;padding:3px 7px" disabled>Export .zip</button><button id="profileDeleteSamples" class="quiet danger" style="font-size:11px;padding:3px 7px" disabled>Delete all samples</button></div><p id="profileRule" class="profile-rule">Stop the camera and exit practice before creating or switching a profile.</p></div>
 <div class="profile-controls"><div class="field"><label for="profileSelect">ACTIVE PROFILE</label><select id="profileSelect" aria-describedby="profileRule" disabled><option value="">Choose a profile</option></select></div><form id="profileForm" class="field"><label for="profileName">NEW PROFILE NAME</label><div class="create-row"><input id="profileName" name="profileName" placeholder="Your name" maxlength="60" autocomplete="off" required disabled><button id="profileCreate" type="submit" disabled>Create</button></div></form></div>
 <div class="tuning-row"><div><h3>Learn from your saved practice</h3><p>Save two steady-dot trials with at least 30 ink samples each, and two line trials with at least 10 each. Then exit practice and stop the camera to compare filter settings.</p></div><div class="tuning-actions"><button id="profileFit" disabled>Tune from my practice</button><button id="profileApply" class="primary" hidden>Apply suggested settings</button><button id="profileRestore" hidden>Restore previous settings</button></div><div id="tuningMessage" class="tuning-message" role="status" aria-live="polite" hidden></div></div>
 <div class="folder-row"><span>Save folder</span><code id="profileFolder">Select or create a profile to see its folder.</code></div>
@@ -93,6 +93,11 @@ function updateProfileControls(){
  $('profileName').title=!editable&&state?.enabled?'Stop the camera above to create a new profile':'Enter new profile name';
  $('profileCreate').disabled=!editable||!$('profileName').value.trim();
  $('profileCreate').title=!editable&&state?.enabled?'Stop the camera above to create this profile':'Create and activate profile';
+ const hasProfile=editable&&!!state?.profile;
+ $('profileRename').disabled=!hasProfile;
+ $('profileDelete').disabled=!hasProfile;
+ $('profileExport').disabled=!hasProfile;
+ $('profileDeleteSamples').disabled=!hasProfile;
  const tunable=editable&&!!state?.profile;
  $('profileFit').disabled=!tunable;
  $('profileFit').textContent=state?.tuning?.busy?'Comparing your recordings...':'Tune from my practice';
@@ -100,7 +105,22 @@ function updateProfileControls(){
  $('profileApply').disabled=!tunable||!state?.tuning?.can_apply;
  $('profileRestore').hidden=!state?.tuning?.can_restore;
  $('profileRestore').disabled=!tunable||!state?.tuning?.can_restore;
- $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+ const gate=state?.gate||{state:'READY'};
+ if(gate.state==='NO_PROFILE'){
+  $('start').disabled=true;$('start').title='Create or select a profile first';
+  $('gateBadge').textContent='No Profile';$('gateBadge').style.background='#faefeb';$('gateBadge').style.color='#9e4536';
+ }else if(gate.state==='NEEDS_SHORT_CAL'){
+  $('start').disabled=!state?.enabled;$('start').title=gate.reason||'Calibration required';
+  $('gateBadge').textContent=gate.stale?'Calibration Stale':'Calibration Required';
+  $('gateBadge').style.background='#fef3c7';$('gateBadge').style.color='#92400e';
+ }else if(gate.state==='FULL_CAL_DONE'){
+  $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+  $('gateBadge').textContent='Personalized';$('gateBadge').style.background='#dbeafe';$('gateBadge').style.color='#1e40af';
+ }else{
+  $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+  $('gateBadge').textContent=gate.assisted?'Ready (Assisted)':'Ready';
+  $('gateBadge').style.background='#e2eee5';$('gateBadge').style.color='#214e3f';
+ }
 }
 function renderProfiles(s){
  const profiles=Array.isArray(s.profiles)?s.profiles:[];
@@ -531,6 +551,10 @@ $('mirror').onchange=()=>safeCommand('settings',{mirror:$('mirror').checked});
 $('profileName').oninput=updateProfileControls;
 $('profileForm').onsubmit=event=>{event.preventDefault();const name=$('profileName').value.trim();if(name)profileCommand('profile_create',{name})};
 $('profileSelect').onchange=()=>{const id=$('profileSelect').value;if(id&&id!==state?.profile?.id)profileCommand('profile_select',{id})};
+$('profileRename').onclick=()=>{const cur=state?.profile?.name||'';const name=prompt('New profile name:',cur);if(name&&name.trim()&&name.trim()!==cur)profileCommand('profile_rename',{name:name.trim()})};
+$('profileDelete').onclick=()=>{if(confirm(`Delete profile "${state?.profile?.name}"?`))profileCommand('profile_delete',{})};
+$('profileExport').onclick=()=>profileCommand('profile_export',{});
+$('profileDeleteSamples').onclick=()=>{if(confirm('Delete all recorded practice samples for this profile?'))profileCommand('profile_delete_samples',{})};
 for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
 for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
 // Mouse clicks should not leave Start/Stop focused, where the next Space would

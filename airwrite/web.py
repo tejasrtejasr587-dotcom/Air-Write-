@@ -103,6 +103,82 @@ class WebRuntime:
         except (TypeError, ValueError, OSError, KeyError) as exc:
             self.error = self.message = f"Could not open the last profile: {exc}. Choose a profile to continue."
 
+    @property
+    def gate_info(self) -> dict:
+        if not getattr(self.config, "enforce_access_gate", True):
+            return {
+                "state": "READY",
+                "missing_steps": [],
+                "reason": "Access gate is disabled in configuration.",
+                "stale": False,
+                "assisted": False,
+            }
+        if self.profile is None or self.profile_settings is None:
+            return {
+                "state": "NO_PROFILE",
+                "missing_steps": ["create_profile"],
+                "reason": "No active profile. Create or select a profile to continue.",
+                "stale": False,
+                "assisted": False,
+            }
+        stored = self.profile_settings
+        short_cal = getattr(stored, "short_calibration", None)
+        if not short_cal or not short_cal.get("passed"):
+            missing = short_cal.get("missing_steps", ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) if short_cal else ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
+            return {
+                "state": "NEEDS_SHORT_CAL",
+                "missing_steps": missing,
+                "reason": "Short calibration required before using writing canvas.",
+                "stale": False,
+                "assisted": getattr(stored, "is_assisted", False),
+            }
+        # Check camera/mode fingerprint
+        cur_fp = {
+            "camera_id": self.config.camera,
+            "width": self.config.camera_width,
+            "height": self.config.camera_height,
+            "mode": getattr(self.config, "tracking_mode", "HAND"),
+        }
+        cal_fp = short_cal.get("fingerprint", {})
+        fp_mismatch = any(cal_fp.get(k) != cur_fp.get(k) for k in ("camera_id", "width", "height", "mode") if k in cal_fp)
+        if fp_mismatch:
+            return {
+                "state": "NEEDS_SHORT_CAL",
+                "missing_steps": ["recalibration_fingerprint_mismatch"],
+                "reason": f"Camera/mode fingerprint mismatch (was {cal_fp}, now {cur_fp}). Short recalibration required.",
+                "stale": True,
+                "assisted": getattr(stored, "is_assisted", False),
+            }
+        # Check age
+        cal_time = short_cal.get("timestamp", 0.0)
+        age_days = (time.time() - cal_time) / 86400.0 if cal_time else 0.0
+        max_age = getattr(self.config, "calibration_max_age_days", 30.0)
+        if age_days > max_age and getattr(self.config, "enforce_calibration_age", False):
+            return {
+                "state": "NEEDS_SHORT_CAL",
+                "missing_steps": ["recalibration_expired"],
+                "reason": f"Calibration expired ({age_days:.1f} days old > {max_age} days). Recalibration required.",
+                "stale": True,
+                "assisted": getattr(stored, "is_assisted", False),
+            }
+        # Check full calibration
+        full_cal = getattr(stored, "full_calibration", None)
+        if full_cal and full_cal.get("passed") and not getattr(stored, "is_assisted", False):
+            return {
+                "state": "FULL_CAL_DONE",
+                "missing_steps": [],
+                "reason": "Full calibration complete. Personalization features unlocked.",
+                "stale": age_days > max_age,
+                "assisted": False,
+            }
+        return {
+            "state": "READY",
+            "missing_steps": [],
+            "reason": "Profile calibrated and ready.",
+            "stale": age_days > max_age,
+            "assisted": getattr(stored, "is_assisted", False),
+        }
+
     def _on_recognition_result(self, word_id, state):
         with self.lock:
             pass
@@ -314,16 +390,69 @@ class WebRuntime:
                 raise ValueError("Wait for profile tuning to finish.")
             if action in ("profile_fit", "profile_apply", "profile_restore"):
                 self._tune_profile(action)
-            elif action in ("profile_create", "profile_select"):
+            elif action in ("profile_create", "profile_select", "profile_rename", "profile_delete", "profile_export", "profile_import", "profile_rollback", "profile_delete_samples"):
                 if self.enabled or self.free_session is not None or self.calibrating:
                     raise ValueError("Exit practice and stop the camera before changing profiles.")
                 if action == "profile_create":
-                    entry = self.library.create(payload.get("name"))
-                else:
+                    fields = {k: payload[k] for k in ("handedness", "writing_language", "tracking_mode",
+                                                      "preferred_pen_finger", "pen_trigger", "lighting_tag",
+                                                      "notes", "camera_fingerprint") if k in payload}
+                    entry = self.library.create(payload.get("name"), **fields)
+                    self._activate_profile(entry)
+                elif action == "profile_select":
                     entry = next((p for p in self.library.list_profiles() if p["id"] == payload.get("id")), None)
                     if entry is None:
                         raise ValueError("Unknown profile")
-                self._activate_profile(entry)
+                    self._activate_profile(entry)
+                elif action == "profile_rename":
+                    pid = payload.get("id") or (self.profile or {}).get("id")
+                    if not pid:
+                        raise ValueError("No profile to rename")
+                    entry = self.library.rename(pid, payload.get("name"))
+                    self._activate_profile(entry)
+                elif action == "profile_delete":
+                    pid = payload.get("id") or (self.profile or {}).get("id")
+                    if not pid:
+                        raise ValueError("No profile to delete")
+                    self.library.delete(pid)
+                    self.profiles = self.library.list_profiles()
+                    if self.profile and self.profile["id"] == pid:
+                        self.profile = None
+                        self.profile_settings = None
+                    if self.profiles:
+                        self._activate_profile(self.profiles[0])
+                    else:
+                        self.message = "All profiles deleted. Create a new profile to continue."
+                elif action == "profile_export":
+                    pid = payload.get("id") or (self.profile or {}).get("id")
+                    if not pid:
+                        raise ValueError("No profile to export")
+                    zip_path = self.library.export_profile(pid, payload.get("output_path"))
+                    self.message = f"Profile exported to {zip_path}"
+                elif action == "profile_import":
+                    path = payload.get("path")
+                    if not path:
+                        raise ValueError("Import path required")
+                    entry = self.library.import_profile(path)
+                    self._activate_profile(entry)
+                elif action == "profile_rollback":
+                    pid = (self.profile or {}).get("id")
+                    if not pid:
+                        raise ValueError("No active profile")
+                    storage = ProfileStorage(Path(self.profile["folder"]) / PROFILE_FILENAME)
+                    if storage.rollback():
+                        self._activate_profile(self.profile)
+                        self.message = "Profile restored from previous backup."
+                    else:
+                        raise ValueError("No backup available to roll back.")
+                elif action == "profile_delete_samples":
+                    pid = (self.profile or {}).get("id")
+                    if not pid:
+                        raise ValueError("No active profile")
+                    storage = ProfileStorage(Path(self.profile["folder"]) / PROFILE_FILENAME)
+                    count = storage.delete_all_samples()
+                    self._activate_profile(self.profile)
+                    self.message = f"Deleted {count} stored samples. Sample keeping disabled."
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
             elif self.free_session is not None and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
@@ -485,6 +614,7 @@ class WebRuntime:
                 practice_state["targets"] = [{key: target[key] for key in ("id", "stage", "text")}
                                              for target in self.practice.curriculum]
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
+                        gate=self.gate_info,
                         profiles=self.profiles, profile=self.profile,
                         practice=practice_state,
                         tuning=dict(busy=self.tuning_busy, message=self.tuning_report.get("message", ""),
@@ -636,8 +766,14 @@ def make_server(runtime: WebRuntime, port: int):
             elif route == '/api/preview.jpg':
                 image = runtime.preview_jpeg()
                 self.reply(200 if image else 204, image or b'', 'image/jpeg')
-            elif route == "/api/ink.png":
-                self.reply(200, runtime.png(), "image/png")
+            elif route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
+                gate = runtime.gate_info
+                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
+                    return self.reply(423, {"error": "Locked: calibration required", **gate})
+                if route == "/api/ink.png":
+                    self.reply(200, runtime.png(), "image/png")
+                else:
+                    self.reply(200, {"ok": True, "state": gate["state"]})
             elif route in ("/typography.js", "/airwrite/typography.js"):
                 js_file = Path(__file__).resolve().parent / "typography.js"
                 self.reply(200, js_file.read_bytes(), "application/javascript")
@@ -667,6 +803,11 @@ def make_server(runtime: WebRuntime, port: int):
             # Host validation also prevents DNS-rebinding to this local service.
             if not self.local_request() or self.headers.get("X-Airwrite") != "1":
                 return self.reply(403, {"error": "Only local application controls are accepted"})
+            if self.path in ("/api/diagram", "/api/recognize"):
+                gate = runtime.gate_info
+                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
+                    return self.reply(423, {"error": "Locked: calibration required", **gate})
+                return self.reply(200, {"ok": True, "state": gate["state"]})
             if self.path != "/api/command":
                 return self.reply(404, {"error": "Not found"})
             try:
@@ -676,6 +817,17 @@ def make_server(runtime: WebRuntime, port: int):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("A JSON object is required")
+                action = payload.get("action")
+                gated_commands = {
+                    "start", "resume", "space", "clear", "undo", "redo", "save",
+                    "edit_word_text", "align_toggle", "line_mode", "align_now",
+                    "commit_word", "word_complete", "view_mode", "typography_settings",
+                    "practice_start", "practice_save", "practice_retry", "practice_next", "practice_target"
+                }
+                if action in gated_commands:
+                    gate = runtime.gate_info
+                    if gate["state"] not in ("READY", "FULL_CAL_DONE"):
+                        return self.reply(423, {"error": f"Action '{action}' locked: calibration required", **gate})
                 runtime.command(payload)
                 self.reply(200, {"ok": True})
             except PermissionError as exc:
