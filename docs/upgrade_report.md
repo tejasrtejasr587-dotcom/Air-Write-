@@ -1,8 +1,56 @@
 # AirWrite Upgrade Report: Dual-View & Word-Complete
 
 **Date:** November 22, 2026  
-**Status:** Tested & Verified  
+**Status:** Tested & Verified (Tag `step-6a`, Commit `681b066`)  
 **System:** AirWrite Local Web Studio  
+
+### Execution & Timing Log
+- **Date:** November 22, 2026
+- **Task Start Time:** 21:05:42 IST (`2026-11-22T21:05:42+05:30`)
+- **Task Completion Time:** 21:40:59 IST (`2026-11-22T21:40:59+05:30`)
+- **Time Taken:** **35 minutes, 17 seconds**
+- **Overall Project Milestone Timeline:**
+  - `420700f` (Baseline): 14:54:44 IST
+  - `62bf13a` (Dual-View R2): 19:59:07 IST
+  - `681b066` (Step 6A Word-Complete): 21:40:59 IST
+
+---
+
+### Task Prompt
+
+```text
+STEP 6: WORD-COMPLETE, ERASER, PRACTICE CALIBRATION, DIAGRAM MODE, STROKE-GRAPH RECOGNIZER
+Extend the existing repo. No rewrites. Minimal diffs. Sub-steps 6A to 6E run in order; each ends with its own gate, a commit and a tag (step-6a ... step-6e), then STOP for my confirmation.
+
+PREREQUISITES (check first; STOP if any fails)
+- `python -m airwrite --help` exits 0. The full suite passes. Record the baseline count.
+- dual-view-r2 exists. Step 2 aligner exists.
+- Paste the audit table: concern | real path | key functions. Concerns: word commit/pause logic, aligner trigger, recognition scheduler, pen state machine, pose/landmark code, history/undo, calibration, profile storage, web.html key handling.
+
+GLOBAL RULES
+- raw_points are never mutated. Visible state is a pure function of raw strokes + ops (erase ops, alignment, snaps).
+- No stubs or fake outputs in product code. Missing capability -> explicit status shown in the UI.
+- Measured numbers only (hardware, OS, camera-less vs real, resolution, N, method). Else "NOT MEASURED".
+- Local only. No frames stored. Derived landmarks only. "Keep samples" opt-in. Delete-all.
+- Profile changes: schema_version bump, backup before write, rollback.
+
+======== 6A: WORD-COMPLETE ========
+Goal: letters stay as ink while the word is open. Font conversion, recognition and word alignment happen only on WORD_COMPLETE.
+1. WordBuffer state machine: OPEN (accumulating strokes) -> COMPLETE. COMPLETE triggers: Enter key, Next Word button, optional gesture slot (default none), idle timeout T_word (config, default 3.0 s, 0 = off). Space is NOT a trigger (it is Hold-Space).
+2. The 850 ms pause no longer commits. It is kept only as a letter-gap hint (segmentation, later 6E).
+3. While OPEN: no font swap, no alignment move, no recognition. Ink and dots stay exactly as drawn. UI shows a "word open" indicator with the idle countdown ring. FONT view shows ink for open words.
+4. On COMPLETE: run alignment from raw (Step 2), then schedule recognition after LATE_ATTACH_WINDOW (default 1.0 s, config) so late dots/crossbars still attach. Reopen within the window bumps generation and drops the older result.
+5. Starting a new stroke far to the right after COMPLETE opens a new word. Starting near the previous word inside the window reopens it (configurable).
+6. Undo steps over the whole word-complete as one history entry; the buffer state is restored.
+GATE tests/test_step6a_word_complete.py (fake clock)
+- Pauses of 0.9 s, 1.5 s and 2.9 s mid-word cause no commit, no font swap, no recognition.
+- Enter, button, and idle timeout each trigger COMPLETE exactly once.
+- Space never completes a word.
+- Dot drawn 0.8 s after COMPLETE attaches; older recognition result dropped.
+- T_word = 0 never auto-completes.
+- Undo restores OPEN state.
+- Existing 119 pytest + 8 Node tests pass.
+```
 
 ---
 
