@@ -154,8 +154,8 @@ class ProfileLibrary:
         with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for file_path in folder.rglob("*"):
                 if file_path.is_file():
-                    # Rule: never export frames or video files (.png, .jpg, .jpeg, etc.)
-                    if file_path.suffix.lower() in (".png", ".jpg", ".jpeg", ".mp4", ".avi"):
+                    # Rule: only export .json files (profiles, metadata, calibrations)
+                    if file_path.suffix.lower() != ".json":
                         continue
                     arcname = file_path.relative_to(folder)
                     zf.write(file_path, arcname)
@@ -166,42 +166,81 @@ class ProfileLibrary:
         if not zip_path.is_file():
             raise ValueError("Import file not found")
         import zipfile
-        new_id = uuid4().hex
-        folder = self._path(new_id)
-        folder.mkdir(parents=True, exist_ok=False)
-        try:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                for member in zf.infolist():
-                    if ".." in member.filename or member.filename.startswith(("/", "\\")):
-                        continue
-                    if any(member.filename.lower().endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".mp4", ".avi")):
-                        continue
-                    zf.extract(member, folder)
-            prof_path = folder / PROFILE_FILENAME
-            if not prof_path.is_file():
+        
+        # Hardened zip inspection before any extraction or disk write
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            infolist = zf.infolist()
+            if len(infolist) > 100:
+                raise ValueError("Zip contains too many entries (max 100)")
+            total_uncompressed = sum(m.file_size for m in infolist)
+            if total_uncompressed > 50 * 1024 * 1024:
+                raise ValueError("Zip uncompressed size exceeds 50 MB limit")
+            
+            for member in infolist:
+                # 1. Path traversal check (.. or absolute)
+                fn = member.filename
+                if ".." in fn or fn.startswith("/") or fn.startswith("\\") or Path(fn).is_absolute():
+                    raise ValueError(f"Zip contains invalid or path-traversal entry: {fn}")
+                # 2. Symlink check
+                mode = member.external_attr >> 16
+                if mode and ((mode & 0o170000) == 0o120000):
+                    raise ValueError(f"Zip contains symlink: {fn}")
+                # 3. Only JSON files allowed (ignore directories)
+                if not member.is_dir():
+                    if not fn.lower().endswith(".json"):
+                        raise ValueError(f"Zip contains non-JSON file: {fn}")
+
+            # 4. Schema validation before extracting or writing to disk
+            names = [m.filename for m in infolist]
+            if PROFILE_FILENAME not in names:
                 raise ValueError("Zip archive missing personal-profile.json")
-            prof = ProfileStorage(prof_path).load()
-            name = prof.name
-            meta_path = folder / "metadata.json"
-            meta = {
-                "schema_version": PROFILE_SCHEMA_VERSION,
-                "id": new_id,
-                "name": name,
-                "imported_at": time.time(),
-            }
-            _write_json(meta_path, meta)
-            existing_names = {p["name"].casefold() for p in self.list_profiles() if p["id"] != new_id}
-            if name.casefold() in existing_names:
-                name = f"{name} (Imported)"
-                meta["name"] = name
+            try:
+                prof_bytes = zf.read(PROFILE_FILENAME)
+                prof_data = json.loads(prof_bytes.decode("utf-8"))
+                validated_prof = PersonalProfile.from_dict(prof_data)
+            except Exception as exc:
+                raise ValueError(f"Invalid profile schema in zip: {exc}") from exc
+
+            if "metadata.json" in names:
+                try:
+                    meta_bytes = zf.read("metadata.json")
+                    meta_data = json.loads(meta_bytes.decode("utf-8"))
+                    if not isinstance(meta_data, dict):
+                        raise ValueError("metadata.json must be a JSON object")
+                except Exception as exc:
+                    raise ValueError(f"Invalid metadata in zip: {exc}") from exc
+
+            # 5. Extract safely to freshly generated profile_id directory
+            new_id = uuid4().hex
+            folder = self._path(new_id)
+            folder.mkdir(parents=True, exist_ok=False)
+            try:
+                for member in infolist:
+                    if not member.is_dir():
+                        zf.extract(member, folder)
+                
+                prof_path = folder / PROFILE_FILENAME
+                name = validated_prof.name
+                meta_path = folder / "metadata.json"
+                meta = {
+                    "schema_version": PROFILE_SCHEMA_VERSION,
+                    "id": new_id,
+                    "name": name,
+                    "imported_at": time.time(),
+                }
                 _write_json(meta_path, meta)
-            prof = replace(prof, name=name, schema_version=PROFILE_SCHEMA_VERSION, updated_at=time.time())
-            ProfileStorage(prof_path).save(prof)
-            return self.select(new_id)
-        except Exception:
-            import shutil
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
+                existing_names = {p["name"].casefold() for p in self.list_profiles() if p["id"] != new_id}
+                if name.casefold() in existing_names:
+                    name = f"{name} (Imported)"
+                    meta["name"] = name
+                    _write_json(meta_path, meta)
+                validated_prof = replace(validated_prof, name=name, schema_version=PROFILE_SCHEMA_VERSION, updated_at=time.time())
+                ProfileStorage(prof_path).save(validated_prof)
+                return self.select(new_id)
+            except Exception:
+                import shutil
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
 
     def select(self, profile_id: str) -> dict:
         entry = self._entry(profile_id)

@@ -1,0 +1,42 @@
+/* airwrite/wizard.css - Calibration Wizard Styles */
+.wizard-shell {
+  padding: 16px 20px;
+  background: var(--paper, #fbfcf9);
+  border: 1px solid var(--line, #dce4df);
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.wizard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.wizard-steps {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wizard-step {
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #dce4df);
+  background: white;
+  color: var(--muted, #70807b);
+}
+.wizard-step.active {
+  background: #e2eee5;
+  color: #214e3f;
+  border-color: #9ab8a3;
+  font-weight: 600;
+}
+.wizard-instruction {
+  font-size: 13px;
+  color: var(--ink, #223b37);
+  margin-bottom: 14px;
+}
+.wizard-controls {
+  display: flex;
+  gap: 8px;
+}

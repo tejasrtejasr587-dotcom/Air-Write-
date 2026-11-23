@@ -177,3 +177,71 @@ Every single test in the repository passes with zero errors:
 - **Browser Typography Tests (Node.js):** 8 passed
 
 **Total: 134 passed, 0 failed.**
+
+---
+
+## 8. Step 7A & Part R: Profile Gate, Lockout Repair & Calibration Flow
+
+**Date:** November 23, 2026  
+**Status:** Tested & Verified (Tag `step-7a-r1`)  
+**System:** AirWrite Local Web Studio  
+
+### 8.1 Root Cause Analysis of Step 7A Gate Lockout (R1)
+In the initial Step 7A implementation, an access gate was introduced to require calibration before using the writing whiteboard (`NO_PROFILE` -> `NEEDS_SHORT_CAL` -> `READY`). However, the implementation had several critical defects that completely locked out users:
+1. **Camera Start was Blocked:** The `start` command (which initiates the camera capture thread and hand tracker loop) was included in `gated_commands`. When a user created a profile, the gate entered `NEEDS_SHORT_CAL`, causing `start` to return `HTTP 423 Locked`.
+2. **Missing Calibration Endpoints:** `/api/calibration/state` and `POST /api/calibration/command` did not exist (returning `404 Not Found`).
+3. **Missing Gate Endpoint:** `GET /api/gate` was missing, forcing the frontend to inspect gate data only via full state polling.
+4. **Disabled UI Button:** In `web.html`, the primary button was coded as `$('start').disabled = !state?.enabled` when `gate.state === 'NEEDS_SHORT_CAL'`. Because the camera was off (`state.enabled === false`), the button was permanently disabled, making it impossible for the user to start the camera or initiate calibration.
+
+### 8.2 Backend Capability Groups (R2)
+To resolve the lockout while preserving the gate guarantee that uncalibrated strokes never pollute the whiteboard or recognizer, endpoints and commands were partitioned into three strict capability groups:
+- **Group A (Always Allowed - No Profile Required):**
+  - Static assets: `/`, `/typography.js`, `/wizard.js`, `/wizard.css`, `/api/fonts`, `/favicon.ico`, `/assets/fonts/*`.
+  - System status: `GET /api/gate`, `GET /api/state`.
+  - Profile lifecycle: `profile_create`, `profile_list`, `profile_select`, `profile_rename`, `profile_delete`, `profile_export`, `profile_import`.
+- **Group B (Calibration & Camera - Requires Active Profile, Allowed in Any Gate State):**
+  - Camera control: `camera_start`, `camera_stop`, `stop`, `pause`.
+  - Calibration state & interaction: `GET /api/calibration/state`, `POST /api/calibration/command`.
+  - Live preview: `GET /api/preview.jpg`.
+  - *Guarantee:* In Group B, the tracker runs and updates hand positions for preview and calibration drills, but the whiteboard canvas does NOT receive ink and handwriting recognition is NEVER scheduled.
+- **Group C (Board Canvas & Writing - Locked with HTTP 423 until READY):**
+  - Writing & board endpoints: `GET /api/ink.png`, `GET /api/diagram`, `POST /api/recognize`.
+  - Canvas commands: `space`, `clear`, `undo`, `redo`, `save`, `edit_word_text`, `align_toggle`, `line_mode`, `align_now`, `commit_word`, `word_complete`, `view_mode`, `typography_settings`.
+  - Legacy practice exercises: `practice_start`, `practice_save`, `practice_retry`, `practice_next`, `practice_target`, `practice_exit`, `profile_fit`, `profile_apply`, `profile_restore`, `calibrate`, `calibration_cancel`, `calibration_next`, `resume`, `settings`.
+- **Compatibility Alias:** If `action="start"` is sent under `NEEDS_SHORT_CAL`, it is automatically aliased to `camera_start` (Group B) so calibration camera feeds start seamlessly without returning HTTP 423. Under `NO_PROFILE`, `start` returns HTTP 423.
+- **Fail-Closed Security:** Any unknown or unclassified route defaults to `HTTP 423 Locked`.
+
+### 8.3 Gate Improvements & Hardened Profile Import (R3)
+- **Response Structure:** `GET /api/gate` returns `{state, assisted, stale, reason, missing_steps, next_action: {id, label}}`.
+- **Actual Hardware Fingerprinting:** Calibrations are validated against actual hardware properties (`actual_width`, `actual_height`, `actual_fps`, `camera_id`, `mode`) read from the active capture device. If resolution or frame rate changes, the calibration is marked `stale = True` and moves to `NEEDS_SHORT_CAL`.
+- **Calibration Expiry:** `enforce_calibration_age` is enabled by default (30-day max age). Expired calibrations become STALE.
+- **Hardened Zip Import:**
+  - Rejects path traversal (`..` or absolute paths).
+  - Rejects symlink entries (`stat.S_ISLNK`).
+  - Rejects zip bombs (> 100 entries or > 50 MB uncompressed).
+  - Enforces JSON-only entries (no executables or scripts).
+  - Full schema validation before writing any files to disk.
+  - Automatically provisions a fresh, collision-free UUID for imported profiles.
+
+### 8.4 UI Entry Flow Redesign (R4)
+- **3-Stage Workflow Stepper:** Replaced the cluttered single-page view with:
+  1. **Profile:** Create, select, rename, delete, import, export profiles.
+  2. **Calibration:** Live camera preview, interactive calibration wizard (`wizard.js` and `wizard.css`), step indicators, and quality metrics.
+  3. **Board:** The air-writing whiteboard canvas, line alignment controls, dual-view modes, and recognizer badge.
+- **Automatic Progression:** Creating a profile auto-selects it and immediately transitions the UI to Stage 2 (Calibration).
+- **Dynamic Primary Button:** The action button is driven by `gate.next_action` (e.g. "Create Profile" -> "Start Calibration" -> "Open Whiteboard" / "Start camera").
+- **Tidied Advanced Settings:** Legacy practice and tuning cards were moved into a collapsed `Settings -> Advanced` section on the board canvas.
+
+### 8.5 Test Verification (R5)
+- **Baseline Count:** 126 Python tests + 8 Node typography tests = 134 passed.
+- **Step 7A Additions:** +9 tests in `tests/test_step7_calibration_gate.py`.
+- **Part R Additions:** +6 tests in `tests/test_step7a_repair.py`:
+  1. Reproduction & fix of camera start and calibration state.
+  2. Route classification (all routes in A, B, C; unknown routes locked with 423).
+  3. Group B allowed (200) and Group C locked (423) under `NEEDS_SHORT_CAL`.
+  4. Compatibility alias (`start` as `camera_start` under `NEEDS_SHORT_CAL`).
+  5. Hardened zip import security (path traversal, non-JSON, zip bomb, symlink).
+  6. Fingerprint mismatch marks calibration STALE.
+  7. `next_action` state progression.
+- **Total Test Count:** **141 pytest passed + 8 Node tests passed = 149 passed, 0 failed.**
+

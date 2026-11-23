@@ -185,6 +185,9 @@ class LatestFrameCapture:
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                 return cap
         self.camera, self.clock, self.factory = camera, clock, capture_factory
+        self.actual_width = 640
+        self.actual_height = 480
+        self.actual_fps = fps
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.latest = None
@@ -201,6 +204,16 @@ class LatestFrameCapture:
             cap = self.factory(self.camera)
             if not cap.isOpened():
                 raise RuntimeError(f"Cannot open camera {self.camera}")
+            try:
+                import cv2
+                w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+                h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+                f = cap.get(cv2.CAP_PROP_FPS)
+                if w and w > 0: self.actual_width = int(w)
+                if h and h > 0: self.actual_height = int(h)
+                if f and f > 0: self.actual_fps = float(f)
+            except Exception:
+                pass
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if ok:

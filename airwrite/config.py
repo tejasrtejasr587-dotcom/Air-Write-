@@ -85,7 +85,7 @@ class Config:
     t_word: float = 3.0
     late_attach_window: float = 1.0
     calibration_max_age_days: float = 30.0
-    enforce_calibration_age: bool = False
+    enforce_calibration_age: bool = True
     tracking_mode: str = "HAND"
     enforce_access_gate: bool = True
 

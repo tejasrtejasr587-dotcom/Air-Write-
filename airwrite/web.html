@@ -21,20 +21,36 @@
 @font-face{font-family:'Lato';src:url('/assets/fonts/Lato-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:block}
 @font-face{font-family:'Open Sans';src:url('/assets/fonts/OpenSans[wdth,wght].ttf') format('truetype');font-weight:300 800;font-display:block}
 </style>
+<link rel="stylesheet" href="/wizard.css">
 </head>
 <body>
 <header><div class="brand"><div class="mark" aria-hidden="true">a</div><strong>airwrite</strong><small>LOCAL STUDIO</small></div><div class="local"><span class="dot"></span><span id="connection">Connecting to localhost</span></div></header>
 <main class="shell">
 <div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><button id="start" class="primary">Start camera</button></div>
+<nav class="stage-stepper" aria-label="Workflow stages" style="display:flex;gap:10px;margin:0 0 20px;">
+  <button id="stepProfileBtn" type="button" class="stage-btn active" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--green);background:var(--green);color:white;font-weight:600;">1. Profile</button>
+  <button id="stepCalibBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">2. Calibration</button>
+  <button id="stepBoardBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">3. Board</button>
+</nav>
+
+<div id="stageProfile">
 <section class="panel profile-panel" aria-labelledby="profileHeading">
 <div><h2 id="profileHeading" class="profile-title">Your writing profile <span id="gateBadge" class="tag" style="margin-left:8px"></span></h2><p class="supporting"><span id="activeProfile">Choose a profile for your practice.</span> <span id="profileTrials"></span></p><div style="margin-top:6px;display:flex;gap:6px"><button id="profileRename" class="quiet" style="font-size:11px;padding:3px 7px" disabled>Rename</button><button id="profileDelete" class="quiet danger" style="font-size:11px;padding:3px 7px" disabled>Delete</button><button id="profileExport" class="quiet" style="font-size:11px;padding:3px 7px" disabled>Export .zip</button><button id="profileDeleteSamples" class="quiet danger" style="font-size:11px;padding:3px 7px" disabled>Delete all samples</button></div><p id="profileRule" class="profile-rule">Stop the camera and exit practice before creating or switching a profile.</p></div>
 <div class="profile-controls"><div class="field"><label for="profileSelect">ACTIVE PROFILE</label><select id="profileSelect" aria-describedby="profileRule" disabled><option value="">Choose a profile</option></select></div><form id="profileForm" class="field"><label for="profileName">NEW PROFILE NAME</label><div class="create-row"><input id="profileName" name="profileName" placeholder="Your name" maxlength="60" autocomplete="off" required disabled><button id="profileCreate" type="submit" disabled>Create</button></div></form></div>
-<div class="tuning-row"><div><h3>Learn from your saved practice</h3><p>Save two steady-dot trials with at least 30 ink samples each, and two line trials with at least 10 each. Then exit practice and stop the camera to compare filter settings.</p></div><div class="tuning-actions"><button id="profileFit" disabled>Tune from my practice</button><button id="profileApply" class="primary" hidden>Apply suggested settings</button><button id="profileRestore" hidden>Restore previous settings</button></div><div id="tuningMessage" class="tuning-message" role="status" aria-live="polite" hidden></div></div>
 <div class="folder-row"><span>Save folder</span><code id="profileFolder">Select or create a profile to see its folder.</code></div>
 </section>
+</div>
+
+<div id="stageCalibration" hidden>
+  <div id="calibrationMount"></div>
+</div>
+
+<div id="stageBoard" hidden>
 <div class="workspace">
 <div class="writing-column">
-<section class="panel practice-panel" aria-labelledby="practiceHeading">
+<details class="panel" style="margin-bottom:16px;padding:12px 18px;" id="advancedSettings">
+<summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--muted);margin-bottom:12px;">Settings → Advanced (Practice & Tuning)</summary>
+<section class="panel practice-panel" aria-labelledby="practiceHeading" style="border:none;padding:0;">
 <div class="practice-top"><div><h2 id="practiceHeading">Practice with your index finger</h2><p class="supporting">Build from simple shapes to your own handwriting.</p></div><button id="practiceStart" disabled>Start guided practice</button><button id="practiceExit" class="quiet" hidden>Exit practice</button></div>
 <ol id="practiceSteps" class="practice-steps" aria-label="Practice stages"><li data-stage="symbols">1. Symbols</li><li data-stage="letters">2. Letters</li><li data-stage="words">3. Words</li><li data-stage="sentences">4. Sentences</li></ol>
 <p id="practiceEmpty" class="practice-empty">Select a profile, start the camera, then begin with symbols. Practice uses your index fingertip and Hold-Space.</p>
@@ -43,7 +59,9 @@
 <div><p id="practiceProgress" class="practice-progress"></p><p id="practiceGuidance" class="practice-guidance"></p><p id="practiceAttempts" class="practice-count"></p><p id="practiceSamples" class="practice-samples" hidden></p><div class="practice-actions"><button id="practiceSave" class="primary" disabled>Save trial</button><button id="practiceRetry" disabled>Restart trial</button><button id="practiceNext" disabled>Next target</button></div><div id="practiceState" class="practice-state" role="status" aria-live="polite"></div></div>
 </div>
 <div id="practiceSuggestion" class="practice-suggestion" hidden></div>
+<div class="tuning-row" style="margin-top:16px;"><div><h3>Learn from your saved practice</h3><p>Save two steady-dot trials with at least 30 ink samples each, and two line trials with at least 10 each. Then exit practice and stop the camera to compare filter settings.</p></div><div class="tuning-actions"><button id="profileFit" disabled>Tune from my practice</button><button id="profileApply" class="primary" hidden>Apply suggested settings</button><button id="profileRestore" hidden>Restore previous settings</button></div><div id="tuningMessage" class="tuning-message" role="status" aria-live="polite" hidden></div></div>
 </section>
+</details>
 <section class="panel" aria-label="Writing canvas">
 <div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span> <span id="wordOpenIndicator" class="tag word-open" hidden style="display:inline-flex;align-items:center;gap:6px;background:#e2eee5;color:#214e3f;border-color:#9ab8a3"><span class="dot" style="background:#285f4e"></span>Word open <svg width="14" height="14" viewBox="0 0 20 20" style="vertical-align:middle;transform:rotate(-90deg)"><circle cx="10" cy="10" r="7" fill="none" stroke="#cbd5ce" stroke-width="2.5"/><circle id="countdownRingCircle" cx="10" cy="10" r="7" fill="none" stroke="#285f4e" stroke-width="2.5" stroke-dasharray="44" stroke-dashoffset="0"/></svg></span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
 <div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Single-Line Align: ON</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="nextWord" class="primary" title="Complete word (Enter)">Next Word ↵</button><button id="commitWord" hidden>Commit Word</button></div>
@@ -59,15 +77,35 @@
 <section class="panel help"><strong>A steady start</strong><p id="tip">Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.</p></section>
 </aside>
 </div>
+</div>
 <div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
 <div class="keys"><span><kbd>Space</kbd>Hold to draw in Space mode</span><span><kbd>Enter</kbd>Next word</span><span><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span><kbd>P</kbd>Pause</span><span><kbd>F</kbd>Change finger</span><span><kbd>Shift C</kbd>Calibrate</span><span><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
 <script src="/typography.js"></script>
+<script src="/wizard.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
 const client=crypto.randomUUID();
+let currentStage='profile', wizardUI=null;
+function setStage(stage){
+ currentStage=stage;
+ if($('stageProfile'))$('stageProfile').hidden=(stage!=='profile');
+ if($('stageCalibration'))$('stageCalibration').hidden=(stage!=='calibration');
+ if($('stageBoard'))$('stageBoard').hidden=(stage!=='board');
+ const map={profile:'stepProfileBtn',calibration:'stepCalibBtn',board:'stepBoardBtn'};
+ ['stepProfileBtn','stepCalibBtn','stepBoardBtn'].forEach(id=>{
+  const btn=$(id);
+  if(btn){
+   const active=(id===map[stage]);
+   btn.classList.toggle('active',active);
+   btn.style.background=active?'var(--green)':'white';
+   btn.style.color=active?'white':'var(--muted)';
+   btn.style.borderColor=active?'var(--green)':'var(--line)';
+  }
+ });
+}
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
 let profileBusy=false, practiceBusy=false, connected=false, profileListKey='', targetKey='', stateRequest=0, lastRenderedRequest=0;
 function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
@@ -106,18 +144,25 @@ function updateProfileControls(){
  $('profileRestore').hidden=!state?.tuning?.can_restore;
  $('profileRestore').disabled=!tunable||!state?.tuning?.can_restore;
  const gate=state?.gate||{state:'READY'};
+ const nextAct=gate.next_action||{id:'start',label:'Start camera'};
+ $('stepProfileBtn').disabled=false;
+ $('stepCalibBtn').disabled=(gate.state==='NO_PROFILE');
+ $('stepBoardBtn').disabled=(gate.state==='NO_PROFILE'||gate.state==='NEEDS_SHORT_CAL');
+
  if(gate.state==='NO_PROFILE'){
-  $('start').disabled=true;$('start').title='Create or select a profile first';
+  $('start').disabled=false;$('start').textContent=nextAct.label||'Create Profile';$('start').title='Create or select a profile first';
   $('gateBadge').textContent='No Profile';$('gateBadge').style.background='#faefeb';$('gateBadge').style.color='#9e4536';
  }else if(gate.state==='NEEDS_SHORT_CAL'){
-  $('start').disabled=!state?.enabled;$('start').title=gate.reason||'Calibration required';
+  $('start').disabled=false;$('start').textContent=state?.enabled?'Calibrating…':(nextAct.label||'Start Calibration');$('start').title=gate.reason||'Calibration required';
   $('gateBadge').textContent=gate.stale?'Calibration Stale':'Calibration Required';
   $('gateBadge').style.background='#fef3c7';$('gateBadge').style.color='#92400e';
  }else if(gate.state==='FULL_CAL_DONE'){
   $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+  $('start').textContent=state?.enabled?'Stop camera':(nextAct.label||'Open Whiteboard');
   $('gateBadge').textContent='Personalized';$('gateBadge').style.background='#dbeafe';$('gateBadge').style.color='#1e40af';
  }else{
   $('start').disabled=!connected||profileBusy||!!state?.tuning?.busy;
+  $('start').textContent=state?.enabled?'Stop camera':(nextAct.label||'Open Whiteboard');
   $('gateBadge').textContent=gate.assisted?'Ready (Assisted)':'Ready';
   $('gateBadge').style.background='#e2eee5';$('gateBadge').style.color='#214e3f';
  }
@@ -445,7 +490,14 @@ async function readState(){const request=++stateRequest;const response=await fet
 async function profileCommand(action,extra){
  if(!profileEditable())return;
  profileBusy=true;updateProfileControls();
- try{await command(action,extra);if(action==='profile_create')$('profileName').value='';await readState()}
+ try{
+  await command(action,extra);
+  if(action==='profile_create'){
+   $('profileName').value='';
+   setStage('calibration');
+  }
+  await readState();
+ }
  catch(error){notice(error.message,true)}
  finally{profileBusy=false;updateProfileControls()}
 }
@@ -459,6 +511,10 @@ async function practiceCommand(action){
 function render(s){
  state=s;connected=true;heartbeatMs=s.heartbeat_ms;
  $('connection').textContent='Connected to localhost';
+ if(!wizardUI && window.CalibrationWizardUI){
+  wizardUI = new window.CalibrationWizardUI('calibrationMount');
+ }
+ if(wizardUI) wizardUI.render(s);
  $('start').textContent=s.enabled?'Stop camera':'Start camera';
  $('start').classList.toggle('primary',!s.enabled);
  renderInk(s);$('align').setAttribute('aria-pressed',String(s.align));setText('align','Single-Line Align: '+(s.align?'ON':'OFF'));$('lineMode').value=s.mode;$('commitWord').hidden=!s.align||s.mode!=='snap';for(const id of ['align','alignNow','lineMode','commitWord','nextWord'])$(id).disabled=!!s.practice||!!(s.owner&&s.owner!==client);
@@ -533,7 +589,31 @@ async function save(inkOnly=false){
 }
 function pause(){if(state?.practice&&!state.practice.recording)return;safeCommand(state?.state==='PAUSED'?'resume':'pause')}
 function calibrate(){if(state?.practice)return;resetCorners();safeCommand(state?.calibrating?'calibration_cancel':'calibrate')}
-$('start').onclick=()=>{held=false;resetCorners();safeCommand(state?.enabled?'stop':'start')};
+$('start').onclick=async()=>{
+ held=false;resetCorners();
+ const gate=state?.gate||{};
+ if(gate.state==='NO_PROFILE'){
+  setStage('profile');
+  $('profileName').focus();
+  return;
+ }
+ if(gate.state==='NEEDS_SHORT_CAL'){
+  setStage('calibration');
+  if(!state?.enabled){
+   await safeCommand('camera_start');
+  }
+  return;
+ }
+ if(state?.enabled){
+  await safeCommand('stop');
+ }else{
+  setStage('board');
+  await safeCommand('start');
+ }
+};
+$('stepProfileBtn').onclick=()=>setStage('profile');
+$('stepCalibBtn').onclick=()=>{if(state?.gate?.state!=='NO_PROFILE')setStage('calibration');};
+$('stepBoardBtn').onclick=()=>{const g=state?.gate?.state;if(g==='READY'||g==='FULL_CAL_DONE')setStage('board');};
 $('pause').onclick=pause;$('calibrate').onclick=calibrate; $('calibrationNext').onclick=()=>safeCommand('calibration_next');
 for(const action of ['undo','redo','clear'])$(action).onclick=()=>safeCommand(action);
 let measurement=null;

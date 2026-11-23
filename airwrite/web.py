@@ -83,6 +83,7 @@ class WebRuntime:
         self.free_session = None
         self.canvases = {}
         self.tip_xy = None
+        self.active_capture = None
         self.epoch = 0
 
         self.registry = RecognizerRegistry()
@@ -103,6 +104,19 @@ class WebRuntime:
         except (TypeError, ValueError, OSError, KeyError) as exc:
             self.error = self.message = f"Could not open the last profile: {exc}. Choose a profile to continue."
 
+    def current_fingerprint(self) -> dict:
+        cap = getattr(self, "active_capture", None)
+        width = getattr(cap, "actual_width", self.config.camera_width) if cap else self.config.camera_width
+        height = getattr(cap, "actual_height", self.config.camera_height) if cap else self.config.camera_height
+        fps = getattr(cap, "actual_fps", 30.0) if cap else 30.0
+        return {
+            "camera_id": self.config.camera,
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "mode": getattr(self.config, "tracking_mode", "HAND"),
+        }
+
     @property
     def gate_info(self) -> dict:
         if not getattr(self.config, "enforce_access_gate", True):
@@ -112,6 +126,7 @@ class WebRuntime:
                 "reason": "Access gate is disabled in configuration.",
                 "stale": False,
                 "assisted": False,
+                "next_action": {"id": "open_board", "label": "Open Whiteboard"},
             }
         if self.profile is None or self.profile_settings is None:
             return {
@@ -120,6 +135,7 @@ class WebRuntime:
                 "reason": "No active profile. Create or select a profile to continue.",
                 "stale": False,
                 "assisted": False,
+                "next_action": {"id": "create_profile", "label": "Create Profile"},
             }
         stored = self.profile_settings
         short_cal = getattr(stored, "short_calibration", None)
@@ -131,14 +147,10 @@ class WebRuntime:
                 "reason": "Short calibration required before using writing canvas.",
                 "stale": False,
                 "assisted": getattr(stored, "is_assisted", False),
+                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
             }
         # Check camera/mode fingerprint
-        cur_fp = {
-            "camera_id": self.config.camera,
-            "width": self.config.camera_width,
-            "height": self.config.camera_height,
-            "mode": getattr(self.config, "tracking_mode", "HAND"),
-        }
+        cur_fp = self.current_fingerprint()
         cal_fp = short_cal.get("fingerprint", {})
         fp_mismatch = any(cal_fp.get(k) != cur_fp.get(k) for k in ("camera_id", "width", "height", "mode") if k in cal_fp)
         if fp_mismatch:
@@ -148,18 +160,20 @@ class WebRuntime:
                 "reason": f"Camera/mode fingerprint mismatch (was {cal_fp}, now {cur_fp}). Short recalibration required.",
                 "stale": True,
                 "assisted": getattr(stored, "is_assisted", False),
+                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
             }
         # Check age
         cal_time = short_cal.get("timestamp", 0.0)
         age_days = (time.time() - cal_time) / 86400.0 if cal_time else 0.0
         max_age = getattr(self.config, "calibration_max_age_days", 30.0)
-        if age_days > max_age and getattr(self.config, "enforce_calibration_age", False):
+        if age_days > max_age and getattr(self.config, "enforce_calibration_age", True):
             return {
                 "state": "NEEDS_SHORT_CAL",
                 "missing_steps": ["recalibration_expired"],
                 "reason": f"Calibration expired ({age_days:.1f} days old > {max_age} days). Recalibration required.",
                 "stale": True,
                 "assisted": getattr(stored, "is_assisted", False),
+                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
             }
         # Check full calibration
         full_cal = getattr(stored, "full_calibration", None)
@@ -170,6 +184,7 @@ class WebRuntime:
                 "reason": "Full calibration complete. Personalization features unlocked.",
                 "stale": age_days > max_age,
                 "assisted": False,
+                "next_action": {"id": "open_board", "label": "Open Whiteboard"},
             }
         return {
             "state": "READY",
@@ -177,6 +192,7 @@ class WebRuntime:
             "reason": "Profile calibrated and ready.",
             "stale": age_days > max_age,
             "assisted": getattr(stored, "is_assisted", False),
+            "next_action": {"id": "open_board", "label": "Open Whiteboard"},
         }
 
     def _on_recognition_result(self, word_id, state):
@@ -336,6 +352,9 @@ class WebRuntime:
 
     def _observe_track(self, track):
         self.tip_xy = track.point_xy if track.valid else None
+        gate = self.gate_info
+        if gate["state"] not in ("READY", "FULL_CAL_DONE") and self.free_session is None:
+            return
         event = self.session.update(track, self.space_held)
         if self.free_session is not None and event is not None:
             self.practice.observe(track.timestamp, self.tip_xy,
@@ -495,7 +514,15 @@ class WebRuntime:
                 if self.free_session is None or self.practice.recording:
                     session.resume()
                 self.message = "Starting camera. Release the trigger before writing."
-            elif action == "stop":
+            elif action == "camera_start":
+                self.epoch += 1
+                self.enabled, self.error = True, None
+                self.camera_ready = False
+                self.space_held = False
+                self.calibrating = False
+                session.pause()
+                self.message = "Starting camera for calibration."
+            elif action in ("stop", "camera_stop"):
                 self._interrupt_practice("camera_stopped")
                 self.epoch += 1
                 self.enabled, self.space_held = False, False
@@ -657,6 +684,7 @@ class WebRuntime:
                         capture.close(self.config.capture_join_seconds)
                         capture = None
                     with self.lock:
+                        self.active_capture = None
                         self.camera_ready, self.fps = False, 0.0
                     continue
                 try:
@@ -665,6 +693,7 @@ class WebRuntime:
                     if capture is None:
                         capture = self.capture_factory(self.config.camera).start()
                         with self.lock:
+                            self.active_capture = capture
                             self.tracker = HandTracker(self.config)
                             self.last_frame = self.clock()
                     if capture.error:
@@ -726,6 +755,51 @@ class WebRuntime:
                 detector.close()
 
 
+ROUTE_GROUPS = {
+    "A": {
+        "/",
+        "/api/state",
+        "/api/gate",
+        "/api/fonts",
+        "/favicon.ico",
+        "/typography.js",
+        "/airwrite/typography.js",
+        "/wizard.js",
+        "/airwrite/wizard.js",
+        "/wizard.css",
+        "/airwrite/wizard.css",
+    },
+    "B": {
+        "/api/preview.jpg",
+        "/api/calibration/state",
+        "/api/calibration/command",
+    },
+    "C": {
+        "/api/ink.png",
+        "/api/diagram",
+        "/api/recognize",
+    }
+}
+
+COMMAND_GROUPS = {
+    "A": {
+        "profile_create", "profile_list", "profile_select",
+        "profile_rename", "profile_delete", "profile_export", "profile_import"
+    },
+    "B": {
+        "camera_start", "camera_stop", "stop", "pause"
+    },
+    "C": {
+        "space", "clear", "undo", "redo", "save",
+        "edit_word_text", "align_toggle", "line_mode", "align_now",
+        "commit_word", "word_complete", "view_mode", "typography_settings",
+        "practice_start", "practice_save", "practice_retry", "practice_next",
+        "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
+        "calibrate", "calibration_cancel", "calibration_next", "resume", "settings"
+    }
+}
+
+
 def make_server(runtime: WebRuntime, port: int):
     page = Path(__file__).with_name("web.html").read_bytes()
 
@@ -758,58 +832,99 @@ def make_server(runtime: WebRuntime, port: int):
             if not self.local_request():
                 return self.reply(403, {"error": "Only local browser requests are accepted"})
             route = self.path.split("?", 1)[0]
+            
+            # Group A: Always allowed
             if route == "/":
-                self.reply(200, page, "text/html; charset=utf-8")
-            elif route == "/api/state":
-                known = parse_qs(urlsplit(self.path).query).get('revision',[None])[0]
-                self.reply(200, runtime.snapshot(known))
-            elif route == '/api/preview.jpg':
-                image = runtime.preview_jpeg()
-                self.reply(200 if image else 204, image or b'', 'image/jpeg')
-            elif route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
-                gate = runtime.gate_info
-                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
-                    return self.reply(423, {"error": "Locked: calibration required", **gate})
-                if route == "/api/ink.png":
-                    self.reply(200, runtime.png(), "image/png")
-                else:
-                    self.reply(200, {"ok": True, "state": gate["state"]})
-            elif route in ("/typography.js", "/airwrite/typography.js"):
+                return self.reply(200, page, "text/html; charset=utf-8")
+            if route == "/api/state":
+                known = parse_qs(urlsplit(self.path).query).get('revision', [None])[0]
+                return self.reply(200, runtime.snapshot(known))
+            if route == "/api/gate":
+                return self.reply(200, runtime.gate_info)
+            if route in ("/typography.js", "/airwrite/typography.js"):
                 js_file = Path(__file__).resolve().parent / "typography.js"
-                self.reply(200, js_file.read_bytes(), "application/javascript")
-            elif route.startswith("/assets/fonts/"):
+                return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route in ("/wizard.js", "/airwrite/wizard.js"):
+                js_file = Path(__file__).resolve().parent / "wizard.js"
+                return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route in ("/wizard.css", "/airwrite/wizard.css"):
+                css_file = Path(__file__).resolve().parent / "wizard.css"
+                return self.reply(200, css_file.read_bytes(), "text/css")
+            if route.startswith("/assets/fonts/"):
                 filename = route.split("/assets/fonts/", 1)[1]
                 fonts_dir = (Path(__file__).resolve().parent.parent / "assets" / "fonts").resolve()
                 font_file = (fonts_dir / filename).resolve()
                 if fonts_dir in font_file.parents and font_file.is_file():
                     mime = "font/ttf" if filename.endswith(".ttf") else "font/woff2" if filename.endswith(".woff2") else "application/octet-stream"
-                    self.reply(200, font_file.read_bytes(), mime)
+                    return self.reply(200, font_file.read_bytes(), mime)
                 else:
-                    self.reply(404, {"error": "Font not found"})
-            elif route == "/api/fonts":
+                    return self.reply(404, {"error": "Font not found"})
+            if route == "/api/fonts":
                 fonts_dir = Path(__file__).resolve().parent.parent / "assets" / "fonts"
                 available = [
                     {"family": f.family, "filename": f.filename, "license_status": f.license_status}
                     for f in list_available_fonts(fonts_dir)
                 ]
-                self.reply(200, {"fonts": available})
-            elif route == "/favicon.ico":
-                self.reply(204, b"", "image/x-icon")
-            else:
-                self.reply(404, {"error": "Not found"})
+                return self.reply(200, {"fonts": available})
+            if route == "/favicon.ico":
+                return self.reply(204, b"", "image/x-icon")
+                
+            # Group B: Calibration / Camera
+            if route == "/api/preview.jpg":
+                image = runtime.preview_jpeg()
+                return self.reply(200 if image else 204, image or b'', 'image/jpeg')
+            if route == "/api/calibration/state":
+                gate = runtime.gate_info
+                return self.reply(200, {"ok": True, "active": False, "step": None, "gate": gate, "metrics": {}})
+                
+            # Group C: Board / Ink / Writing (Locked until READY)
+            if route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
+                gate = runtime.gate_info
+                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
+                    return self.reply(423, {"error": "Locked: calibration required", **gate})
+                if route == "/api/ink.png":
+                    return self.reply(200, runtime.png(), "image/png")
+                else:
+                    return self.reply(200, {"ok": True, "state": gate["state"]})
+                    
+            # Unknown routes default to LOCKED
+            gate = runtime.gate_info
+            return self.reply(423, {"error": f"Route '{route}' locked: unknown route", **gate})
+
+        def drain_body(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if 0 < length <= 65536:
+                    self.rfile.read(length)
+            except Exception:
+                pass
 
         def do_POST(self):
             # Custom header + no CORS blocks cross-origin form/fetch mutations;
             # Host validation also prevents DNS-rebinding to this local service.
             if not self.local_request() or self.headers.get("X-Airwrite") != "1":
+                self.drain_body()
                 return self.reply(403, {"error": "Only local application controls are accepted"})
-            if self.path in ("/api/diagram", "/api/recognize"):
+            route = self.path.split("?", 1)[0]
+            
+            # Group B POST route
+            if route == "/api/calibration/command":
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length)) if length > 0 else {}
+                gate = runtime.gate_info
+                return self.reply(200, {"ok": True, "gate": gate})
+
+            # Group C POST routes
+            if route in ("/api/diagram", "/api/recognize"):
                 gate = runtime.gate_info
                 if gate["state"] not in ("READY", "FULL_CAL_DONE"):
                     return self.reply(423, {"error": "Locked: calibration required", **gate})
                 return self.reply(200, {"ok": True, "state": gate["state"]})
-            if self.path != "/api/command":
-                return self.reply(404, {"error": "Not found"})
+
+            if route != "/api/command":
+                gate = runtime.gate_info
+                return self.reply(423, {"error": f"Route '{route}' locked: unknown route", **gate})
+
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 65536:
@@ -818,17 +933,31 @@ def make_server(runtime: WebRuntime, port: int):
                 if not isinstance(payload, dict):
                     raise ValueError("A JSON object is required")
                 action = payload.get("action")
-                gated_commands = {
-                    "start", "resume", "space", "clear", "undo", "redo", "save",
-                    "edit_word_text", "align_toggle", "line_mode", "align_now",
-                    "commit_word", "word_complete", "view_mode", "typography_settings",
-                    "practice_start", "practice_save", "practice_retry", "practice_next", "practice_target"
-                }
-                if action in gated_commands:
-                    gate = runtime.gate_info
+                gate = runtime.gate_info
+                
+                # Check compatibility alias for 'start'
+                if action == "start":
+                    if gate["state"] in ("READY", "FULL_CAL_DONE"):
+                        runtime.command(payload)
+                    elif runtime.profile is not None:
+                        runtime.command(dict(payload, action="camera_start"))
+                    else:
+                        return self.reply(423, {"error": "Action 'start' requires active profile", **gate})
+                    return self.reply(200, {"ok": True})
+
+                if action in COMMAND_GROUPS["A"]:
+                    runtime.command(payload)
+                elif action in COMMAND_GROUPS["B"]:
+                    if runtime.profile is None:
+                        return self.reply(423, {"error": f"Action '{action}' requires active profile", **gate})
+                    runtime.command(payload)
+                elif action in COMMAND_GROUPS["C"]:
                     if gate["state"] not in ("READY", "FULL_CAL_DONE"):
                         return self.reply(423, {"error": f"Action '{action}' locked: calibration required", **gate})
-                runtime.command(payload)
+                    runtime.command(payload)
+                else:
+                    return self.reply(423, {"error": f"Command '{action}' locked: unknown command", **gate})
+                    
                 self.reply(200, {"ok": True})
             except PermissionError as exc:
                 self.reply(409, {"error": str(exc)})
