@@ -235,7 +235,7 @@ To resolve the lockout while preserving the gate guarantee that uncalibrated str
 ### 8.5 Test Verification (R5)
 - **Baseline Count:** 126 Python tests + 8 Node typography tests = 134 passed.
 - **Step 7A Additions:** +9 tests in `tests/test_step7_calibration_gate.py`.
-- **Part R Additions:** +6 tests in `tests/test_step7a_repair.py`:
+- **Part R Additions:** +9 tests in `tests/test_step7a_repair.py`:
   1. Reproduction & fix of camera start and calibration state.
   2. Route classification (all routes in A, B, C; unknown routes locked with 423).
   3. Group B allowed (200) and Group C locked (423) under `NEEDS_SHORT_CAL`.
@@ -243,5 +243,20 @@ To resolve the lockout while preserving the gate guarantee that uncalibrated str
   5. Hardened zip import security (path traversal, non-JSON, zip bomb, symlink).
   6. Fingerprint mismatch marks calibration STALE.
   7. `next_action` state progression.
-- **Total Test Count:** **141 pytest passed + 8 Node tests passed = 149 passed, 0 failed.**
+  8. No false disconnect when camera is disabled after profile creation (`test_no_false_disconnect_when_camera_disabled_after_profile_create`).
+  9. Active state polling refreshes `last_contact` (`test_state_polling_refreshes_last_contact`).
+  10. Camera stop clears owner and preserves message without false disconnect (`test_camera_stop_clears_owner_and_preserves_stopped_message`).
+- **Total Test Count:** **144 pytest passed + 8 Node tests passed = 152 passed, 0 failed.**
+
+### 8.6 Resolution of "Browser disconnected. Start the camera again to continue."
+- **Root Cause 1 (`check_browser` tripped while camera disabled):** Every command (e.g. `profile_create`) set `self.owner = client`. 750 ms later, `check_browser()` ran in the background thread. Because `self.enabled == False` was not checked, it set `self.message = "Browser disconnected. Start the camera again to continue."` before the camera was ever turned on.
+- **Root Cause 2 (`/api/state` HTTP polls did not refresh `last_contact`):** The browser polls `GET /api/state` every 50 ms (20 Hz), but the backend ignored these requests and only updated `last_contact` on `action="heartbeat"`.
+- **Root Cause 3 (Client heartbeat silenced by tab blur or visibility):** `heartbeat()` checked `document.visibilityState === 'visible' && state?.owner === client`. Window blur or switching windows paused heartbeats, tripping the 750 ms threshold.
+- **Root Cause 4 (`stop` command left `self.owner` assigned):** Explicitly clicking "Stop camera" kept `self.owner` set, causing `check_browser()` to overwrite `"Camera stopped. Your canvas is kept."` with `"Browser disconnected"` 750 ms later.
+- **Fixes Applied:**
+  1. `check_browser()` in `airwrite/web.py` only triggers the disconnect routine and error message if `self.enabled` is `True`. When camera is off, idle ownership simply resets to `None` without generating error messages.
+  2. `readState()` in `airwrite/web.html` passes `&client=<client_id>`, and `Handler.do_GET` refreshes `runtime.last_contact` on `/api/state` and `/api/preview.jpg` requests.
+  3. `heartbeat()` in `airwrite/web.html` sends heartbeats continuously while the page is connected and controlling, without being killed by focus loss.
+  4. `camera_stop` and `stop` explicitly clear `self.owner = None`.
+  5. `$('start').onclick` properly toggles `camera_stop` / `camera_start` during calibration.
 

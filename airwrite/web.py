@@ -379,15 +379,18 @@ class WebRuntime:
 
     def check_browser(self):
         """Called under lock, also directly exercised with a fake clock."""
-        if self.owner and (self.clock() - self.last_contact) * 1000 > self.config.browser_timeout_ms:
-            self._interrupt_practice("browser_disconnected")
-            self.epoch += 1
-            self.session.pause()
-            self.space_held = False
-            self.enabled = False
+        if not self.owner:
+            return
+        if (self.clock() - self.last_contact) * 1000 > self.config.browser_timeout_ms:
+            if self.enabled:
+                self._interrupt_practice("browser_disconnected")
+                self.epoch += 1
+                self.session.pause()
+                self.space_held = False
+                self.enabled = False
+                self.calibrating = False
+                self.message = "Browser disconnected. Start the camera again to continue."
             self.owner = None
-            self.calibrating = False
-            self.message = "Browser disconnected. Start the camera again to continue."
 
     def command(self, payload):
         action, client = payload.get("action"), payload.get("client")
@@ -398,7 +401,7 @@ class WebRuntime:
             if self.owner is not None and self.owner != client:
                 raise PermissionError("Another tab controls the camera. Close it before continuing here.")
             if action == "heartbeat":
-                if self.owner == client:
+                if self.owner == client or self.owner is None:
                     self.last_contact = self.clock()
                 return
             self.owner, self.last_contact = client, self.clock()
@@ -527,6 +530,7 @@ class WebRuntime:
                 self.epoch += 1
                 self.enabled, self.space_held = False, False
                 self.calibrating = False
+                self.owner = None
                 session.pause()
                 self.message = "Camera stopped. Your canvas is kept."
             elif action == "space":
@@ -839,7 +843,12 @@ def make_server(runtime: WebRuntime, port: int):
             if route == "/":
                 return self.reply(200, page, "text/html; charset=utf-8")
             if route == "/api/state":
-                known = parse_qs(urlsplit(self.path).query).get('revision', [None])[0]
+                params = parse_qs(urlsplit(self.path).query)
+                known = params.get('revision', [None])[0]
+                client = params.get('client', [None])[0]
+                with runtime.lock:
+                    if client and (runtime.owner == client or runtime.owner is None):
+                        runtime.last_contact = runtime.clock()
                 return self.reply(200, runtime.snapshot(known))
             if route == "/api/gate":
                 return self.reply(200, runtime.gate_info)
@@ -873,6 +882,9 @@ def make_server(runtime: WebRuntime, port: int):
                 
             # Group B: Calibration / Camera
             if route == "/api/preview.jpg":
+                with runtime.lock:
+                    if runtime.owner:
+                        runtime.last_contact = runtime.clock()
                 image = runtime.preview_jpeg()
                 return self.reply(200 if image else 204, image or b'', 'image/jpeg')
             if route == "/api/calibration/state":

@@ -486,7 +486,7 @@ $('ink').addEventListener('click', (e) => {
  hideWordEditor();
 });
 function updatePreview(s){const img=$('preview');img.hidden=!s.preview;if(!s.preview||previewBusy||performance.now()-lastPreview<125)return;previewBusy=true;lastPreview=performance.now();img.onload=img.onerror=()=>{previewBusy=false};img.src=s.preview+'?t='+Date.now()}
-async function readState(){const request=++stateRequest;const response=await fetch('/api/state?revision='+encodeURIComponent(inkRevision),{cache:'no-store'});if(!response.ok)throw new Error('Local server unavailable');const s=await response.json();if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s)}return s}
+async function readState(){const request=++stateRequest;const response=await fetch('/api/state?revision='+encodeURIComponent(inkRevision)+'&client='+encodeURIComponent(client),{cache:'no-store'});if(!response.ok)throw new Error('Local server unavailable');const s=await response.json();if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s)}return s}
 async function profileCommand(action,extra){
  if(!profileEditable())return;
  profileBusy=true;updateProfileControls();
@@ -572,7 +572,7 @@ async function refresh(){
  catch(error){connected=false;$('connection').textContent='Local server disconnected';notice('Connection lost. Open run_localhost_web.bat and keep its window open. This page reconnects automatically.',true);held=false;updateProfileControls();if(state)renderPractice(state);delay=1000}
  setTimeout(refresh,delay);
 }
-async function heartbeat(){if(document.visibilityState==='visible'&&state?.owner===client)await safeCommand('heartbeat');setTimeout(heartbeat,heartbeatMs)}
+async function heartbeat(){if(connected&&(state?.owner===client||state?.enabled))await safeCommand('heartbeat');setTimeout(heartbeat,heartbeatMs)}
 async function save(inkOnly=false){
  if(state?.practice)return;
  try{
@@ -599,7 +599,9 @@ $('start').onclick=async()=>{
  }
  if(gate.state==='NEEDS_SHORT_CAL'){
   setStage('calibration');
-  if(!state?.enabled){
+  if(state?.enabled){
+   await safeCommand('camera_stop');
+  }else{
    await safeCommand('camera_start');
   }
   return;

@@ -278,3 +278,90 @@ def test_next_action_progression(test_server):
         assert gate["state"] == "NEEDS_SHORT_CAL"
         assert gate["next_action"]["id"] == "start_calibration"
         assert "Calibration" in gate["next_action"]["label"]
+
+
+def test_no_false_disconnect_when_camera_disabled_after_profile_create(tmp_path):
+    """Verify that idle time while camera is OFF does not trip 'Browser disconnected'."""
+    class FakeClock:
+        def __init__(self):
+            self.now = 100.0
+        def __call__(self):
+            return self.now
+
+    clock = FakeClock()
+    lib = ProfileLibrary(tmp_path / "profiles_idle")
+    runtime = WebRuntime(Config(), clock=clock, profile_library=lib)
+    runtime.command({"action": "profile_create", "client": "client_abc", "name": "TestUser"})
+    assert runtime.profile is not None
+    assert runtime.enabled is False
+    assert "Active profile: TestUser." in runtime.message
+
+    # Advance clock past browser_timeout_ms (e.g. 5 seconds later)
+    clock.now += 5.0
+    runtime.check_browser()
+
+    # Must NOT set 'Browser disconnected' when camera was never enabled
+    assert runtime.enabled is False
+    assert runtime.owner is None
+    assert runtime.message == "Active profile: TestUser."
+
+
+def test_state_polling_refreshes_last_contact(test_server):
+    """Verify that GET /api/state?client=... refreshes runtime.last_contact."""
+    runtime, base_url = test_server
+    create_payload = json.dumps({"action": "profile_create", "client": "client_poll", "name": "Poller"}).encode()
+    req = Request(f"{base_url}/api/command", data=create_payload,
+                  headers={"X-Airwrite": "1", "Content-Type": "application/json"})
+    with urlopen(req, timeout=3) as res:
+        assert json.load(res)["ok"]
+
+    start_payload = json.dumps({"action": "camera_start", "client": "client_poll"}).encode()
+    req = Request(f"{base_url}/api/command", data=start_payload,
+                  headers={"X-Airwrite": "1", "Content-Type": "application/json"})
+    with urlopen(req, timeout=3) as res:
+        assert json.load(res)["ok"]
+
+    assert runtime.enabled is True
+    assert runtime.owner == "client_poll"
+    contact1 = runtime.last_contact
+
+    time.sleep(0.05)
+    # Poll state with client parameter
+    with urlopen(f"{base_url}/api/state?client=client_poll", timeout=3) as res:
+        assert res.status == 200
+
+    contact2 = runtime.last_contact
+    assert contact2 > contact1
+
+
+def test_camera_stop_clears_owner_and_preserves_stopped_message(tmp_path):
+    """Verify that stopping camera preserves 'Camera stopped' and prevents false disconnect."""
+    class FakeClock:
+        def __init__(self):
+            self.now = 10.0
+        def __call__(self):
+            return self.now
+
+    clock = FakeClock()
+    lib = ProfileLibrary(tmp_path / "profiles_stop")
+    runtime = WebRuntime(Config(), clock=clock, profile_library=lib)
+    runtime.command({"action": "profile_create", "client": "client_stop", "name": "Stopper"})
+    runtime.command({"action": "camera_start", "client": "client_stop"})
+    assert runtime.enabled is True
+    assert runtime.owner == "client_stop"
+
+    # Stop camera
+    runtime.command({"action": "camera_stop", "client": "client_stop"})
+    assert runtime.enabled is False
+    assert runtime.owner is None
+    assert runtime.message == "Camera stopped. Your canvas is kept."
+
+    # Advance time past timeout
+    clock.now += 2.0
+    runtime.check_browser()
+
+    # Still stopped message, not disconnected!
+    assert runtime.enabled is False
+    assert runtime.owner is None
+    assert runtime.message == "Camera stopped. Your canvas is kept."
+
