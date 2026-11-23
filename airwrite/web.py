@@ -783,8 +783,10 @@ ROUTE_GROUPS = {
 
 COMMAND_GROUPS = {
     "A": {
+        "heartbeat",
         "profile_create", "profile_list", "profile_select",
-        "profile_rename", "profile_delete", "profile_export", "profile_import"
+        "profile_rename", "profile_delete", "profile_export", "profile_import",
+        "profile_rollback", "profile_delete_samples"
     },
     "B": {
         "camera_start", "camera_stop", "stop", "pause"

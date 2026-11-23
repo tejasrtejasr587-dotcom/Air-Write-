@@ -66,6 +66,21 @@ def test_reproduce_camera_start_locked_and_calibration_state_missing(test_server
         data = json.load(res)
         assert data["ok"] is True
 
+    # Assert (c): heartbeat command in Group A succeeds and keeps camera alive
+    hb_payload = json.dumps({"action": "heartbeat", "client": "c1"}).encode()
+    hb_req = Request(f"{base_url}/api/command", data=hb_payload,
+                     headers={"X-Airwrite": "1", "Content-Type": "application/json"})
+    with urlopen(hb_req, timeout=3) as res:
+        assert res.status == 200
+        assert json.load(res)["ok"] is True
+
+    # Check state: camera is still enabled, owner is c1, message is not disconnected
+    with urlopen(f"{base_url}/api/state", timeout=3) as res:
+        st = json.load(res)
+        assert st["enabled"] is True
+        assert st["owner"] == "c1"
+        assert "disconnected" not in st["message"].lower()
+
 
 def test_route_classification_and_unknown_route_locked(test_server):
     runtime, base_url = test_server
