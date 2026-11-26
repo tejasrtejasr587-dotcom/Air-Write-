@@ -11,4 +11,5 @@ airwrite-config.json
 airwriting*.png
 recordings/
 profiles/airwrite/
+data/dataset/
 tests/airwrite/sequences/session*.csv

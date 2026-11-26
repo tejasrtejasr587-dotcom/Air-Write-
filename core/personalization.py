@@ -106,6 +106,7 @@ class PersonalProfile:
     full_calibration: dict | None = None
     keep_samples: bool = False
     fail_count_per_step: dict = field(default_factory=dict)
+    dataset_writer_id: str | None = None
 
     def to_config(self) -> Config:
         """Build a Config from this profile, validated."""
@@ -216,6 +217,7 @@ class PersonalProfile:
             full_calibration=full_cal,
             keep_samples=bool(data.get("keep_samples", False)),
             fail_count_per_step=dict(data.get("fail_count_per_step", {})),
+            dataset_writer_id=data.get("dataset_writer_id"),
         )
 
     def save(self, path: str | Path) -> None:

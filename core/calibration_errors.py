@@ -65,6 +65,9 @@ ERROR_HINTS: dict[str, str] = {
     "APPLY_NOT_READY": (
         "Complete all basic calibration steps before applying settings to your profile."
     ),
+    "CONSENT_REQUIRED": (
+        "Dataset collection is blocked until you review and accept the local dataset consent form."
+    ),
 }
 
 

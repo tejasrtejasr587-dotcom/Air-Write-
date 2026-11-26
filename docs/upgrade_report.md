@@ -314,3 +314,212 @@ To resolve the lockout while preserving the gate guarantee that uncalibrated str
 - **Baseline at HEAD (`989f298`, excluding Step 9B WIP collection error in `tests/airwrite/test_step9b_edge_trim.py`):** 144 pytest + 8 Node = **152 passed**.
 - **Phase 2A Additions:** +10 pytest (`tests/test_calibration_start.py`) + 4 Node (`tests/test_wizard.js`) = **+14 tests**.
 - **Phase 2A Final Result:** 154 pytest (`--ignore=tests/airwrite/test_step9b_edge_trim.py`) + 12 Node = **166 passed, 0 failed**.
+
+---
+## 10. Step 10: Dataset Prompt and Step-by-Step Guide
+
+**Date:** November 26, 2026 · @teju
+
+### Overview
+AirWrite Step 10 focuses on building a dataset of air-writing data for model training. This is divided into two main milestones:
+- **Milestone A (10A-10C): Data collection and schema setup** - Record your own dataset of how a hand and fingers move when writing in the air
+- **Milestone B (10D-10F): Modeling** - Train and evaluate models on your own dataset
+
+### Prompt A: Data Milestone (10A to 10C)
+*Paste everything in the box into your coding agent. It keeps your original rules and gates, and adds the fixes from the review: FPS gate, short blocks, calibration anchor, no per-sample countdown, no letter-boundary labeling for words.*
+
+**STEP 10, MILESTONE A: OWN AIR-WRITING DATASET (10A, 10B, 10C)**
+
+**GOAL**
+Record my own dataset of how a hand and fingers move when writing in the air, so a model can be trained on it later. Nothing in this milestone trains a model. Every claim about data quality or size must come from measurement.
+
+**DEFAULT CONFIG (all UNVALIDATED; keep in ONE config file; nothing hard-coded)**
+- writers: 1 (schema must support many)
+- trigger: HOLD_SPACE (key down = ink, key up = transit; pen_state is EXACT)
+  - PINCH NOTE: if I say 'pinch', store pinch_ratio per frame as trigger_signal, derive pen_state with the existing pen controller, and label those pen states DERIVED, not exact.
+- hand: from my profile; mirror_state stored per session
+- block_length_s: 120, rest_s: 45 (break countdown shown)
+- min_fps_gate: 15, min_visible_hand_pct: 90, idle_timeout_s: 1.5
+- no per-sample 3-2-1 countdown: HOLD_SPACE starts recording on key down and ends it on key up plus idle timeout. For PINCH use one ready cue and auto-start.
+
+**PREREQUISITES (check first; report each; STOP if the camera path is broken)**
+- python -m airwrite --help exits 0. Record the pytest and node baseline counts (state the exact commands, including any --ignore).
+- Live camera preview works on the LAPTOP camera and a profile exists. If not, say so and STOP. Offline parts (10A, 10C) may proceed only if I say so.
+- Audit table: concern | real path | key functions. Concerns: tracker output and landmark access, pen controller and trigger signals, practice drills, Step 9D drills (if they exist), profile storage, camera fingerprint, wizard, tests.
+- Do not touch Step 9 (core/transit/*, step-9a/9b tags) except to read it.
+
+**RULES**
+1. Raw evidence for every claim. Retract any claim you cannot show.
+2. No stubs or fake outputs. A missing capability returns an explicit status and reason.
+3. Measured numbers only (hardware, OS, camera, ACTUAL resolution and fps, N, method). Else NOT MEASURED. Thresholds and amounts chosen without data are labeled UNVALIDATED.
+4. Never edit an existing test to make it pass; list every changed test (old assertion, new assertion, reason). Never move tags. No assume-unchanged or skip-worktree. State why for every command run outside the sandbox. Do not kill processes you did not start.
+5. Privacy: store landmarks, events and metadata only. No frames, thumbnails or video. All raw data under one configurable data root. Writer ids are pseudonymous. Recording requires a stored consent. Per-writer delete removes every file of that writer. Nothing leaves the machine.
+6. Synthetic and real data are never mixed in one evaluation set; synthetic is labeled SYNTHETIC everywhere.
+7. Tests use synthetic landmark streams, a fake clock and tmp_path. No real camera in tests.
+8. Tracking and rendering never wait on dataset work.
+## 10. Step 10: Dataset Prompt and Step-by-Step Guide (Draft)
+
+### Prompt B: Modeling Milestone (10D to 10F)
+*Paste this only after Milestone A is tagged and you hold at least 4 real sessions. It starts with a cheap DTW baseline, tests whether full-hand features beat tip-only features, and exports to ONNX for live use.*
+
+**STEP 10, MILESTONE B: TRAIN AND EVALUATE ON MY OWN DATASET (10D, 10E, 10F)**
+
+**Prerequisite:** tag step-10c exists and the data root holds real sessions. Report how many sessions, samples and tracking-valid % (from scripts/dataset_card.py). If fewer than 4 real sessions, say so and STOP. Same RULES and PROTOCOL as Milestone A (raw evidence, no stubs, measured numbers only, never edit tests to pass, privacy, real and synthetic never mixed, tests on synthetic data, tracking never waits). Sub-steps 10D, 10E, 10F; each ends with its gate, commit, tag, STOP.
+
+**COMPUTE BUDGET**
+My laptop is a Core i3 class CPU with 8 GB RAM and no discrete GPU. First MEASURE what training a small model costs on this machine (seconds per epoch, peak RAM) and report it. Keep training scripts portable so heavy sweeps can run elsewhere, but do not assume that is needed until the measurement says so. The app must start without PyTorch; live inference uses ONNX Runtime.
+**======== 10D: FEATURES, BASELINES, EVALUATION ========**
+**======== 10E: HOW I MOVE (analysis report) ========**
+**======== 10F: SYNTHETIC DATA AND ABLATIONS (optional, last) ========**
+### Step-by-step guide
+**Quality rules and troubleshooting**
+A small clean dataset beats a large noisy one, so reject bad samples early and fix the cause rather than collecting more. All thresholds are UNVALIDATED until your own data confirms them.
+
+**Rules that protect data quality**
+- Record only at or above the FPS floor (starting value 15). Check measured_fps on the dashboard after every session.
+- Never mix sessions or samples across train and test. The split manifest is the only authority.
+- Keep trigger mode and hand the same as daily use for T1 to T5. Record a short T6 in the other mode only if you want to support both.
+- Collect transit drills in every session. They teach the model what not to keep as ink.
+- Treat synthetic data as a training aid only. It never goes into a test set.
+
+**Decision rules after Prompt B results**
+| Result | Likely meaning | Next move |
+|--------|---------------|-----------|
+| hand features no better than tip-only | Extra signal is noise at your tracking quality | Keep tip_2d; skip full-hand work |
+| hand features clearly better | Finger and wrist motion carry information | Keep hand_kinematics; check ONNX latency |
+| Test far worse than validation | Session drift or leakage | Check calibration anchors and the split manifest |
+| Many false removals of real ink | Transit trimming too aggressive | Record more T6 and word-gap drills; raise the keep threshold |
+| Errors cluster in flagged low-FPS samples | Tracking, not the model | Fix FPS; re-record those conditions |
+| Learning curve still rising | Data-limited | Record more of the weakest conditions |
+| Learning curve flat | Features or labels limit accuracy | Review labels in the replay viewer; try other features |
+
+**Troubleshooting**
+| Symptom | Likely cause | Fix |
+|---------|-------------|-----|
+| FPS below 15 during recording | Other apps, high camera resolution | Close apps; lower resolution; plug in power |
+| Lots of tracking loss | Hand leaves frame, low light, motion blur | Move back slightly; add light; slow down |
+| Letters drift across a block | Shoulder fatigue | Shorter blocks; longer rests |
+| Samples tilt or scale differently between days | Camera moved | Use the tape mark; rely on calibration anchors |
+| Wrong text recorded often | Prompt unclear or you hurried | Redo the sample; slow the pace |
+
+**What to ask me next**
+- If you tell me your actual trigger (Hold-Space or pinch) and whether you want other writers, I can adjust Prompt A's defaults.
+- After your first pilot, paste the dataset card output here and I can help you read it.
+**Finish the recorder first, then record one pilot and five core sessions on different days; hold out whole sessions for testing. Different days are what let you measure how well the model survives tomorrow's you.**
+
+**Phase 1: build (Prompt A)**
+1.  Paste Prompt A. The agent audits the repo and reports prerequisites. If the laptop camera preview or profile is broken, fix that first.
+2.  At each gate (10A, 10B, 10C), check the pasted output yourself before replying 'confirmed' (checklist below).
+3.  Before leaving 10B, run the recorder for 2 minutes and check that the live readout shows your real FPS. If it is under 15, close other apps or lower the camera resolution until it holds. Bad FPS makes bad data.
+
+**Phase 2: record**
+Session length is an estimate: 30 to 40 minutes for a core session including rests. The recorder will report the measured time.
+| Session | Day | Protocol | What to vary | Role in splits |
+|---------|-----|----------|-------------|---------------|
+| 0 | 1 | PILOT | Normal speed and size, one lighting | Train; proves the pipeline |
+| 1 | 2 | CORE | Normal | Train |
+| 2 | 3 | CORE | Slow and small | Train |
+| 3 | 4 | CORE | Fast and large | Train |
+| 4 | 5 | CORE | Second lighting level, different distance | Validation (tune here) |
+| 5 | 6 | CORE | Your normal daily setup | Frozen test; never tune on it |
+
+**Decide the split manifest before you see any results. Do not move a session between sets afterward.**
+
+**Per-session routine**
+1.  Sit as you will use the app. Mark the camera position with tape so sessions are comparable, except in session 4, where changing distance is the point.
+2.  Check lighting on the live preview. Avoid a bright window behind you.
+3.  Start Collect data and do the calibration anchor: hold steady for 3 seconds, then touch the four corners.
+4.  Write naturally, at the speed and size the block tag says. Do not write neater than you do in daily use.
+5.  After each 2-minute block, take the full rest. Drop your arm and shake it out. Skipping rests contaminates the data with fatigue tremor.
+6.  Redo any sample where you wrote the wrong thing. Do not redo for being ugly.
+7.  End the session early if more than about 20% of a block is flagged for FPS or tracking. Record again another day.
+8.  Afterward, open the replay viewer, check about 10 random samples, then read the dashboard for flagged % and coverage gaps.
+
+**Gate review checklist (what to verify before you say 'confirmed')**
+- The pasted pytest and node counts equal the previous counts plus the named new tests.
+- No existing test was changed; if one was, the old and new assertions are listed with a reason.
+- No image or video file exists under the data root.
+- Anything unmeasured is marked NOT MEASURED or UNVALIDATED, not given as a number.
+- Git status is clean, the tag exists, and Step 9 files are untouched.
+
+**Phase 3: model (Prompt B)**
+1.  After session 5 is recorded and the dataset card looks healthy, paste Prompt B.
+2.  Expect results in this order: DTW on tip features, DTW on hand features, small neural model, ONNX latency, learning curve.
+3.  Read the learning curve before recording more. If accuracy is still rising with samples, collect more of the weakest conditions. If it is flat, the problem is features, tracking or labels, not data volume.
+1. Augmentation: rotation, scale, slant, time warp, jitter, frame drops, handedness-aware mirroring. Labeled SYNTHETIC.
+2. Transit synthesis: join my own letter strokes with transit segments from my T6 drills (reuse core/transit/synth.py if it exists; do not edit it).
+3. External pretraining data (IAM-OnDB, UNIPEN): do NOT download or convert unless I explicitly approve, after you verify access and license. Otherwise report 'not available'.
+4. Ablations on held-out sessions: real only; real plus augmentation; real plus synthetic joins. Report measured differences with intervals, or 'no significant difference'.
+**GATE: synthetic data never appears in any test set (assert); ablation script prints 'not enough data' when it should; existing suite passes.**
+scripts/analyze_motion.py on real data, measured values with confidence intervals: per letter stroke count, order, direction, start and end points, size relative to x-height; speed profiles and pauses around strokes; transit speed and length; trigger onset and release timing; finger versus wrist contribution; session-to-session drift (from the calibration anchors); effect of lighting, distance and fatigue (seconds_since_rest) on tracking validity and jitter. Optional, only if the fit is measured: speed-curvature relation, sigma-lognormal fit, with goodness of fit or an explicit 'does not fit'. Output is PROPOSAL tables with evidence; nothing applies silently.
+**GATE tests/test_step10e_analysis.py: on synthetic strokes with known order and speed the analysis recovers them within a stated tolerance; an empty class returns 'not enough data'.**
+1. core/dataset/features.py: ONE shared function for training and live use. Steps: pen-point selection (config), replay_filtered, translation and scale normalization, arc-length or fixed-rate resampling. Two switchable feature sets:
+   - tip_2d: dx, dy, sin(theta), cos(theta), normalized speed, pen_state
+   - hand_kinematics: tip_2d plus palm-scale depth proxy (distance between landmarks 0 and 9), wrist-subtracted tip velocity, active-finger joint angles, palm pitch/roll/yaw
+   - Parity test between training and live paths.
+2. Models, in this order, stopping at each to report numbers:
+   - (a) banded DTW or nearest neighbor on isolated letters, tip_2d (needs no training);
+   - (b) the same with hand_kinematics, to MEASURE whether full-hand features help;
+   - (c) a small TCN or BiGRU with a CTC head for words, plus auxiliary heads for pen state, ink-versus-transit and boundary;
+   - (d) export (c) to ONNX and measure per-sample latency on this laptop.
+   - Fixed seeds, logged configs, versioned checkpoints with rollback. Heavy dependencies optional.
+3. scripts/train_dataset_model.py: session-independent split from 10C (whole sessions held out). Never tune on the test split; report which hyperparameters were tuned on what.
+4. **scripts/eval_dataset_model.py:** letter top-1 and top-3, word CER and WER, transit precision and recall, FALSE-REMOVAL rate of real ink, latency, model size, bootstrap confidence intervals. Below the minimum N (config) print 'not enough data' and no claims. Learning curve: accuracy against number of training samples and against number of training sessions.
+5. **Error attribution using stored flags:** tracking versus fps versus segmentation versus recognition.
+
+---
+## 11. Step 10A: Dataset Schema, Storage, Privacy & Replay Parity
+
+**Date:** November 26, 2026  
+**Branch / Tag:** `feature/step-10` · Tag `step-10a`  
+**Environment (Measured):**
+- **OS & CPU:** Windows 10/11 (`Windows-10-10.0.26200-SP0`), `Intel64 Family 6 Model 140 Stepping 1, GenuineIntel`
+- **Python / Runtime:** Python `3.11.9`, OpenCV `5.0.0`, MediaPipe `0.10.14`, NumPy `2.4.6`, Node.js `v24.21.0`
+- **Camera Hardware Verification (Measured Live):**
+  - DirectShow Index `0`: `HP TrueVision HD Camera` (Physical webcam, `640x480` via `CAP_DSHOW`, `32` frames in `2.0s` = `15.29` measured FPS, 1st frame `901.6 ms`, mean luma `0.88`). Auto-selected over `Nothing Phone (3a)` virtual camera at Index `1`.
+  - Live `WebRuntime` `/api/preview.jpg` verified HTTP `200 image/jpeg` (`14,996` bytes, valid JPEG header `\xff\xd8`), `preview.status = "READY"`, `frame_age_ms = 31`.
+- **MediaPipe Tasks `world_landmarks` Check (Measured):** Confirmed `HandLandmarkerResult` exposes `hand_world_landmarks` in installed `mediapipe==0.10.14`; schema stores `world_landmarks (T,21,3) float32` whenever present and omits cleanly otherwise.
+- **`CAP` Mode Check:** Verified absent (`tracking_mode` supports `"HAND"` only); schema stores `cap_xy` / `cap_conf` only when CAP mode arrays are supplied.
+
+### 11.1 Implemented Modules & Files
+- **Single Config (`core/dataset/config.py`):** `DatasetConfig` with SHA-256 `config_hash()`, JSON save/load, and explicit `UNVALIDATED_FIELDS` defaults (`writers=1`, `trigger="HOLD_SPACE"`, `mirror_state=True`, `block_length_s=120.0`, `rest_s=45.0`, `min_fps_gate=15.0`, `min_visible_hand_pct=90.0`, `idle_timeout_s=1.5`, `countdown_enabled=False`, `anchor_hold_seconds=3.0`, `data_root="data/dataset"`, `consent_version="1.0"`).
+- **Schema & Privacy (`core/dataset/schema.py`, `core/dataset/privacy.py`):**
+  - `schema_version=1` enforced across config, consent, session manifests, root manifest, JSONL index, and export archives (`SchemaVersionError` on missing/unsupported versions).
+  - Per-frame arrays in compressed `.npz` (`allow_pickle=False`): `t` (`float64`), `frame_age_ms`, `measured_fps`, `seconds_since_rest`, `landmarks_raw (T,21,3 float32)`, optional `world_landmarks (T,21,3 float32)`, `handedness`, `confidence`, `tracking_valid (bool)`, `invalid_reason` (`Reason` enum), `trigger_signal`, `pen_state` (`INK`/`TRANSIT`), optional `cap_xy`/`cap_conf`.
+  - Session metadata (`writer_id`, `session_id`, `protocol_id`, `hand`, `mirror_state`, `trigger_type`, `pen_state_quality` = `EXACT` | `DERIVED`, `distance_tag`, `lighting_tag`, per-block tags, camera fingerprint, `software_version`, `config_hash`, `consent {version, timestamp}`, `calibration_anchor_id`, `data_origin` = `REAL` | `SYNTHETIC`).
+  - Events (`KEY_DOWN`, `KEY_UP`, `PROMPT_START`, `PROMPT_END`, `REDO`, `DISCARD`, `BLOCK_START`, `REST_START`, etc.) & Sample labels (`LETTER`, `DIGIT`, `PUNCT`, `WORD`, `SENTENCE`, `TRANSIT`, `FREE`).
+- **Storage, Checksums & Archive Security (`core/dataset/storage.py`):**
+  - `DatasetStorage` blocks saving sessions unless writer holds active consent (`ConsentRequiredError` / `CONSENT_REQUIRED`).
+  - SHA-256 + byte-size verified on `session.npz`, session `manifest.json`, and ZIP export/import archives; single-byte tampering raises `ValueError("Checksum mismatch...")`.
+  - Strict extension allowlist (`.npz`, `.json`, `.jsonl`); image/video extensions rejected at path guard and archive import.
+  - Hardened archive import validates `schema_version`, SHA-256 per file, size caps, path traversal (`..`, absolute, drive letters), symlinks, and forbids pickled NPZ objects.
+  - `delete_writer(writer_id)` deletes every file under `writers/<writer_id>/` and scrubs all writer references from root `manifest.json` and `index.jsonl`.
+- **Replay Parity (`core/dataset/replay.py`):**
+  - `replay_filtered(session, config)` reproduces `HandTracker` + `InkSession` filtering (`map_reach`, `PinchTrigger`, `PenController`, `OneEuro2D`) directly from `landmarks_raw`.
+  - **Measured Parity Residual (Synthetic 35-frame HOLD_SPACE & PINCH streams):** `max_px_diff = 0.000e+00 px` against live `VectorCanvas.strokes` (within `<= 1e-2 px` stated tolerance).
+- **Dataset Card (`core/dataset/card.py`, `scripts/dataset_card.py`):**
+  - Computes counts per class, writer, condition, block, duration, tracking-valid %, and fps-flagged % strictly from stored session files. On initial empty root: `0 writers, 0 sessions, tracking_valid_pct=None (NOT MEASURED)`.
+- **Consent UI & Endpoints (`airwrite/web.py`, `airwrite/web.html`, `core/personalization.py`, `airwrite/config.py`, `core/calibration_errors.py`):**
+  - Added Group-A `GET /api/dataset/consent`, `dataset_consent_accept`, `dataset_delete_my_data`, pseudonymous `dataset_writer_id` on `PersonalProfile`, and Consent & Delete panel in Stage 1 (`Profile`). `.gitignore` ignores `data/dataset/`.
+
+### 11.2 Gate & Full Test Verification
+- **Changed Existing Tests:** None (`0` existing tests edited). Step 9 WIP file `tests/airwrite/test_step9b_edge_trim.py` remains excluded with `--ignore` (Step 9 frozen).
+- **Commands:**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` *(run outside sandbox because HTTP tests bind/connect to `127.0.0.1`, blocked inside Windows terminal sandbox)*
+  - `node --test tests/test_wizard.js tests/test_typography.js`
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help` (exits `0`)
+- **Counts Reconciliation:**
+  - Previous baseline (`step-7a-r4` + camera commit `4d5db65`): **154 pytest + 12 Node = 166 passed**.
+  - Added in `tests/test_step10a_schema.py` (**+11 tests**):
+    1. `test_config_defaults_and_hash`
+    2. `test_synthetic_round_trip_and_optional_fields`
+    3. `test_schema_version_handling`
+    4. `test_checksum_catches_changed_byte`
+    5. `test_recording_blocked_without_consent_and_ui_http_gate`
+    6. `test_per_writer_delete_removes_every_file_preserving_others`
+    7. `test_bad_archives_rejected_and_valid_round_trip`
+    8. `test_no_image_or_video_file_type_ever_written`
+    9. `test_replay_filtered_parity_with_live_pipeline[space]`
+    10. `test_replay_filtered_parity_with_live_pipeline[pinch]`
+    11. `test_dataset_card_matches_independent_fixture_computation`
+  - **Step 10A Final Total:** **165 pytest + 12 Node = 177 passed, 0 failed**.

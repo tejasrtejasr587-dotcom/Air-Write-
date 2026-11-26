@@ -39,6 +39,48 @@
 <div class="profile-controls"><div class="field"><label for="profileSelect">ACTIVE PROFILE</label><select id="profileSelect" aria-describedby="profileRule" disabled><option value="">Choose a profile</option></select></div><form id="profileForm" class="field"><label for="profileName">NEW PROFILE NAME</label><div class="create-row"><input id="profileName" name="profileName" placeholder="Your name" maxlength="60" autocomplete="off" required disabled><button id="profileCreate" type="submit" disabled>Create</button></div></form></div>
 <div class="folder-row"><span>Save folder</span><code id="profileFolder">Select or create a profile to see its folder.</code></div>
 </section>
+<section class="panel profile-panel" id="datasetConsentPanel" aria-labelledby="consentHeading">
+  <div>
+    <h2 id="consentHeading" class="profile-title">Dataset privacy &amp; consent <span id="consentBadge" class="tag" style="margin-left:8px">Consent Required</span></h2>
+    <p class="supporting">Writer ID: <code id="consentWriterId">—</code> · Consent v<span id="consentVersion">1.0</span></p>
+    <p id="consentText" class="profile-rule" style="max-width:none;line-height:1.5;margin-top:8px;">Loading consent statement…</p>
+    <p id="consentStatus" class="supporting" style="margin-top:8px;">Select a profile first. Recording is blocked without consent.</p>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button id="consentAcceptBtn" type="button" class="primary" disabled>Save consent</button>
+      <button id="datasetDeleteMyDataBtn" type="button" class="quiet danger" disabled>Delete my data</button>
+    </div>
+  </div>
+  <div class="profile-controls">
+    <div class="field">
+      <label for="consentHandedness">WRITING HAND (OPTIONAL SELF-REPORT)</label>
+      <select id="consentHandedness" disabled>
+        <option value="">Prefer not to specify</option>
+        <option value="Right">Right</option>
+        <option value="Left">Left</option>
+        <option value="Ambidextrous">Ambidextrous</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="consentAgeBracket">AGE BRACKET (OPTIONAL)</label>
+      <select id="consentAgeBracket" disabled>
+        <option value="">Prefer not to specify</option>
+        <option value="18-24">18–24</option>
+        <option value="25-34">25–34</option>
+        <option value="35-44">35–44</option>
+        <option value="45-54">45–54</option>
+        <option value="55+">55+</option>
+        <option value="prefer_not_to_say">Prefer not to say</option>
+      </select>
+    </div>
+    <div class="field" style="grid-column:1/-1;">
+      <label for="consentExperience">OPTIONAL SELF-REPORTED NOTES (NON-PII, ≤ 200 CHARS)</label>
+      <input id="consentExperience" maxlength="200" autocomplete="off" placeholder="e.g. stylus experience, posture notes" disabled>
+    </div>
+    <label class="check" style="grid-column:1/-1;">
+      <input id="consentAcceptCheck" type="checkbox" disabled> I consent to local landmark-only dataset storage (no frames or video saved).
+    </label>
+  </div>
+</section>
 </div>
 
 <div id="stageCalibration" hidden>
@@ -139,7 +181,7 @@ function setStage(stage){
  updateShortcutBar(stage);
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
-let profileBusy=false, practiceBusy=false, connected=false, profileListKey='', targetKey='', stateRequest=0, lastRenderedRequest=0;
+let profileBusy=false, practiceBusy=false, connected=false, profileListKey='', targetKey='', consentProfileKey='', stateRequest=0, lastRenderedRequest=0;
 function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
 function notice(text,error=false){setText('message',text);$('message').classList.toggle('error',error);if(error)errorUntil=Date.now()+5000}
 function command(action,extra={}){
@@ -221,6 +263,41 @@ function renderProfiles(s){
  $('profileFolder').textContent=s.profile?.folder||'Select or create a profile to see its folder.';
  $('profileRule').textContent=s.tuning?.busy?'Comparing your saved movement. Profile and camera controls will be available when this finishes.':s.practice?'Exit practice, then stop the camera to create or switch profiles.':s.enabled?'Stop the camera to create or switch profiles.':'Each profile keeps its own setup and saved practice. Choose one, or create a new profile.';
  setText('tuningMessage',s.tuning?.message||'');$('tuningMessage').hidden=!s.tuning?.message;
+ const ds=s.dataset||{};
+ const hasProf=!!s.profile;
+ const editable=profileEditable();
+ const wid=ds.writer_id||'—';
+ setText('consentWriterId',wid);
+ setText('consentVersion',ds.consent_version||'1.0');
+ setText('consentText',ds.consent_text||'Consent text unavailable.');
+ const curKey=(s.profile?.id||'')+':'+(ds.accepted?'1':'0')+':'+(ds.timestamp||'');
+ if(curKey!==consentProfileKey){
+  consentProfileKey=curKey;
+  $('consentAcceptCheck').checked=!!ds.recording_allowed;
+  if(document.activeElement!==$('consentHandedness'))$('consentHandedness').value=ds.self_reported?.handedness_self_report||'';
+  if(document.activeElement!==$('consentAgeBracket'))$('consentAgeBracket').value=ds.self_reported?.age_bracket||'';
+  if(document.activeElement!==$('consentExperience'))$('consentExperience').value=ds.self_reported?.experience_note||'';
+ }
+ $('consentHandedness').disabled=!editable||!hasProf;
+ $('consentAgeBracket').disabled=!editable||!hasProf;
+ $('consentExperience').disabled=!editable||!hasProf;
+ $('consentAcceptCheck').disabled=!editable||!hasProf;
+ $('consentAcceptBtn').disabled=!editable||!hasProf||!$('consentAcceptCheck').checked;
+ $('datasetDeleteMyDataBtn').disabled=!editable||!hasProf;
+ if(!hasProf){
+  $('consentBadge').textContent='No Profile';
+  $('consentBadge').style.background='#faefeb';$('consentBadge').style.color='#9e4536';
+  setText('consentStatus','Select or create a profile first. Recording is blocked without consent.');
+ }else if(ds.recording_allowed){
+  $('consentBadge').textContent='Consent Recorded';
+  $('consentBadge').style.background='#e2eee5';$('consentBadge').style.color='#214e3f';
+  const cnt=Number.isInteger(ds.session_count)?ds.session_count:0;
+  setText('consentStatus',`Consented (v${ds.consent_version}) · ${cnt} saved session${cnt===1?'':'s'} under ${wid}.`);
+ }else{
+  $('consentBadge').textContent='Consent Required';
+  $('consentBadge').style.background='#fef3c7';$('consentBadge').style.color='#92400e';
+  setText('consentStatus',`Blocked (${ds.blocked_reason||'CONSENT_REQUIRED'}): review text, check box, and click Save consent before dataset recording.`);
+ }
  updateProfileControls();
 }
 function showReference(p,s){
@@ -725,6 +802,9 @@ $('profileRename').onclick=()=>{const cur=state?.profile?.name||'';const name=pr
 $('profileDelete').onclick=()=>{if(confirm(`Delete profile "${state?.profile?.name}"?`))profileCommand('profile_delete',{})};
 $('profileExport').onclick=()=>profileCommand('profile_export',{});
 $('profileDeleteSamples').onclick=()=>{if(confirm('Delete all recorded practice samples for this profile?'))profileCommand('profile_delete_samples',{})};
+$('consentAcceptCheck').onchange=()=>{if(state)renderProfiles(state)};
+$('consentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{accepted:$('consentAcceptCheck').checked,consent_version:state?.dataset?.consent_version||'1.0',self_reported:{handedness_self_report:$('consentHandedness').value,age_bracket:$('consentAgeBracket').value,experience_note:$('consentExperience').value}});
+$('datasetDeleteMyDataBtn').onclick=()=>{const wid=state?.dataset?.writer_id||'this writer';if(confirm(`Delete ALL dataset files (consent, sessions, index entries) for pseudonymous ID ${wid}?`))profileCommand('dataset_delete_my_data',{})};
 for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
 for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
 // Mouse clicks should not leave Start/Stop focused, where the next Space would

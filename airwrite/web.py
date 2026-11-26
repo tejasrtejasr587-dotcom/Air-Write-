@@ -34,6 +34,14 @@ from core.camera_devices import (
     selector_from_fingerprint,
 )
 from core.calibration_wizard import CalState, CalibrationStateMachine
+from core.dataset import (
+    ConsentRequiredError,
+    DatasetConfig,
+    DatasetStorage,
+    SelfReportedFields,
+    load_dataset_config,
+    new_pseudonymous_writer_id,
+)
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
 from core.dual_view import (
@@ -59,10 +67,20 @@ def encoded_image(image, extension=".png") -> bytes:
 class WebRuntime:
     def __init__(self, config: Config, clock=time.monotonic, wall_clock=time.time,
                  detector_factory=MediaPipeDetector, capture_factory=LatestFrameCapture,
-                 profile_library=None, camera_enumerator=None):
+                 profile_library=None, camera_enumerator=None,
+                 dataset_root=None, dataset_config=None):
         self.config, self.clock, self.wall_clock = config, clock, wall_clock
         self.detector_factory, self.capture_factory = detector_factory, capture_factory
         self.camera_enumerator = camera_enumerator
+        if dataset_config is not None:
+            self.dataset_config = dataset_config.validate()
+        else:
+            ds_cfg_file = getattr(config, "dataset_config_file", None)
+            self.dataset_config = load_dataset_config(ds_cfg_file)
+            if dataset_root is None and getattr(config, "dataset_data_root", None):
+                self.dataset_config = replace(self.dataset_config, data_root=config.dataset_data_root).validate()
+        resolved_ds_root = dataset_root if dataset_root is not None else self.dataset_config.resolved_data_root()
+        self.dataset_storage = DatasetStorage(data_root=resolved_ds_root, config=self.dataset_config)
         self.session = InkSession(config, VectorCanvas(config, self.clock))
         self.session.pause()
         self.tracker = HandTracker(config)
@@ -279,6 +297,62 @@ class WebRuntime:
         if isinstance(cap, dict):
             return dict(cap)
         return self._capture_fingerprint_locked(capture=cap)
+
+    def _writer_id_locked(self) -> str | None:
+        if self.profile is None or self.profile_settings is None:
+            return None
+        wid = getattr(self.profile_settings, "dataset_writer_id", None)
+        if wid:
+            return str(wid)
+        return new_pseudonymous_writer_id(self.profile["id"])
+
+    def dataset_consent_state(self) -> dict:
+        with self.lock:
+            cfg = self.dataset_config
+            ver = cfg.consent_version
+            from core.dataset.privacy import get_consent_text
+            consent_text = get_consent_text(ver)
+            wid = self._writer_id_locked()
+            if wid is None:
+                return {
+                    "consent_version": ver,
+                    "consent_text": consent_text,
+                    "writer_id": None,
+                    "accepted": False,
+                    "revoked": False,
+                    "recording_allowed": False,
+                    "timestamp": None,
+                    "self_reported": SelfReportedFields().to_dict(),
+                    "session_count": 0,
+                    "blocked_reason": "NO_PROFILE",
+                }
+            record = None
+            try:
+                record = self.dataset_storage.load_consent(wid)
+            except Exception:
+                record = None
+            active = bool(record is not None and record.is_active())
+            sessions = self.dataset_storage.list_sessions(writer_id=wid)
+            return {
+                "consent_version": ver,
+                "consent_text": consent_text,
+                "writer_id": wid,
+                "accepted": bool(record and record.accepted),
+                "revoked": bool(record and record.revoked),
+                "recording_allowed": active,
+                "timestamp": record.timestamp if record else None,
+                "self_reported": record.self_reported.to_dict() if record else SelfReportedFields().to_dict(),
+                "session_count": len(sessions),
+                "blocked_reason": None if active else "CONSENT_REQUIRED",
+            }
+
+    def require_dataset_recording(self) -> str:
+        with self.lock:
+            wid = self._writer_id_locked()
+            if wid is None:
+                raise ConsentRequiredError("CONSENT_REQUIRED: Create or select a profile first.")
+            self.dataset_storage.require_consent(wid)
+            return wid
 
     @property
     def gate_info(self) -> dict:
@@ -729,6 +803,33 @@ class WebRuntime:
                     count = storage.delete_all_samples()
                     self._activate_profile(self.profile)
                     self.message = f"Deleted {count} stored samples. Sample keeping disabled."
+            elif action == "dataset_consent_accept":
+                if self.profile is None or self.profile_settings is None:
+                    raise ValueError("INVALID_STATE: Create or select a profile before saving dataset consent.")
+                if not bool(payload.get("accepted")):
+                    raise ConsentRequiredError("CONSENT_REQUIRED: Accept the consent statement to enable dataset recording.")
+                wid = self._writer_id_locked()
+                sr = SelfReportedFields.from_dict(payload.get("self_reported"))
+                rec = self.dataset_storage.save_consent(
+                    wid,
+                    accepted=True,
+                    consent_version=payload.get("consent_version") or self.dataset_config.consent_version,
+                    timestamp=self.wall_clock(),
+                    self_reported=sr,
+                )
+                if getattr(self.profile_settings, "dataset_writer_id", None) != wid:
+                    self._save_settings(self.config, dataset_writer_id=wid)
+                self.error = None
+                self.message = f"Dataset consent v{rec.consent_version} saved for pseudonymous writer {wid}."
+            elif action == "dataset_delete_my_data":
+                if self.profile is None or self.profile_settings is None:
+                    raise ValueError("INVALID_STATE: Select a profile before deleting dataset files.")
+                if self.enabled or self.calibrating:
+                    raise ValueError("INVALID_STATE: Stop the camera before deleting dataset files.")
+                wid = self._writer_id_locked()
+                result = self.dataset_storage.delete_writer(wid)
+                self.error = None
+                self.message = f"Deleted {result['files_removed']} dataset file(s) for writer {wid}."
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
             elif self.free_session is not None and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
@@ -1202,6 +1303,7 @@ class WebRuntime:
                         calibration=cal_state,
                         camera=self._camera_status_locked(),
                         cameras=list(self.available_cameras),
+                        dataset=self.dataset_consent_state(),
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
@@ -1469,6 +1571,7 @@ ROUTE_GROUPS = {
         "/api/state",
         "/api/gate",
         "/api/cameras",
+        "/api/dataset/consent",
         "/api/fonts",
         "/favicon.ico",
         "/typography.js",
@@ -1494,6 +1597,7 @@ COMMAND_GROUPS = {
     "A": {
         "heartbeat",
         "camera_select", "camera_refresh",
+        "dataset_consent_accept", "dataset_delete_my_data",
         "profile_create", "profile_list", "profile_select",
         "profile_rename", "profile_delete", "profile_export", "profile_import",
         "profile_rollback", "profile_delete_samples"
@@ -1564,6 +1668,8 @@ def make_server(runtime: WebRuntime, port: int):
                 params = parse_qs(urlsplit(self.path).query)
                 refresh_flag = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
                 return self.reply(200, runtime.camera_catalog(refresh=refresh_flag))
+            if route == "/api/dataset/consent":
+                return self.reply(200, runtime.dataset_consent_state())
             if route in ("/typography.js", "/airwrite/typography.js"):
                 js_file = Path(__file__).resolve().parent / "typography.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
@@ -1718,6 +1824,9 @@ def make_server(runtime: WebRuntime, port: int):
                     return self.reply(400, {"ok": False, **err, "error": f"Unknown command: {action}"})
                     
                 self.reply(200, {"ok": True})
+            except ConsentRequiredError as exc:
+                err = error_payload("CONSENT_REQUIRED", str(exc))
+                self.reply(403, {"ok": False, **err, "error": str(exc)})
             except PermissionError as exc:
                 self.reply(409, {"error": str(exc)})
             except (ValueError, TypeError, KeyError, OSError) as exc:

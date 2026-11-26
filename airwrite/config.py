@@ -96,6 +96,8 @@ class Config:
     enforce_calibration_age: bool = True
     tracking_mode: str = "HAND"
     enforce_access_gate: bool = True
+    dataset_data_root: str = "data/dataset"
+    dataset_config_file: str | None = None
 
     @property
     def fingers(self) -> dict[str, int]:
