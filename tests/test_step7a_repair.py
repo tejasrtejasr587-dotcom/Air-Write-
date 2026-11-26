@@ -117,11 +117,16 @@ def test_group_b_allowed_and_group_c_locked_under_needs_short_cal(test_server):
     with urlopen(f"{base_url}/api/calibration/state", timeout=3) as res:
         assert res.status == 200
 
-    # 2. Group B: POST /api/calibration/command returns 200
-    cal_cmd = json.dumps({"action": "next_step"}).encode()
+    # 2. Group B: POST /api/calibration/command returns 200 for valid begin, 400 UNKNOWN_COMMAND for bogus action
+    cal_cmd = json.dumps({"action": "begin", "client": "c1"}).encode()
     cal_req = Request(f"{base_url}/api/calibration/command", data=cal_cmd,
                       headers={"X-Airwrite": "1", "Content-Type": "application/json"})
     with urlopen(cal_req, timeout=3) as res:
+        assert res.status == 200
+    cancel_req = Request(f"{base_url}/api/calibration/command",
+                         data=json.dumps({"action": "cancel", "client": "c1"}).encode(),
+                         headers={"X-Airwrite": "1", "Content-Type": "application/json"})
+    with urlopen(cancel_req, timeout=3) as res:
         assert res.status == 200
 
     # 3. Compatibility alias: 'start' acts as camera_start under NEEDS_SHORT_CAL (returns 200, not 423)

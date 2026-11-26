@@ -11,6 +11,7 @@ from .vector_canvas import VectorCanvas
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 from pathlib import Path
 import threading
 import time
@@ -19,7 +20,14 @@ import webbrowser
 import cv2
 import numpy as np
 from .config import Config
-from core.calibration import CalibrationWizard, CalibrationStep
+from core.calibration_errors import (
+    ERROR_HINTS,
+    classify_camera_error,
+    classify_tracker_error,
+    error_payload,
+    extract_error_code,
+)
+from core.calibration_wizard import CalState, CalibrationStateMachine
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
 from core.dual_view import (
@@ -43,10 +51,10 @@ def encoded_image(image, extension=".png") -> bytes:
 
 
 class WebRuntime:
-    def __init__(self, config: Config, clock=time.monotonic,
+    def __init__(self, config: Config, clock=time.monotonic, wall_clock=time.time,
                  detector_factory=MediaPipeDetector, capture_factory=LatestFrameCapture,
                  profile_library=None):
-        self.config, self.clock = config, clock
+        self.config, self.clock, self.wall_clock = config, clock, wall_clock
         self.detector_factory, self.capture_factory = detector_factory, capture_factory
         self.session = InkSession(config, VectorCanvas(config, self.clock))
         self.session.pause()
@@ -54,6 +62,8 @@ class WebRuntime:
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.worker = threading.Thread(target=self._run, daemon=True, name="airwrite-inference")
+        self.capture_worker = threading.Thread(target=self._run_capture, daemon=True, name="airwrite-capture-pump")
+        self.preview_worker = threading.Thread(target=self._run_preview, daemon=True, name="airwrite-preview")
         self.enabled = False
         self.camera_ready = False
         self.space_held = False
@@ -61,17 +71,32 @@ class WebRuntime:
         self.last_contact = self.clock()
         self.last_frame = None
         self.frame = None
+        self.raw_lock = threading.Lock()
+        self.raw_seq = 0
+        self.raw_frame = None
+        self.raw_timestamp = None
+        self.preview_event = threading.Event()
         self.preview_lock = threading.Lock()
         self.preview_cache = None
+        self.preview_width = None
+        self.preview_height = None
+        self.preview_encode_ms = None
+        self.preview_revision = 0
         self.preview_epoch = -1
         self.preview_time = float('-inf')
         self.frame_count = 0
         self.fps = self.detect_ms = self.wait_ms = 0.0
         self.reason = Reason.NO_HAND
         self.calibrating = False
-        self.wizard = None
+        self.calibration = CalibrationStateMachine(config, clock=self.clock)
+        self.wizard = self.calibration.wizard
+        self.tracker_error: dict | None = None
         self.message = "Start your camera, then release and apply the drawing trigger."
         self.error = None
+        self.last_capture_fingerprint: dict | None = None
+        self._open_holder = None
+        self._open_epoch = -1
+        self.capture_wake = threading.Event()
         self.base_config = replace(config)
         self.library = profile_library if profile_library is not None else ProfileLibrary()
         self.profiles = self.library.list_profiles()
@@ -105,7 +130,9 @@ class WebRuntime:
             self.error = self.message = f"Could not open the last profile: {exc}. Choose a profile to continue."
 
     def current_fingerprint(self) -> dict:
-        cap = getattr(self, "active_capture", None)
+        cap = getattr(self, "active_capture", None) or self.last_capture_fingerprint
+        if isinstance(cap, dict):
+            return dict(cap)
         width = getattr(cap, "actual_width", self.config.camera_width) if cap else self.config.camera_width
         height = getattr(cap, "actual_height", self.config.camera_height) if cap else self.config.camera_height
         fps = getattr(cap, "actual_fps", 30.0) if cap else 30.0
@@ -122,6 +149,8 @@ class WebRuntime:
         if not getattr(self.config, "enforce_access_gate", True):
             return {
                 "state": "READY",
+                "calibration_level": "FULL",
+                "full_cal_locked": False,
                 "missing_steps": [],
                 "reason": "Access gate is disabled in configuration.",
                 "stale": False,
@@ -131,6 +160,8 @@ class WebRuntime:
         if self.profile is None or self.profile_settings is None:
             return {
                 "state": "NO_PROFILE",
+                "calibration_level": "NONE",
+                "full_cal_locked": True,
                 "missing_steps": ["create_profile"],
                 "reason": "No active profile. Create or select a profile to continue.",
                 "stale": False,
@@ -143,6 +174,8 @@ class WebRuntime:
             missing = short_cal.get("missing_steps", ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) if short_cal else ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
             return {
                 "state": "NEEDS_SHORT_CAL",
+                "calibration_level": "NONE",
+                "full_cal_locked": True,
                 "missing_steps": missing,
                 "reason": "Short calibration required before using writing canvas.",
                 "stale": False,
@@ -156,6 +189,8 @@ class WebRuntime:
         if fp_mismatch:
             return {
                 "state": "NEEDS_SHORT_CAL",
+                "calibration_level": "NONE",
+                "full_cal_locked": True,
                 "missing_steps": ["recalibration_fingerprint_mismatch"],
                 "reason": f"Camera/mode fingerprint mismatch (was {cal_fp}, now {cur_fp}). Short recalibration required.",
                 "stale": True,
@@ -164,32 +199,52 @@ class WebRuntime:
             }
         # Check age
         cal_time = short_cal.get("timestamp", 0.0)
-        age_days = (time.time() - cal_time) / 86400.0 if cal_time else 0.0
+        age_days = (self.wall_clock() - cal_time) / 86400.0 if cal_time else 0.0
         max_age = getattr(self.config, "calibration_max_age_days", 30.0)
         if age_days > max_age and getattr(self.config, "enforce_calibration_age", True):
             return {
                 "state": "NEEDS_SHORT_CAL",
+                "calibration_level": "NONE",
+                "full_cal_locked": True,
                 "missing_steps": ["recalibration_expired"],
                 "reason": f"Calibration expired ({age_days:.1f} days old > {max_age} days). Recalibration required.",
                 "stale": True,
                 "assisted": getattr(stored, "is_assisted", False),
                 "next_action": {"id": "start_calibration", "label": "Start Calibration"},
             }
-        # Check full calibration
+        level = short_cal.get(
+            "level",
+            "FULL" if short_cal.get("steps_completed") == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"] else "BASIC",
+        )
+        # Check full calibration (locked while level == "BASIC" or assisted)
         full_cal = getattr(stored, "full_calibration", None)
-        if full_cal and full_cal.get("passed") and not getattr(stored, "is_assisted", False):
+        if full_cal and full_cal.get("passed") and not getattr(stored, "is_assisted", False) and level == "FULL":
             return {
                 "state": "FULL_CAL_DONE",
+                "calibration_level": level,
+                "full_cal_locked": False,
                 "missing_steps": [],
                 "reason": "Full calibration complete. Personalization features unlocked.",
                 "stale": age_days > max_age,
                 "assisted": False,
                 "next_action": {"id": "open_board", "label": "Open Whiteboard"},
             }
+        locked_reason = (
+            "Basic calibration only. Full short calibration (S0 to S6) is not available yet."
+            if level == "BASIC"
+            else (
+                "Assisted mode locks full personalization."
+                if getattr(stored, "is_assisted", False)
+                else "Complete full short calibration to unlock personalization."
+            )
+        )
         return {
             "state": "READY",
+            "calibration_level": level,
+            "full_cal_locked": True,
+            "full_calibration_reason": locked_reason,
             "missing_steps": [],
-            "reason": "Profile calibrated and ready.",
+            "reason": "Basic calibration ready." if level == "BASIC" else "Profile calibrated and ready.",
             "stale": age_days > max_age,
             "assisted": getattr(stored, "is_assisted", False),
             "next_action": {"id": "open_board", "label": "Open Whiteboard"},
@@ -198,6 +253,14 @@ class WebRuntime:
     def _on_recognition_result(self, word_id, state):
         with self.lock:
             pass
+
+    def _clear_live_buffers_locked(self):
+        self.frame = self.last_frame = self.tip_xy = None
+        with self.raw_lock:
+            self.raw_frame = self.raw_timestamp = None
+            self.raw_seq += 1
+        self.preview_cache = self.preview_width = self.preview_height = self.preview_encode_ms = None
+        self.camera_ready = False
 
     def _activate_profile(self, entry):
         folder = self.library.folder(entry["id"])
@@ -232,8 +295,12 @@ class WebRuntime:
         self.profile = dict(entry, folder=str(folder))
         self.profiles = self.library.list_profiles()
         self.epoch += 1
-        self.frame = self.last_frame = self.tip_xy = self.wizard = None
-        self.camera_ready = self.calibrating = self.space_held = False
+        self._clear_live_buffers_locked()
+        self.calibrating = self.space_held = False
+        self.last_capture_fingerprint = None
+        self.tracker_error = None
+        self.calibration = CalibrationStateMachine(config, clock=self.clock)
+        self.wizard = self.calibration.wizard
         self.error = None
         self.message = f"Active profile: {entry['name']}."
 
@@ -366,16 +433,39 @@ class WebRuntime:
             self.practice.interrupt(reason)
 
     def start(self):
-        self.worker.start()
+        if not self.capture_worker.is_alive():
+            self.capture_worker.start()
+        if not self.preview_worker.is_alive():
+            self.preview_worker.start()
+        if not self.worker.is_alive():
+            self.worker.start()
 
     def close(self):
         self.stop_event.set()
+        self.preview_event.set()
+        self.capture_wake.set()
         if hasattr(self, "scheduler") and self.scheduler is not None:
             self.scheduler.close()
-        if self.worker.is_alive():
-            self.worker.join(timeout=self.config.capture_join_seconds * 2)
+        for t in (self.worker, self.capture_worker, self.preview_worker):
+            if t.is_alive():
+                t.join(timeout=self.config.capture_join_seconds * 2)
         with self.lock:
+            self._release_capture_locked()
             self._interrupt_practice("server_stopped")
+
+    def _release_capture_locked(self):
+        cap = self.active_capture
+        self.active_capture = None
+        if cap is not None:
+            try:
+                cap.close(self.config.capture_join_seconds)
+            except Exception:
+                pass
+            if hasattr(cap, "release"):
+                try:
+                    cap.release()
+                except Exception:
+                    pass
 
     def check_browser(self):
         """Called under lock, also directly exercised with a fake clock."""
@@ -388,7 +478,10 @@ class WebRuntime:
                 self.session.pause()
                 self.space_held = False
                 self.enabled = False
-                self.calibrating = False
+                if self.calibrating:
+                    self.calibration.cancel()
+                    self.calibrating = False
+                self._release_capture_locked()
                 self.message = "Browser disconnected. Start the camera again to continue."
             self.owner = None
 
@@ -397,6 +490,7 @@ class WebRuntime:
         if not isinstance(client, str) or not 1 <= len(client) <= 100:
             raise ValueError("A browser client ID is required")
         with self.lock:
+            self._tick_calibration_watchdogs_locked()
             self.check_browser()
             if self.owner is not None and self.owner != client:
                 raise PermissionError("Another tab controls the camera. Close it before continuing here.")
@@ -510,26 +604,34 @@ class WebRuntime:
                 canvas.invalidate()
             elif action == "start":
                 self.epoch += 1
-                self.enabled, self.error = True, None
-                self.camera_ready = False
+                self._clear_live_buffers_locked()
+                self.enabled, self.error, self.tracker_error = True, None, None
                 self.space_held = False
                 self.calibrating = False
+                self._start_mode = "start"
                 if self.free_session is None or self.practice.recording:
                     session.resume()
                 self.message = "Starting camera. Release the trigger before writing."
+                self._kick_capture_locked()
             elif action == "camera_start":
                 self.epoch += 1
-                self.enabled, self.error = True, None
-                self.camera_ready = False
+                self._clear_live_buffers_locked()
+                self.enabled, self.error, self.tracker_error = True, None, None
                 self.space_held = False
                 self.calibrating = False
+                self._start_mode = "camera_start"
                 session.pause()
-                self.message = "Starting camera for calibration."
+                self.message = "Starting camera..."
+                self._kick_capture_locked()
             elif action in ("stop", "camera_stop"):
                 self._interrupt_practice("camera_stopped")
                 self.epoch += 1
                 self.enabled, self.space_held = False, False
-                self.calibrating = False
+                if self.calibrating:
+                    self.calibration.cancel()
+                    self.calibrating = False
+                self._release_capture_locked()
+                self._clear_live_buffers_locked()
                 self.owner = None
                 session.pause()
                 self.message = "Camera stopped. Your canvas is kept."
@@ -568,7 +670,9 @@ class WebRuntime:
                 for key in values:
                     setattr(c, key, getattr(candidate, key))
                 if self.calibrating:
-                    self.wizard = CalibrationWizard(c)
+                    self.calibration.config = c
+                    self.calibration.retry()
+                    self.wizard = self.calibration.wizard
                 self.message = "Settings updated. Release the trigger before writing."
             elif action in ("clear", "undo", "redo", "save"):
                 session.interrupt()
@@ -581,60 +685,214 @@ class WebRuntime:
                 else:
                     getattr(session.canvas, action)()
                     self.message = {"clear": "Canvas cleared.", "undo": "Undone.", "redo": "Redone."}[action]
-            elif action == "calibrate":
-                if not self.camera_ready:
-                    raise ValueError("Start the camera and wait for a preview first")
-                session.pause()
-                self.space_held = False
-                self.calibrating = True
-                self.wizard = CalibrationWizard(c)
-                self.message = self.wizard.message
-            elif action == "calibration_cancel":
-                self.calibrating = False
-                session.resume()
-                self.message = "Calibration cancelled. Release the trigger before writing."
-            elif action == "calibration_next":
-                if not self.calibrating:
-                    raise ValueError("Start calibration first")
-                if self.wizard.step == CalibrationStep.REACH:
-                    self.wizard.finish_trace()
-                elif self.wizard.step == CalibrationStep.SAVE:
-                    tuned = self.wizard.save()
-                    c.reach_box, c.min_cutoff = tuned.reach_box, tuned.min_cutoff
-                    self._save_settings(c)
-                    self.tuning_report = {}
-                    session.filter.reset()
-                    self.calibrating = False
-                    session.resume()
-                else:
-                    raise ValueError("Complete acquisition and the steady hold first")
-                self.message = self.wizard.message
             else:
-                raise ValueError("Unknown command")
+                msg = f"UNKNOWN_COMMAND: Unknown command '{action}'"
+                self.error = error_payload("UNKNOWN_COMMAND")["hint"]
+                raise ValueError(msg)
+
+    def _tick_calibration_watchdogs_locked(self):
+        if self.calibrating:
+            expired = self.calibration.tick_watchdog()
+            if expired is not None:
+                self.enabled = False
+                self.camera_ready = False
+                self.calibrating = False
+                self.space_held = False
+                self.epoch += 1
+                self._release_capture_locked()
+                err = self.calibration.error or error_payload(expired)
+                self.error = f"[{err['code']}] {err['hint']}"
+                self.message = self.error
+
+    def calibration_state(self) -> dict:
+        with self.lock:
+            self._tick_calibration_watchdogs_locked()
+            return self.calibration.snapshot(
+                self.gate_info,
+                tip_xy=self.tip_xy,
+                tracker_error=self.tracker_error,
+            )
+
+    def _kick_capture_locked(self):
+        if self.capture_worker.is_alive():
+            self._open_epoch = self.epoch
+            self._open_holder = self._open_capture_nonblocking(self.config.camera, self.epoch)
+            self.capture_wake.set()
+            return self._open_holder
+        return None
+
+    def calibration_command(self, payload: dict) -> dict:
+        action = payload.get("action")
+        client = payload.get("client")
+        holder_to_wait = None
+        with self.lock:
+            if client is not None:
+                if not isinstance(client, str) or not 1 <= len(client) <= 100:
+                    raise ValueError("INVALID_STATE: A valid client ID is required")
+                self.check_browser()
+                if self.owner is not None and self.owner != client:
+                    raise PermissionError("Another tab controls the camera. Close it before continuing here.")
+                self.owner = client
+                self.last_contact = self.clock()
+            self._tick_calibration_watchdogs_locked()
+            if action == "begin":
+                res = self.calibration.begin()
+                if not res.get("idempotent"):
+                    self.epoch += 1
+                    self._clear_live_buffers_locked()
+                    self.enabled = True
+                    self.space_held = False
+                    self.calibrating = True
+                    self.error = None
+                    self.tracker_error = None
+                    self._start_mode = "calibration"
+                    self.session.pause()
+                    self.wizard = self.calibration.wizard
+                    self.message = "Starting camera for calibration..."
+                    holder_to_wait = self._kick_capture_locked()
+                result = {**res}
+            elif action == "cancel":
+                res = self.calibration.cancel()
+                self.epoch += 1
+                self.enabled = False
+                self.calibrating = False
+                self.space_held = False
+                self._release_capture_locked()
+                self._clear_live_buffers_locked()
+                self.owner = None
+                self.session.pause()
+                self.error = None
+                self.message = "Calibration cancelled."
+                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
+            elif action == "retry":
+                res = self.calibration.retry()
+                self._release_capture_locked()
+                self._clear_live_buffers_locked()
+                self.epoch += 1
+                self.enabled = True
+                self.calibrating = True
+                self.space_held = False
+                self.error = None
+                self.tracker_error = None
+                self._start_mode = "calibration"
+                self.session.pause()
+                self.wizard = self.calibration.wizard
+                self.message = "Retrying camera for calibration..."
+                holder_to_wait = self._kick_capture_locked()
+                result = {**res}
+            elif action == "next":
+                res = self.calibration.next()
+                return {"ok": True, "result": res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
+            elif action == "back":
+                res = self.calibration.back()
+                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
+            elif action == "apply":
+                if not self.profile:
+                    raise ValueError("GATE_LOCKED: An active profile is required before applying calibration.")
+                fp = self.current_fingerprint()
+                short_cal = self.calibration.build_short_calibration_record(fp, self.wall_clock())
+                params = short_cal["applied_parameters"]
+                candidate = replace(
+                    self.config,
+                    reach_box=tuple(params["reach_box"]),
+                    min_cutoff=float(params["min_cutoff"]),
+                    beta=float(params["beta"]),
+                    d_cutoff=float(params["d_cutoff"]),
+                ).validate()
+                self._save_settings(candidate, short_calibration=short_cal)
+                self.config.reach_box = candidate.reach_box
+                self.config.min_cutoff = candidate.min_cutoff
+                self.session.config.reach_box = candidate.reach_box
+                self.session.config.min_cutoff = candidate.min_cutoff
+                self.tuning_report = {}
+                self.session.filter.reset()
+                self.calibrating = False
+                self.calibration.mark_applied(short_cal)
+                self.last_capture_fingerprint = fp
+                self.error = None
+                self.message = "Basic calibration applied. Writing board unlocked."
+                if self.enabled:
+                    self.session.resume()
+                return {
+                    "ok": True,
+                    "gate": self.gate_info,
+                    "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy),
+                }
+            else:
+                raise ValueError(f"UNKNOWN_COMMAND: Unknown calibration action '{action}'")
+        if holder_to_wait is not None:
+            holder_to_wait["done"].wait(timeout=0.02)
+            self.capture_wake.set()
+        with self.lock:
+            result["calibration"] = self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)
+            return result
+
+    def _encode_raw_preview(self, frame, config, epoch, seq, allow_fallback=False):
+        t0 = self.clock()
+        h, w = frame.shape[:2]
+        max_w = min(int(getattr(config, "preview_max_width", 480)), int(getattr(config, "preview_width", 480)))
+        w2 = min(w, max_w)
+        h2 = max(1, round(h * w2 / w))
+        image = cv2.resize(frame, (w2, h2), interpolation=cv2.INTER_AREA) if (w2 != w or h2 != h) else frame
+        quality = int(getattr(config, "preview_jpeg_quality", 62))
+        ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        encode_ms = (self.clock() - t0) * 1000.0
+        jpeg = encoded.tobytes() if ok else None
+        with self.lock:
+            if not self.enabled or self.epoch != epoch:
+                return None
+            self.preview_cache = jpeg
+            self.preview_width = w2
+            self.preview_height = h2
+            self.preview_encode_ms = encode_ms
+            self.preview_revision = max(self.preview_revision, seq)
+            self.preview_epoch = epoch
+            self.preview_time = self.clock()
+            return self.preview_cache
 
     def preview_jpeg(self):
         with self.preview_lock:
             with self.lock:
-                if not self.enabled or not self.camera_ready or self.frame is None:
+                if not self.enabled:
+                    return None
+                if self.preview_cache is not None and self.preview_epoch == self.epoch:
+                    if self.raw_seq == 0 or self.raw_seq == self.preview_revision or self.clock() - self.preview_time < 0.125:
+                        return self.preview_cache
+                raw = self.raw_frame if self.raw_frame is not None else (self.frame if self.camera_ready else None)
+                if raw is None:
                     return None
                 epoch = self.epoch
-                if self.preview_epoch == epoch and self.clock()-self.preview_time < .125:
-                    return self.preview_cache
-                frame, tip_xy, c = self.frame, self.tip_xy, self.config
-                box = c.calibration_guide if self.calibrating and self.wizard.step in (CalibrationStep.ACQUIRE, CalibrationStep.HOLD) else c.reach_box
-                x0,y0 = preview_point(box[:2],c.mirror); x1,y1 = preview_point(box[2:],c.mirror)
-            h,w = frame.shape[:2]; w2 = min(w,c.preview_width,480); h2 = max(1,round(h*w2/w))
-            image = cv2.resize(frame,(w2,h2),interpolation=cv2.INTER_AREA)
-            xy = lambda x,y: (round(x*(w2-1)),round(y*(h2-1)))
-            cv2.rectangle(image,xy(x0,y0),xy(x1,y1),(90,190,80),1)
-            if tip_xy is not None: cv2.circle(image,xy(*tip_xy),4,(75,182,95),-1,cv2.LINE_AA)
-            ok, encoded = cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,62])
-            self.preview_cache = encoded.tobytes() if ok else None
-            self.preview_time, self.preview_epoch = self.clock(), epoch
-            return self.preview_cache
+                seq = self.raw_seq
+                c = self.config
+            return self._encode_raw_preview(raw, c, epoch, seq, allow_fallback=True)
+
+    def _run_preview(self):
+        last_seq = -1
+        last_epoch = -1
+        while not self.stop_event.is_set():
+            self.preview_event.wait(timeout=0.05)
+            self.preview_event.clear()
+            if self.stop_event.is_set():
+                break
+            with self.lock:
+                enabled = self.enabled
+                epoch = self.epoch
+                c = self.config
+                with self.raw_lock:
+                    seq = self.raw_seq
+                    raw = self.raw_frame
+            if not enabled or raw is None:
+                continue
+            if seq == last_seq and epoch == last_epoch:
+                continue
+            with self.preview_lock:
+                self._encode_raw_preview(raw, c, epoch, seq)
+                last_seq = seq
+                last_epoch = epoch
 
     def snapshot(self, known=None):
         with self.lock:
+            self._tick_calibration_watchdogs_locked()
             c = self.config
             canvas = self.session.canvas
             if not self.space_held: canvas.tick()
@@ -644,8 +902,28 @@ class WebRuntime:
                 practice_state = self.practice.state()
                 practice_state["targets"] = [{key: target[key] for key in ("id", "stage", "text")}
                                              for target in self.practice.curriculum]
+            if not self.enabled:
+                preview_status = "OFF"
+            elif self.preview_cache is not None or self.raw_frame is not None or (self.camera_ready and self.frame is not None):
+                preview_status = "READY"
+            elif self.calibration.state == CalState.FAILED:
+                preview_status = "ERROR"
+            else:
+                preview_status = "WAITING_FIRST_FRAME"
+            ts_ref = self.raw_timestamp if self.raw_timestamp is not None else self.last_frame
+            frame_age_ms = max(0, round((self.clock() - ts_ref) * 1000)) if (self.enabled and ts_ref is not None) else None
+            preview_meta = {
+                "status": preview_status,
+                "frame_age_ms": frame_age_ms,
+                "width": self.preview_width if (self.enabled and preview_status == "READY") else None,
+                "height": self.preview_height if (self.enabled and preview_status == "READY") else None,
+                "encode_ms": round(self.preview_encode_ms, 2) if (self.enabled and self.preview_encode_ms is not None) else None,
+                "revision": self.preview_revision,
+            }
+            gate = self.gate_info
+            cal_state = self.calibration.snapshot(gate, tip_xy=self.tip_xy, tracker_error=self.tracker_error)
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
-                        gate=self.gate_info,
+                        gate=gate,
                         profiles=self.profiles, profile=self.profile,
                         practice=practice_state,
                         tuning=dict(busy=self.tuning_busy, message=self.tuning_report.get("message", ""),
@@ -653,13 +931,15 @@ class WebRuntime:
                                     can_restore=bool(self.profile_settings and self.profile_settings.previous_settings)),
                         practice_count=self.practice.saved_count if self.practice else 0,
                         enabled=self.enabled, camera_ready=self.camera_ready, error=self.error,
+                        tracker_error=self.tracker_error,
                         message=self.message, frame_count=self.frame_count, fps=round(self.fps, 1), inference_ms=round(self.detect_ms,1), lock_wait_ms=round(self.wait_ms,1),
-                        latency_ms=round((self.clock() - self.last_frame) * 1000) if self.last_frame is not None else None,
+                        latency_ms=frame_age_ms if frame_age_ms is not None else (round((self.clock() - self.last_frame) * 1000) if self.last_frame is not None else None),
                         trigger=c.trigger_mode, finger=c.pen_finger, mirror=c.mirror, beta=c.beta,
                         width=c.canvas_width, height=c.canvas_height, strokes=len(self.session.canvas.strokes),
                         can_undo=bool(self.session.canvas.strokes or self.session.canvas.active),
                         can_redo=bool(self.session.canvas.redo_strokes), calibrating=self.calibrating,
-                        owner=self.owner, preview='/api/preview.jpg' if self.enabled and self.camera_ready else None,
+                        owner=self.owner, preview=preview_meta,
+                        calibration=cal_state,
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
@@ -667,94 +947,268 @@ class WebRuntime:
                             available=self.provider.available()[0] if self.provider else False,
                             reason=self.provider.available()[1] if self.provider else self.provider_unavailable_reason
                         ),
-                        calibration_step=self.wizard.step.value if self.calibrating else None,
+                        calibration_step=cal_state.get("step"),
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
 
     def png(self):
         with self.lock:
             return encoded_image(self.session.canvas.render())
 
-    def _run(self):
-        detector = capture = None
-        last_processed = self.clock()
-        try:
-            while not self.stop_event.wait(self.config.ui_poll_ms / 1000):
+    def _open_capture_nonblocking(self, camera: int, epoch: int):
+        holder = {"capture": None, "error": None, "done": threading.Event()}
+        def _opener():
+            try:
+                cap_obj = self.capture_factory(camera)
+                cap_obj.start()
                 with self.lock:
+                    if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
+                        try:
+                            cap_obj.close(self.config.capture_join_seconds)
+                        except Exception:
+                            pass
+                        if hasattr(cap_obj, "release"):
+                            try:
+                                cap_obj.release()
+                            except Exception:
+                                pass
+                        return
+                    holder["capture"] = cap_obj
+                    self.active_capture = cap_obj
+            except Exception as exc:
+                holder["error"] = exc
+            finally:
+                holder["done"].set()
+        threading.Thread(target=_opener, daemon=True, name="airwrite-camera-opener").start()
+        return holder
+
+    def _run_capture(self):
+        capture = None
+        open_holder = None
+        last_epoch = -1
+        last_frame_clock = self.clock()
+        seen_first_frame = False
+        try:
+            while not self.stop_event.is_set():
+                self.capture_wake.wait(timeout=self.config.ui_poll_ms / 1000)
+                self.capture_wake.clear()
+                if self.stop_event.is_set():
+                    break
+                with self.lock:
+                    self._tick_calibration_watchdogs_locked()
                     self.check_browser()
                     enabled = self.enabled
                     epoch = self.epoch
-                if not enabled:
+                    pre_holder = self._open_holder if self._open_epoch == epoch else None
+                if not enabled or epoch != last_epoch:
                     if capture is not None:
                         capture.close(self.config.capture_join_seconds)
+                        if hasattr(capture, "release"):
+                            capture.release()
                         capture = None
-                    with self.lock:
-                        self.active_capture = None
-                        self.camera_ready, self.fps = False, 0.0
-                    continue
-                try:
-                    if detector is None:
-                        detector = self.detector_factory(self.config)
-                    if capture is None:
-                        capture = self.capture_factory(self.config.camera).start()
+                    open_holder = None
+                    seen_first_frame = False
+                    if not enabled:
                         with self.lock:
-                            self.active_capture = capture
-                            self.tracker = HandTracker(self.config)
-                            self.last_frame = self.clock()
-                    if capture.error:
-                        raise RuntimeError(capture.error)
-                    packet = capture.take()
-                    if packet is None:
-                        with self.lock:
-                            if self.enabled and self.last_frame is not None and epoch == self.epoch and (self.clock() - self.last_frame) * 1000 > self.config.stale_ms:
-                                track = self.tracker.invalid(Reason.STALE, self.last_frame, self.clock())
-                                self.reason, self.fps = track.reason, 0.0
-                                if self.calibrating:
-                                    self.wizard.update(track)
-                                    self.message = self.wizard.message
-                                if self.free_session is not None:
-                                    if self.session.pen.state != State.SUSPENDED:
-                                        self._interrupt_practice("stale_frame")
-                                    self.session.update(track, self.space_held)
-                                    self.tip_xy = None
-                                else:
-                                    self._observe_track(track)
+                            self.active_capture = None
+                            self.camera_ready = False
+                            self.fps = 0.0
+                        last_epoch = epoch
                         continue
-                    timestamp, frame = packet
-                    # Inference deliberately runs outside the session lock so
-                    # key-up, blur and stop commands remain responsive.
-                    stale = (self.clock() - timestamp) * 1000 > self.config.stale_ms
-                    inference_start = self.clock()
-                    detections = None if stale else detector.detect(frame, timestamp)
-                    inference_done = self.clock()
+                if epoch != last_epoch:
+                    last_epoch = epoch
+                    open_holder = pre_holder if pre_holder is not None else self._open_capture_nonblocking(self.config.camera, epoch)
+                    if not open_holder["done"].is_set():
+                        continue
+                if capture is None:
+                    if open_holder is None:
+                        open_holder = pre_holder if pre_holder is not None else self._open_capture_nonblocking(self.config.camera, epoch)
+                    if not open_holder["done"].is_set():
+                        continue
+                    if open_holder["error"] is not None:
+                        exc = open_holder["error"]
+                        code = classify_camera_error(exc, getattr(exc, "code", None))
+                        with self.lock:
+                            if self.enabled and self.epoch == epoch:
+                                self._interrupt_practice("camera_error")
+                                self.enabled = self.camera_ready = self.space_held = False
+                                self.session.pause()
+                                err = error_payload(code, str(exc))
+                                self.error = f"[{err['code']}] {err['hint']}"
+                                self.message = self.error
+                                if self.calibrating:
+                                    self.calibration.fail(code, str(exc))
+                                    self.calibrating = False
+                        open_holder = None
+                        continue
+                    capture = open_holder["capture"]
+                    if capture is None:
+                        continue
                     with self.lock:
-                        self.check_browser()
-                        if not self.enabled or self.epoch != epoch:
-                            continue
-                        now = self.clock()
-                        self.detect_ms = (inference_done-inference_start)*1000
-                        self.wait_ms = (now-inference_done)*1000
-                        track = (self.tracker.invalid(Reason.STALE, timestamp, now) if detections is None
-                                 else self.tracker.update(detections, timestamp, now))
-                        self.frame_count += 1
-                        self.frame, self.last_frame = frame, timestamp
-                        self.camera_ready = True
-                        self.reason = track.reason
+                        self.tracker = HandTracker(self.config)
+                        self.last_frame = None
+                err_msg = getattr(capture, "error", None)
+                if err_msg:
+                    code = classify_camera_error(err_msg, getattr(capture, "error_code", None))
+                    with self.lock:
+                        if self.enabled and self.epoch == epoch:
+                            self._release_capture_locked()
+                            capture = None
+                            self._interrupt_practice("camera_error")
+                            self.enabled = self.camera_ready = self.space_held = False
+                            self.session.pause()
+                            err = error_payload(code, str(err_msg))
+                            self.error = f"[{err['code']}] {err['hint']}"
+                            self.message = self.error
+                            if self.calibrating:
+                                self.calibration.fail(code, str(err_msg))
+                                self.calibrating = False
+                    continue
+                if not getattr(capture, "opened", True):
+                    continue
+                with self.lock:
+                    if self.enabled and self.epoch == epoch:
                         if self.calibrating:
-                            self.wizard.update(track)
-                            self.message = self.wizard.message
-                        self._observe_track(track)
-                        self.fps = 1 / max(now - last_processed, np.finfo(float).eps)
-                        last_processed = now
-                except Exception as exc:
-                    with self.lock:
-                        self._interrupt_practice("camera_error")
-                        self.enabled, self.camera_ready, self.space_held = False, False, False
-                        self.session.pause()
-                        self.error = str(exc)
-                        self.message = f"Camera unavailable: {exc}"
+                            self.calibration.on_camera_opened()
+                        self.last_capture_fingerprint = {
+                            "camera_id": self.config.camera,
+                            "width": getattr(capture, "actual_width", self.config.camera_width),
+                            "height": getattr(capture, "actual_height", self.config.camera_height),
+                            "fps": getattr(capture, "actual_fps", 30.0),
+                            "mode": getattr(self.config, "tracking_mode", "HAND"),
+                        }
+                packet = capture.take()
+                if packet is None:
+                    continue
+                timestamp, frame = packet
+                try:
+                    brightness = float(np.mean(frame)) if frame is not None else None
+                except Exception:
+                    brightness = None
+                now = self.clock()
+                with self.lock:
+                    if not self.enabled or self.epoch != epoch:
+                        continue
+                    with self.raw_lock:
+                        self.raw_seq += 1
+                        self.raw_frame = frame
+                        self.raw_timestamp = timestamp
+                    self.frame = frame
+                    self.last_frame = timestamp
+                    self.camera_ready = True
+                    self.frame_count += 1
+                    self.last_capture_fingerprint = {
+                        "camera_id": self.config.camera,
+                        "width": getattr(capture, "actual_width", frame.shape[1] if frame is not None else self.config.camera_width),
+                        "height": getattr(capture, "actual_height", frame.shape[0] if frame is not None else self.config.camera_height),
+                        "fps": getattr(capture, "actual_fps", 30.0),
+                        "mode": getattr(self.config, "tracking_mode", "HAND"),
+                    }
+                    if seen_first_frame:
+                        self.fps = 1 / max(now - last_frame_clock, np.finfo(float).eps)
+                    seen_first_frame = True
+                    last_frame_clock = now
+                    if self.calibrating:
+                        self.calibration.on_first_frame(brightness=brightness)
+                        self.message = self.calibration.wizard.message
+                    elif self.message in ("Starting camera...", "Starting camera for calibration."):
+                        self.message = "Camera ready. Preview is active."
+                self.preview_event.set()
         finally:
             if capture is not None:
                 capture.close(self.config.capture_join_seconds)
+
+    def _run(self):
+        detector = None
+        last_seq = 0
+        try:
+            while not self.stop_event.wait(self.config.ui_poll_ms / 1000):
+                with self.lock:
+                    enabled = self.enabled
+                    epoch = self.epoch
+                    calibrating = self.calibrating
+                    start_mode = getattr(self, "_start_mode", "start")
+                    model_path = self.config.model
+                if not enabled:
+                    continue
+                if detector is None:
+                    try:
+                        if self.detector_factory is MediaPipeDetector and not Path(model_path).is_file():
+                            raise FileNotFoundError(f"Model file not found: {model_path}")
+                        detector = self.detector_factory(self.config)
+                        with self.lock:
+                            self.tracker_error = None
+                    except Exception as exc:
+                        code = classify_tracker_error(exc)
+                        err = error_payload(code, str(exc))
+                        with self.lock:
+                            self.tracker_error = err
+                            if self.calibrating and self.enabled and self.epoch == epoch:
+                                self.calibration.fail(code, str(exc))
+                                self.enabled = self.camera_ready = self.space_held = self.calibrating = False
+                                self.epoch += 1
+                                self._release_capture_locked()
+                                self.session.pause()
+                                self.error = f"[{err['code']}] {err['hint']}"
+                                self.message = self.error
+                            elif start_mode == "start" and self.enabled and self.epoch == epoch:
+                                self._interrupt_practice("tracker_error")
+                                self.enabled = self.camera_ready = self.space_held = False
+                                self.epoch += 1
+                                self._release_capture_locked()
+                                self.session.pause()
+                                self.error = f"[{err['code']}] {exc}"
+                                self.message = f"Camera unavailable: {exc}"
+                        continue
+                with self.raw_lock:
+                    seq = self.raw_seq
+                    frame = self.raw_frame
+                    timestamp = self.raw_timestamp
+                if seq == last_seq or frame is None or timestamp is None:
+                    with self.lock:
+                        if self.enabled and self.last_frame is not None and epoch == self.epoch and (self.clock() - self.last_frame) * 1000 > self.config.stale_ms:
+                            track = self.tracker.invalid(Reason.STALE, self.last_frame, self.clock())
+                            self.reason = track.reason
+                            if self.calibrating:
+                                self.calibration.on_track(track)
+                                self.message = self.calibration.wizard.message
+                            if self.free_session is not None:
+                                if self.session.pen.state != State.SUSPENDED:
+                                    self._interrupt_practice("stale_frame")
+                                self.session.update(track, self.space_held)
+                                self.tip_xy = None
+                            else:
+                                self._observe_track(track)
+                    continue
+                last_seq = seq
+                # Inference runs outside self.lock and never blocks the capture or preview threads.
+                stale = (self.clock() - timestamp) * 1000 > self.config.stale_ms
+                inference_start = self.clock()
+                try:
+                    detections = None if stale else detector.detect(frame, timestamp)
+                except Exception as exc:
+                    err = error_payload("TRACKER_INIT_FAILED", str(exc))
+                    with self.lock:
+                        self.tracker_error = err
+                    continue
+                inference_done = self.clock()
+                try:
+                    brightness = float(np.mean(frame))
+                except Exception:
+                    brightness = None
+                with self.lock:
+                    if not self.enabled or self.epoch != epoch:
+                        continue
+                    now = self.clock()
+                    self.detect_ms = (inference_done - inference_start) * 1000
+                    self.wait_ms = (now - inference_done) * 1000
+                    track = (self.tracker.invalid(Reason.STALE, timestamp, now) if detections is None
+                             else self.tracker.update(detections, timestamp, now))
+                    self.reason = track.reason
+                    if self.calibrating:
+                        self.calibration.on_track(track, brightness=brightness)
+                        self.message = self.calibration.wizard.message
+                    self._observe_track(track)
+        finally:
             if detector is not None:
                 detector.close()
 
@@ -801,9 +1255,11 @@ COMMAND_GROUPS = {
         "commit_word", "word_complete", "view_mode", "typography_settings",
         "practice_start", "practice_save", "practice_retry", "practice_next",
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
-        "calibrate", "calibration_cancel", "calibration_next", "resume", "settings"
+        "resume", "settings"
     }
 }
+
+logger = logging.getLogger("airwrite.web")
 
 
 def make_server(runtime: WebRuntime, port: int):
@@ -886,10 +1342,15 @@ def make_server(runtime: WebRuntime, port: int):
                     if runtime.owner:
                         runtime.last_contact = runtime.clock()
                 image = runtime.preview_jpeg()
-                return self.reply(200 if image else 204, image or b'', 'image/jpeg')
+                if image:
+                    return self.reply(200, image, 'image/jpeg')
+                cal = runtime.calibration_state()
+                err = cal.get("error") or error_payload("PREVIEW_NO_FRAME")
+                if cal.get("state") in ("IDLE", "STARTING_CAMERA", "WAITING_FIRST_FRAME"):
+                    err = error_payload("PREVIEW_NO_FRAME")
+                return self.reply(503, {"ok": False, "code": err["code"], "hint": err["hint"], "error": err["hint"]})
             if route == "/api/calibration/state":
-                gate = runtime.gate_info
-                return self.reply(200, {"ok": True, "active": False, "step": None, "gate": gate, "metrics": {}})
+                return self.reply(200, runtime.calibration_state())
                 
             # Group C: Board / Ink / Writing (Locked until READY)
             if route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
@@ -923,10 +1384,34 @@ def make_server(runtime: WebRuntime, port: int):
             
             # Group B POST route
             if route == "/api/calibration/command":
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length)) if length > 0 else {}
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 65536:
+                        raise ValueError("INVALID_STATE: Invalid request size")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("INVALID_STATE: A JSON object is required")
+                except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                    err = error_payload("INVALID_STATE", str(exc))
+                    return self.reply(400, {"ok": False, **err, "error": str(exc)})
                 gate = runtime.gate_info
-                return self.reply(200, {"ok": True, "gate": gate})
+                if getattr(runtime.config, "enforce_access_gate", True) and runtime.profile is None:
+                    err = error_payload("GATE_LOCKED")
+                    return self.reply(423, {"ok": False, **err, "error": err["hint"], **gate})
+                try:
+                    res = runtime.calibration_command(payload)
+                    return self.reply(200, res)
+                except PermissionError as exc:
+                    err = error_payload("INVALID_STATE", str(exc))
+                    return self.reply(409, {"ok": False, **err, "error": str(exc)})
+                except (ValueError, TypeError, KeyError, OSError) as exc:
+                    code, detail = extract_error_code(exc, default_code="INVALID_STATE")
+                    if code == "UNKNOWN_COMMAND":
+                        logger.warning("Unknown calibration command: %r", payload.get("action"))
+                    err = error_payload(code, detail)
+                    with runtime.lock:
+                        runtime.error = f"[{err['code']}] {err['hint']}"
+                    return self.reply(400, {"ok": False, **err, "error": detail or err["hint"]})
 
             # Group C POST routes
             if route in ("/api/diagram", "/api/recognize"):
@@ -970,13 +1455,19 @@ def make_server(runtime: WebRuntime, port: int):
                         return self.reply(423, {"error": f"Action '{action}' locked: calibration required", **gate})
                     runtime.command(payload)
                 else:
-                    return self.reply(423, {"error": f"Command '{action}' locked: unknown command", **gate})
+                    logger.warning("Unknown command action=%r", action)
+                    err = error_payload("UNKNOWN_COMMAND", f"Unknown command '{action}'")
+                    with runtime.lock:
+                        runtime.error = f"[{err['code']}] {err['hint']}"
+                    return self.reply(400, {"ok": False, **err, "error": f"Unknown command: {action}"})
                     
                 self.reply(200, {"ok": True})
             except PermissionError as exc:
                 self.reply(409, {"error": str(exc)})
             except (ValueError, TypeError, KeyError, OSError) as exc:
-                self.reply(400, {"error": str(exc)})
+                code, detail = extract_error_code(exc, default_code="INVALID_STATE")
+                err = error_payload(code, detail)
+                self.reply(400, {"ok": False, **err, "error": detail or str(exc)})
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 

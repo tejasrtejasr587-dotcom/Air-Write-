@@ -188,6 +188,10 @@ class LatestFrameCapture:
         self.actual_width = 640
         self.actual_height = 480
         self.actual_fps = fps
+        self.opened = False
+        self.released = False
+        self.error_code = None
+        self._cap = None
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.latest = None
@@ -202,8 +206,11 @@ class LatestFrameCapture:
         cap = None
         try:
             cap = self.factory(self.camera)
+            self._cap = cap
             if not cap.isOpened():
+                self.error_code = getattr(cap, "error_code", None)
                 raise RuntimeError(f"Cannot open camera {self.camera}")
+            self.opened = True
             try:
                 import cv2
                 w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
@@ -217,29 +224,50 @@ class LatestFrameCapture:
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if ok:
+                    if frame is not None and len(frame.shape) >= 2:
+                        self.actual_height, self.actual_width = int(frame.shape[0]), int(frame.shape[1])
                     # Single mirroring boundary: inference, preview, calibration
                     # and ink all consume this SAME bathroom-mirror coordinate space.
                     import cv2
                     frame = cv2.flip(frame, 1)
                 captured = self.clock()
                 if not ok:
+                    self.error_code = "CAMERA_NO_FRAMES"
                     raise RuntimeError("Camera stopped delivering frames")
                 with self.lock:
                     self.latest = (captured, frame)
         except Exception as exc:
+            if not self.error_code:
+                self.error_code = getattr(exc, "code", None)
             self.error = str(exc)
         finally:
             if cap is not None:
-                cap.release()
+                try:
+                    cap.release()
+                finally:
+                    self.released = True
 
     def take(self):
         with self.lock:
             frame, self.latest = self.latest, None
             return frame
 
+    def release(self):
+        if self._cap is not None and not self.released:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            finally:
+                self.released = True
+
     def close(self, timeout: float):
         self.stop_event.set()
         self.thread.join(timeout=timeout)
+        if self.thread.is_alive() and self._cap is not None and not self.released:
+            # Avoid unsafe cross-thread release on native C++ VideoCapture, but release pure-Python fakes.
+            if not type(self._cap).__module__.startswith("cv2"):
+                self.release()
 
 
 class MediaPipeDetector:

@@ -117,25 +117,26 @@ def test_local_profiles_keep_attempts_settings_and_exports_separate():
 def test_web_calibration_and_png(tmp_path):
     config = Config(setup_file=str(tmp_path / "my_setup.json"), output=str(tmp_path / "ink.png"))
     runtime = WebRuntime(config)
-    send(runtime, "start")
-    runtime.camera_ready = True
-    send(runtime, "calibrate")
-    from core.calibration import load_setup
+    send(runtime, "profile_create", name="CalInkUser")
+    runtime.calibration_command({"action": "begin", "client": "one"})
+    runtime.calibration.on_camera_opened()
+    runtime.calibration.on_first_frame()
     for n in range(61):
-        runtime.wizard.update(TrackResult(True, Reason.OK, (0.5, 0.5), 0.2, 0.5, n/30))
+        runtime.calibration.on_track(TrackResult(True, Reason.OK, (0.5, 0.5), 0.2, 0.5, n / 30))
     for n in range(20):
-        runtime.wizard.update(TrackResult(True, Reason.OK, (0.2 if n%2 else 0.7, 0.1 if n%3 else 0.8), 0.2, 0.5, (61+n)/30))
-    send(runtime, "calibration_next")
-    send(runtime, "calibration_next")
-    assert config.reach_box == pytest.approx((0.2, 0.1, 0.7, 0.8))
-    assert load_setup(config).reach_box == config.reach_box
+        runtime.calibration.on_track(TrackResult(True, Reason.OK, (0.2 if n % 2 else 0.7, 0.1 if n % 3 else 0.8), 0.2, 0.5, (61 + n) / 30))
+    runtime.calibration_command({"action": "next", "client": "one"})
+    runtime.calibration_command({"action": "apply", "client": "one"})
+    assert runtime.config.reach_box == pytest.approx((0.2, 0.1, 0.7, 0.8))
+    assert runtime.gate_info["state"] == "READY"
+    assert runtime.gate_info["calibration_level"] == "BASIC"
     assert runtime.session.pen.require_fresh_trigger
     runtime.session.canvas.start()
     runtime.session.canvas.append((40, 40))
     send(runtime, "save")
     image = cv2.imdecode(np.frombuffer(runtime.png(), np.uint8), cv2.IMREAD_COLOR)
     assert image.shape == (640, 960, 3) and np.all(image[40, 40] < 255)
-    assert (tmp_path / "ink.png").is_file()
+    assert len(list((tmp_path / "profiles").rglob("ink-*.png"))) == 1
 
 
 def test_preview_cache_and_bitmap_free_poll(monkeypatch):
@@ -145,7 +146,7 @@ def test_preview_cache_and_bitmap_free_poll(monkeypatch):
     def unexpected(*args): raise AssertionError('unexpected bitmap encoding')
     with monkeypatch.context() as m:
         m.setattr(cv2,'imencode',unexpected)
-        assert runtime.snapshot()['preview']=='/api/preview.jpg'
+        assert runtime.snapshot()['preview']['status'] == 'READY'
     jpeg = runtime.preview_jpeg()
     assert jpeg.startswith(b'\xff\xd8')
     with monkeypatch.context() as m:
@@ -200,7 +201,7 @@ def test_http_page_state_commands_and_image(http_server):
         assert response.headers["X-Frame-Options"] == "DENY"
     with urlopen(url + "/api/state", timeout=3) as response:
         state = json.load(response)
-    assert state["state"] == "PAUSED" and state["preview"] is None
+    assert state["state"] == "PAUSED" and state["preview"]["status"] == "OFF"
     assert state['ink'] == [] and 'canvas' not in state
     with urlopen(url + '/api/state?revision=' + state['ink_revision'], timeout=3) as response:
         assert json.load(response)['ink'] is None

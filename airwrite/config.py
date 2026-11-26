@@ -53,6 +53,10 @@ class Config:
     canvas_height: int = 640
     camera: int = 0
     preview_width: int = 480
+    preview_max_width: int = 480  # UNVALIDATED default
+    preview_jpeg_quality: int = 62  # UNVALIDATED default
+    camera_open_timeout_s: float = 5.0  # UNVALIDATED default
+    first_frame_timeout_s: float = 5.0  # UNVALIDATED default
     ui_poll_ms: int = 10
     capture_join_seconds: float = 1.0
     model: str = "assets/hand_landmarker.task"
@@ -115,14 +119,18 @@ class Config:
         for key in ("min_cutoff", "d_cutoff", "stale_ms", "lock_release_ms", "max_jump",
                     "reference_fps", "pen_width", "dot_length_px", "capture_join_seconds",
                     "max_tip_jump_palm", "calibration_hold_seconds", "calibration_hold_radius",
-                    "calibration_min_reach", "cutoff_stabilized", "cutoff_responsive"):
+                    "calibration_min_reach", "cutoff_stabilized", "cutoff_responsive",
+                    "camera_open_timeout_s", "first_frame_timeout_s"):
             if getattr(self, key) <= 0:
                 raise ValueError(f"{key} must be positive")
-        for key in ("canvas_width", "canvas_height", "preview_width", "recovery_frames",
+        for key in ("canvas_width", "canvas_height", "preview_width", "preview_max_width",
+                    "preview_jpeg_quality", "recovery_frames",
                     "spline_samples", "ui_poll_ms", "calibration_samples", "calibration_min_trace_samples"):
             value = getattr(self, key)
             if not isinstance(value, int) or value < 1:
                 raise ValueError(f"{key} must be a positive integer")
+        if not 1 <= self.preview_jpeg_quality <= 100:
+            raise ValueError("preview_jpeg_quality must be in [1, 100]")
         if self.canvas_width < 2 or self.canvas_height < 2 or self.spline_samples < 2:
             raise ValueError("Canvas dimensions and spline_samples must be >= 2")
         if self.beta < 0 or self.max_deviation_px < 0 or self.settle_points < 0 or self.t_word < 0 or self.late_attach_window < 0:

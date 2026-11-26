@@ -260,3 +260,57 @@ To resolve the lockout while preserving the gate guarantee that uncalibrated str
   4. `camera_stop` and `stop` explicitly clear `self.owner = None`.
   5. `$('start').onclick` properly toggles `camera_stop` / `camera_start` during calibration.
 
+
+---
+
+## 9. Phase 2A: Calibration Unstick, Watchdogs & Independent Preview
+
+**Date:** November 26, 2026  
+**Status:** Implemented & Verified (`step-7a-r4`)  
+**Environment:** Windows (Python 3.11.9, Node.js v24.21.0), Camera Probe Index 0 (`CAP_DSHOW`, `640x480`, 1st frame `311.3 ms`, Mean Luma `78.04`, 22 frames / 2s, FPS property NOT MEASURED)
+
+### 9.1 Phase 1 + Addendum Root Cause Diagnosis Table
+
+| Hypothesis / Cause | Raw Evidence | Verdict |
+|---|---|---|
+| **H1: Preview DOM missing from Calibration stage** | `<div id="stageCalibration" hidden>` held only `#calibrationMount`; `#previewBox` lived inside `#stageBoard[hidden]` (`display:none!important`). `GET /api/preview.jpg` returned `200 image/jpeg 14449` 5s after `camera_start` in Addendum A1 while Calibration remained blank. | **CONFIRMED (Primary UI Cause)** |
+| **H2: `camera_start` sets `calibrating=False` & stalls message** | `web.py` `camera_start` set `self.calibrating = False` and `self.message = "Starting camera for calibration."`, and `_run()` never updated `message` once `camera_ready` turned `True`. | **CONFIRMED (Primary Backend Cause)** |
+| **H3: Top-right button stuck on `"Calibrating…"`** | `web.html` `updateProfileControls()` rendered `$('start').textContent = state?.enabled ? 'Calibrating…' : ...` under `NEEDS_SHORT_CAL`, ignoring `calibrating` and staying stuck while enabled. | **CONFIRMED** |
+| **H4: Stub `wizard.js` & hardcoded `/api/calibration/*`** | `wizard.js` was a 43-line static stub rendering fake `S0..S6` pills with no click handlers; `/api/calibration/state` returned hardcoded `active: false`. | **CONFIRMED** |
+| **H5: Preview blocked behind tracker & returned HTTP 204** | `self.frame` and `self.camera_ready` were set only after `detector.detect()` completed; `/api/preview.jpg` returned `204` with empty body when no frame existed. | **CONFIRMED (Secondary)** |
+
+### 9.2 Implemented Architecture & Watchdogs
+
+1. **Single Server Calibration State Machine (`core/calibration_wizard.py`):**
+   - States: `IDLE -> STARTING_CAMERA -> WAITING_FIRST_FRAME -> RUNNING(ACQUIRE | HOLD | REACH) -> COMPLETE | FAILED | CANCELLED` (cancel logs `CANCELLED` and transitions back to `IDLE`).
+   - Enforces step order strictly (`next` fails with `HOLD_INCOMPLETE` / `REACH_TOO_FEW_SAMPLES` / `REACH_TOO_SMALL` / `REACH_INVALID` unless passed).
+   - Endpoints `GET /api/calibration/state` and `POST /api/calibration/command` (`begin`, `cancel`, `retry`, `next`, `back`, `apply`) are Group B (allowed with an active profile in any gate state).
+   - Removed legacy Group-C `calibrate`, `calibration_cancel`, `calibration_next` commands; `Shift+C` routes through Group B `begin`.
+2. **Reused Legacy Calibration Functions (`core/calibration.py`) — Unmodified:**
+   - Reused `CalibrationWizard` (`update`, `reset_hold`, `finish_trace`), `CalibrationStep` (`ACQUIRE`, `HOLD`, `REACH`, `SAVE`, `DONE`), and `tuned_config` for RMS steady-hold jitter, reach-box bounding validation, and One-Euro cutoff tuning.
+   - Covered by untouched tests in `tests/airwrite/test_calibration.py` (`test_four_steps_measure_save_and_load`, `test_hold_requires_both_time_and_sample_count`, `test_unsteady_hold_resets_measurement`, `test_rms_tuning`, `test_reject_incomplete_and_invalid_calibration`) and `tests/airwrite/test_native.py` (`test_native_four_step_wizard_applies_tuning`).
+3. **Watchdogs & Shared Error Code Table (`core/calibration_errors.py`):**
+   - Watchdogs with **UNVALIDATED defaults** in `airwrite/config.py`: `camera_open_timeout_s = 5.0`, `first_frame_timeout_s = 5.0`, `preview_max_width = 480`, `preview_jpeg_quality = 62`.
+   - Shared `ERROR_HINTS` table covers `CAMERA_NOT_FOUND`, `CAMERA_BUSY_OR_BLOCKED` (`"possibly blocked by Windows camera privacy settings or another app"`), `CAMERA_OPEN_TIMEOUT`, `CAMERA_NO_FRAMES`, `PREVIEW_NO_FRAME`, `MODEL_MISSING`, `TRACKER_INIT_FAILED`, `GATE_LOCKED`, `UNKNOWN_COMMAND`, `STATE_UNAVAILABLE`, plus step validation codes, shared to UI via `/api/calibration/state`.
+4. **Decoupled Preview Thread & Client-Side Overlays:**
+   - Capture acquisition (`_run_capture`) writes latest raw frame into `raw_frame`, triggers dedicated `airwrite-preview` thread (`_run_preview`) to encode downscaled JPEG independently of `detector.detect()`.
+   - `/api/preview.jpg` returns `Cache-Control: no-store`, `200 image/jpeg`, or `503 application/json` (`code`, `hint`) before first frame (never empty 200 or 204).
+   - `/api/state.preview` exposes `{status, frame_age_ms, width, height, encode_ms, revision}`.
+   - Guide targets, live trace box, reach box, and fingertip dot render client-side on `<canvas id="calOverlay">` / `<canvas id="boardOverlay">`; mirroring is CSS-only (`preview-mirrored`).
+5. **Basic Calibration Gate & Rollback:**
+   - `Apply Calibration` backs up `personal-profile.json` -> `.bak`, saves `short_calibration` (`level: "BASIC"`, actual device `fingerprint`, `per_step_metrics`, `applied_parameters`, SHA-256 `config_hash`), and unlocks `READY` with `calibration_level: "BASIC"`. `FULL_CAL_DONE` and personalization remain locked; Board displays persistent banner `"Basic calibration only. Full short calibration (S0 to S6) is not available yet."`.
+
+### 9.3 Changed Existing Test Assertions (Rule 3)
+
+| Test | Old Assertion | New Assertion | Reason |
+|---|---|---|---|
+| `tests/airwrite/test_web.py::test_web_calibration_and_png` | Sent removed Group-C `"calibrate"` / `"calibration_next"` and loaded `my_setup.json` | Drives Group-B `calibration_command` (`begin`, tracks, `next`, `apply`) and verifies `READY` + `BASIC` + PNG save | 2A.3 removes Group-C `calibrate` path; 2A.7 stores calibration in profile metadata with no raw sample dump |
+| `tests/airwrite/test_web.py::test_preview_cache_and_bitmap_free_poll` | `runtime.snapshot()['preview'] == '/api/preview.jpg'` | `runtime.snapshot()['preview']['status'] == 'READY'` | 2A.5 replaces string preview field with `{status, frame_age_ms, width, height, encode_ms, revision}` |
+| `tests/airwrite/test_web.py::test_http_page_state_commands_and_image` | `state["preview"] is None` | `state["preview"]["status"] == "OFF"` | 2A.5 replaces `None` preview field with `{status: "OFF", ...}` |
+| `tests/test_step7a_repair.py::test_group_b_allowed_and_group_c_locked_under_needs_short_cal` | `POST /api/calibration/command` with `{"action": "next_step"}` returned `200` | Sends valid Group-B `{"action": "begin"}` (`200`) then `{"action": "cancel"}` (`200`) | 2A.2/2A.8 removes hardcoded dummy `/api/calibration/command` so unknown actions return `400 UNKNOWN_COMMAND` |
+
+### 9.4 Verification Counts
+
+- **Baseline at HEAD (`989f298`, excluding Step 9B WIP collection error in `tests/airwrite/test_step9b_edge_trim.py`):** 144 pytest + 8 Node = **152 passed**.
+- **Phase 2A Additions:** +10 pytest (`tests/test_calibration_start.py`) + 4 Node (`tests/test_wizard.js`) = **+14 tests**.
+- **Phase 2A Final Result:** 154 pytest (`--ignore=tests/airwrite/test_step9b_edge_trim.py`) + 12 Node = **166 passed, 0 failed**.
