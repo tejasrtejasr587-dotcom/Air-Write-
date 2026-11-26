@@ -365,7 +365,27 @@ class TrackingWorker:
         capture = detector = None
         try:
             detector = MediaPipeDetector(self.config)
-            capture = LatestFrameCapture(self.config.camera, fps=self.config.reference_fps).start()
+            cam_index = self.config.camera
+            if self.config.auto_select_camera or self.config.camera_device_id or self.config.camera_name:
+                from core.camera_devices import enumerate_cameras, resolve_camera
+                devices = enumerate_cameras()
+                sel = None
+                if self.config.camera_device_id or self.config.camera_name:
+                    sel = {
+                        "device_id": self.config.camera_device_id,
+                        "name": self.config.camera_name,
+                        "index": self.config.camera,
+                    }
+                res = resolve_camera(
+                    devices,
+                    selector=sel,
+                    preferred_index=self.config.camera,
+                    explicit_index=self.config.camera_explicit,
+                )
+                if res.error_code or res.index is None:
+                    raise RuntimeError(f"{res.error_code or 'CAMERA_NOT_FOUND'}: {res.error_detail or 'Camera not found'}")
+                cam_index = res.index
+            capture = LatestFrameCapture(cam_index, fps=self.config.reference_fps).start()
             tracker = HandTracker(self.config)
             last = time.monotonic()
             while not self.stop_event.wait(0.001):

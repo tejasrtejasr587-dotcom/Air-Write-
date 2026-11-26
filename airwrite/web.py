@@ -27,6 +27,12 @@ from core.calibration_errors import (
     error_payload,
     extract_error_code,
 )
+from core.camera_devices import (
+    choose_default_camera,
+    enumerate_cameras,
+    resolve_camera,
+    selector_from_fingerprint,
+)
 from core.calibration_wizard import CalState, CalibrationStateMachine
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
@@ -53,9 +59,10 @@ def encoded_image(image, extension=".png") -> bytes:
 class WebRuntime:
     def __init__(self, config: Config, clock=time.monotonic, wall_clock=time.time,
                  detector_factory=MediaPipeDetector, capture_factory=LatestFrameCapture,
-                 profile_library=None):
+                 profile_library=None, camera_enumerator=None):
         self.config, self.clock, self.wall_clock = config, clock, wall_clock
         self.detector_factory, self.capture_factory = detector_factory, capture_factory
+        self.camera_enumerator = camera_enumerator
         self.session = InkSession(config, VectorCanvas(config, self.clock))
         self.session.pause()
         self.tracker = HandTracker(config)
@@ -110,6 +117,10 @@ class WebRuntime:
         self.tip_xy = None
         self.active_capture = None
         self.epoch = 0
+        self.available_cameras: list[dict] = []
+        self.selected_camera: dict | None = None
+        self.camera_selector: dict | None = self._initial_selector_from_config(config)
+        self.camera_error: dict | None = None
 
         self.registry = RecognizerRegistry()
         default_provider, reason = self.registry.get_default()
@@ -129,20 +140,145 @@ class WebRuntime:
         except (TypeError, ValueError, OSError, KeyError) as exc:
             self.error = self.message = f"Could not open the last profile: {exc}. Choose a profile to continue."
 
-    def current_fingerprint(self) -> dict:
-        cap = getattr(self, "active_capture", None) or self.last_capture_fingerprint
-        if isinstance(cap, dict):
-            return dict(cap)
-        width = getattr(cap, "actual_width", self.config.camera_width) if cap else self.config.camera_width
-        height = getattr(cap, "actual_height", self.config.camera_height) if cap else self.config.camera_height
-        fps = getattr(cap, "actual_fps", 30.0) if cap else 30.0
+        if (self.camera_enumerator is not None or self.config.auto_select_camera
+                or self.config.camera_device_id or self.config.camera_name):
+            self._refresh_and_resolve_camera_locked(force=True)
+
+    @staticmethod
+    def _initial_selector_from_config(config: Config) -> dict | None:
+        if getattr(config, "camera_device_id", None) or getattr(config, "camera_name", None):
+            return {
+                "device_id": getattr(config, "camera_device_id", None),
+                "name": getattr(config, "camera_name", None),
+                "index": config.camera,
+                "selected_by_user": True,
+            }
+        if getattr(config, "camera_explicit", False):
+            return {"index": config.camera, "selected_by_user": True}
+        return None
+
+    def _can_enumerate_cameras(self, allow_live_enumeration: bool = False) -> bool:
+        return bool(
+            allow_live_enumeration
+            or self.camera_enumerator is not None
+            or self.config.auto_select_camera
+            or self.config.camera_device_id
+            or self.config.camera_name
+        )
+
+    def _refresh_and_resolve_camera_locked(self, force: bool = False, allow_live_enumeration: bool = False):
+        if not self._can_enumerate_cameras(allow_live_enumeration=allow_live_enumeration):
+            return None
+        if not force and self.available_cameras and self.selected_camera is not None:
+            return None
+        devices = enumerate_cameras(self.camera_enumerator)
+        self.available_cameras = [d.to_dict() for d in devices]
+        if getattr(self.base_config, "camera_explicit", False):
+            active_sel = self._initial_selector_from_config(self.base_config)
+            explicit_idx = not (getattr(self.base_config, "camera_device_id", None)
+                                or getattr(self.base_config, "camera_name", None))
+        else:
+            active_sel = self.camera_selector
+            explicit_idx = False
+        res = resolve_camera(
+            devices,
+            selector=active_sel,
+            preferred_index=self.config.camera,
+            explicit_index=explicit_idx,
+        )
+        if res.error_code or res.device is None:
+            self.camera_error = error_payload(res.error_code or "CAMERA_NOT_FOUND", res.error_detail)
+            if active_sel:
+                self.selected_camera = {
+                    "device_id": active_sel.get("device_id"),
+                    "instance_key": active_sel.get("instance_key"),
+                    "name": active_sel.get("name") or active_sel.get("camera_name"),
+                    "index": active_sel.get("index"),
+                    "missing": True,
+                    "selected_by_user": bool(active_sel.get("selected_by_user")),
+                }
+            else:
+                self.selected_camera = None
+            return res
+
+        self.camera_error = None
+        self.config.camera = res.index
+        self.config.camera_device_id = res.device.device_id
+        self.config.camera_name = res.device.name
+        self.session.config.camera = res.index
+        self.selected_camera = dict(
+            res.device.to_dict(),
+            matched_by=res.matched_by,
+            selected_by_user=bool((active_sel or {}).get("selected_by_user")),
+        )
+        if active_sel is not None:
+            self.camera_selector = res.device.to_selector(selected_by_user=bool(active_sel.get("selected_by_user")))
+        self.calibration.config = self.config
+        return res
+
+    def camera_catalog(self, refresh: bool = False) -> dict:
+        with self.lock:
+            if refresh or not self.available_cameras:
+                if not (self.enabled or self.calibrating):
+                    self._refresh_and_resolve_camera_locked(force=True, allow_live_enumeration=True)
+                elif not self.available_cameras:
+                    devices = enumerate_cameras(self.camera_enumerator)
+                    self.available_cameras = [d.to_dict() for d in devices]
+            return {
+                "ok": True,
+                "cameras": list(self.available_cameras),
+                "selected": dict(self.selected_camera) if self.selected_camera else None,
+                "error": dict(self.camera_error) if self.camera_error else None,
+                "camera": self._camera_status_locked(),
+            }
+
+    def _camera_status_locked(self) -> dict:
+        sel = self.selected_camera
         return {
+            "index": self.config.camera,
+            "device_id": sel.get("device_id") if sel else self.config.camera_device_id,
+            "instance_key": sel.get("instance_key") if sel else None,
+            "name": sel.get("name") if sel else self.config.camera_name,
+            "is_virtual": sel.get("is_virtual") if sel else None,
+            "kind": sel.get("kind") if sel else None,
+            "missing": bool(sel.get("missing")) if sel else False,
+            "selected_by_user": bool(sel.get("selected_by_user")) if sel else False,
+            "error": dict(self.camera_error) if self.camera_error else None,
+        }
+
+    def _capture_fingerprint_locked(self, capture=None, frame=None) -> dict:
+        width = getattr(capture, "actual_width", frame.shape[1] if frame is not None else self.config.camera_width)
+        height = getattr(capture, "actual_height", frame.shape[0] if frame is not None else self.config.camera_height)
+        fps = getattr(capture, "actual_fps", 30.0)
+        fp = {
             "camera_id": self.config.camera,
             "width": width,
             "height": height,
             "fps": fps,
             "mode": getattr(self.config, "tracking_mode", "HAND"),
         }
+        sel = self.selected_camera
+        if sel:
+            if sel.get("device_id"):
+                fp["device_id"] = sel["device_id"]
+            if sel.get("instance_key"):
+                fp["instance_key"] = sel["instance_key"]
+            if sel.get("name"):
+                fp["camera_name"] = sel["name"]
+            if sel.get("is_virtual") is not None:
+                fp["is_virtual"] = bool(sel["is_virtual"])
+        elif self.config.camera_device_id or self.config.camera_name:
+            if self.config.camera_device_id:
+                fp["device_id"] = self.config.camera_device_id
+            if self.config.camera_name:
+                fp["camera_name"] = self.config.camera_name
+        return fp
+
+    def current_fingerprint(self) -> dict:
+        cap = getattr(self, "active_capture", None) or self.last_capture_fingerprint
+        if isinstance(cap, dict):
+            return dict(cap)
+        return self._capture_fingerprint_locked(capture=cap)
 
     @property
     def gate_info(self) -> dict:
@@ -182,10 +318,21 @@ class WebRuntime:
                 "assisted": getattr(stored, "is_assisted", False),
                 "next_action": {"id": "start_calibration", "label": "Start Calibration"},
             }
-        # Check camera/mode fingerprint
+        # Check camera/mode fingerprint (prefer stable OS device identity over mutable index)
         cur_fp = self.current_fingerprint()
         cal_fp = short_cal.get("fingerprint", {})
-        fp_mismatch = any(cal_fp.get(k) != cur_fp.get(k) for k in ("camera_id", "width", "height", "mode") if k in cal_fp)
+        cal_ident = cal_fp.get("instance_key") or cal_fp.get("device_id")
+        cur_ident = cur_fp.get("instance_key") or cur_fp.get("device_id")
+        if cal_ident and cur_ident:
+            fp_mismatch = (str(cal_ident).lower() != str(cur_ident).lower()) or any(
+                cal_fp.get(k) != cur_fp.get(k) for k in ("width", "height", "mode") if k in cal_fp
+            )
+        else:
+            fp_mismatch = any(
+                cal_fp.get(k) != cur_fp.get(k)
+                for k in ("camera_id", "device_id", "width", "height", "mode")
+                if k in cal_fp and (k != "device_id" or cur_fp.get("device_id"))
+            )
         if fp_mismatch:
             return {
                 "state": "NEEDS_SHORT_CAL",
@@ -299,7 +446,16 @@ class WebRuntime:
         self.calibrating = self.space_held = False
         self.last_capture_fingerprint = None
         self.tracker_error = None
-        self.calibration = CalibrationStateMachine(config, clock=self.clock)
+        saved_sel = selector_from_fingerprint(getattr(stored, "camera_fingerprint", None)) or selector_from_fingerprint(
+            (getattr(stored, "short_calibration", None) or {}).get("fingerprint")
+        )
+        if getattr(self.base_config, "camera_explicit", False):
+            self.camera_selector = self._initial_selector_from_config(self.base_config)
+        else:
+            self.camera_selector = saved_sel
+        if self._can_enumerate_cameras():
+            self._refresh_and_resolve_camera_locked(force=True)
+        self.calibration = CalibrationStateMachine(self.config, clock=self.clock)
         self.wizard = self.calibration.wizard
         self.error = None
         self.message = f"Active profile: {entry['name']}."
@@ -513,6 +669,10 @@ class WebRuntime:
                     fields = {k: payload[k] for k in ("handedness", "writing_language", "tracking_mode",
                                                       "preferred_pen_finger", "pen_trigger", "lighting_tag",
                                                       "notes", "camera_fingerprint") if k in payload}
+                    if "camera_fingerprint" not in fields and self.selected_camera and not self.selected_camera.get("missing"):
+                        fields["camera_fingerprint"] = self._capture_fingerprint_locked() | {
+                            "selected_by_user": bool(self.selected_camera.get("selected_by_user"))
+                        }
                     entry = self.library.create(payload.get("name"), **fields)
                     self._activate_profile(entry)
                 elif action == "profile_select":
@@ -602,7 +762,72 @@ class WebRuntime:
                 else:
                     canvas.commit()
                 canvas.invalidate()
+            elif action == "camera_refresh":
+                if self.enabled or self.calibrating or self.free_session is not None:
+                    raise ValueError("INVALID_STATE: Stop the camera and exit practice before refreshing cameras.")
+                self._refresh_and_resolve_camera_locked(force=True, allow_live_enumeration=True)
+                if self.camera_error:
+                    self.error = f"[{self.camera_error['code']}] {self.camera_error['hint']}"
+                    self.message = self.error
+                else:
+                    sel_label = self.selected_camera.get("label") if self.selected_camera else f"Camera #{c.camera}"
+                    self.error = None
+                    self.message = f"Found {len(self.available_cameras)} camera(s). Selected: {sel_label}."
+            elif action == "camera_select":
+                if self.enabled or self.calibrating or self.free_session is not None:
+                    raise ValueError("INVALID_STATE: Stop the camera and finish practice before switching cameras.")
+                if not any(k in payload for k in ("device_id", "instance_key", "name", "index")):
+                    raise ValueError("INVALID_STATE: Choose a camera device.")
+                devices = enumerate_cameras(self.camera_enumerator)
+                self.available_cameras = [d.to_dict() for d in devices]
+                req_sel = {
+                    "device_id": payload.get("device_id"),
+                    "instance_key": payload.get("instance_key"),
+                    "name": payload.get("name"),
+                    "index": payload.get("index"),
+                    "selected_by_user": True,
+                }
+                res = resolve_camera(devices, selector=req_sel)
+                if res.error_code or res.device is None:
+                    raise ValueError(f"CAMERA_NOT_FOUND: {res.error_detail or 'Selected camera not found.'}")
+                dev = res.device
+                self.camera_selector = dev.to_selector(selected_by_user=True)
+                self.selected_camera = dict(dev.to_dict(), matched_by=res.matched_by, selected_by_user=True)
+                self.camera_error = None
+                self.config.camera = dev.index
+                self.config.camera_device_id = dev.device_id
+                self.config.camera_name = dev.name
+                self.session.config.camera = dev.index
+                self.last_capture_fingerprint = None
+                self.tracker_error = None
+                self.error = None
+                self.calibration = CalibrationStateMachine(self.config, clock=self.clock)
+                self.wizard = self.calibration.wizard
+                if self.profile and self.profile_settings is not None:
+                    prev_fp = dict(getattr(self.profile_settings, "camera_fingerprint", None) or {})
+                    updated_fp = {
+                        **prev_fp,
+                        "camera_id": dev.index,
+                        "device_id": dev.device_id,
+                        "instance_key": dev.instance_key,
+                        "camera_name": dev.name,
+                        "is_virtual": dev.is_virtual,
+                        "selected_by_user": True,
+                    }
+                    self._save_settings(self.config, camera_fingerprint=updated_fp)
+                if dev.is_virtual:
+                    self.message = f"Selected virtual camera: {dev.label}. If blank, choose a physical webcam."
+                else:
+                    self.message = f"Selected camera: {dev.label}."
             elif action == "start":
+                err = self._resolve_for_capture_start_locked()
+                if err is not None:
+                    self._interrupt_practice("camera_error")
+                    self.enabled = self.camera_ready = self.space_held = False
+                    session.pause()
+                    self.error = f"[{err['code']}] {err['hint']}"
+                    self.message = self.error
+                    raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
                 self.epoch += 1
                 self._clear_live_buffers_locked()
                 self.enabled, self.error, self.tracker_error = True, None, None
@@ -614,6 +839,14 @@ class WebRuntime:
                 self.message = "Starting camera. Release the trigger before writing."
                 self._kick_capture_locked()
             elif action == "camera_start":
+                err = self._resolve_for_capture_start_locked()
+                if err is not None:
+                    self._interrupt_practice("camera_error")
+                    self.enabled = self.camera_ready = self.space_held = False
+                    session.pause()
+                    self.error = f"[{err['code']}] {err['hint']}"
+                    self.message = self.error
+                    raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
                 self.epoch += 1
                 self._clear_live_buffers_locked()
                 self.enabled, self.error, self.tracker_error = True, None, None
@@ -713,6 +946,14 @@ class WebRuntime:
                 tracker_error=self.tracker_error,
             )
 
+    def _resolve_for_capture_start_locked(self) -> dict | None:
+        if not self._can_enumerate_cameras():
+            return None
+        res = self._refresh_and_resolve_camera_locked(force=True)
+        if res is not None and (res.error_code or res.index is None):
+            return self.camera_error or error_payload("CAMERA_NOT_FOUND", res.error_detail)
+        return None
+
     def _kick_capture_locked(self):
         if self.capture_worker.is_alive():
             self._open_epoch = self.epoch
@@ -738,18 +979,27 @@ class WebRuntime:
             if action == "begin":
                 res = self.calibration.begin()
                 if not res.get("idempotent"):
-                    self.epoch += 1
-                    self._clear_live_buffers_locked()
-                    self.enabled = True
-                    self.space_held = False
-                    self.calibrating = True
-                    self.error = None
-                    self.tracker_error = None
-                    self._start_mode = "calibration"
-                    self.session.pause()
-                    self.wizard = self.calibration.wizard
-                    self.message = "Starting camera for calibration..."
-                    holder_to_wait = self._kick_capture_locked()
+                    err = self._resolve_for_capture_start_locked()
+                    if err is not None:
+                        self.calibration.fail(err["code"], err.get("detail"))
+                        self.enabled = self.camera_ready = self.calibrating = self.space_held = False
+                        self.session.pause()
+                        self.error = f"[{err['code']}] {err['hint']}"
+                        self.message = self.error
+                        res = {"ok": True, "idempotent": False, "state": CalState.FAILED.value}
+                    else:
+                        self.epoch += 1
+                        self._clear_live_buffers_locked()
+                        self.enabled = True
+                        self.space_held = False
+                        self.calibrating = True
+                        self.error = None
+                        self.tracker_error = None
+                        self._start_mode = "calibration"
+                        self.session.pause()
+                        self.wizard = self.calibration.wizard
+                        self.message = "Starting camera for calibration..."
+                        holder_to_wait = self._kick_capture_locked()
                 result = {**res}
             elif action == "cancel":
                 res = self.calibration.cancel()
@@ -768,17 +1018,26 @@ class WebRuntime:
                 res = self.calibration.retry()
                 self._release_capture_locked()
                 self._clear_live_buffers_locked()
-                self.epoch += 1
-                self.enabled = True
-                self.calibrating = True
-                self.space_held = False
-                self.error = None
-                self.tracker_error = None
-                self._start_mode = "calibration"
-                self.session.pause()
-                self.wizard = self.calibration.wizard
-                self.message = "Retrying camera for calibration..."
-                holder_to_wait = self._kick_capture_locked()
+                err = self._resolve_for_capture_start_locked()
+                if err is not None:
+                    self.calibration.fail(err["code"], err.get("detail"))
+                    self.enabled = self.camera_ready = self.calibrating = self.space_held = False
+                    self.session.pause()
+                    self.error = f"[{err['code']}] {err['hint']}"
+                    self.message = self.error
+                    res = {"ok": True, "state": CalState.FAILED.value}
+                else:
+                    self.epoch += 1
+                    self.enabled = True
+                    self.calibrating = True
+                    self.space_held = False
+                    self.error = None
+                    self.tracker_error = None
+                    self._start_mode = "calibration"
+                    self.session.pause()
+                    self.wizard = self.calibration.wizard
+                    self.message = "Retrying camera for calibration..."
+                    holder_to_wait = self._kick_capture_locked()
                 result = {**res}
             elif action == "next":
                 res = self.calibration.next()
@@ -799,7 +1058,8 @@ class WebRuntime:
                     beta=float(params["beta"]),
                     d_cutoff=float(params["d_cutoff"]),
                 ).validate()
-                self._save_settings(candidate, short_calibration=short_cal)
+                updated_fp = dict(fp, selected_by_user=bool((self.selected_camera or {}).get("selected_by_user")))
+                self._save_settings(candidate, short_calibration=short_cal, camera_fingerprint=updated_fp)
                 self.config.reach_box = candidate.reach_box
                 self.config.min_cutoff = candidate.min_cutoff
                 self.session.config.reach_box = candidate.reach_box
@@ -940,6 +1200,8 @@ class WebRuntime:
                         can_redo=bool(self.session.canvas.redo_strokes), calibrating=self.calibrating,
                         owner=self.owner, preview=preview_meta,
                         calibration=cal_state,
+                        camera=self._camera_status_locked(),
+                        cameras=list(self.available_cameras),
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
@@ -1069,13 +1331,7 @@ class WebRuntime:
                     if self.enabled and self.epoch == epoch:
                         if self.calibrating:
                             self.calibration.on_camera_opened()
-                        self.last_capture_fingerprint = {
-                            "camera_id": self.config.camera,
-                            "width": getattr(capture, "actual_width", self.config.camera_width),
-                            "height": getattr(capture, "actual_height", self.config.camera_height),
-                            "fps": getattr(capture, "actual_fps", 30.0),
-                            "mode": getattr(self.config, "tracking_mode", "HAND"),
-                        }
+                        self.last_capture_fingerprint = self._capture_fingerprint_locked(capture)
                 packet = capture.take()
                 if packet is None:
                     continue
@@ -1096,13 +1352,7 @@ class WebRuntime:
                     self.last_frame = timestamp
                     self.camera_ready = True
                     self.frame_count += 1
-                    self.last_capture_fingerprint = {
-                        "camera_id": self.config.camera,
-                        "width": getattr(capture, "actual_width", frame.shape[1] if frame is not None else self.config.camera_width),
-                        "height": getattr(capture, "actual_height", frame.shape[0] if frame is not None else self.config.camera_height),
-                        "fps": getattr(capture, "actual_fps", 30.0),
-                        "mode": getattr(self.config, "tracking_mode", "HAND"),
-                    }
+                    self.last_capture_fingerprint = self._capture_fingerprint_locked(capture, frame)
                     if seen_first_frame:
                         self.fps = 1 / max(now - last_frame_clock, np.finfo(float).eps)
                     seen_first_frame = True
@@ -1218,6 +1468,7 @@ ROUTE_GROUPS = {
         "/",
         "/api/state",
         "/api/gate",
+        "/api/cameras",
         "/api/fonts",
         "/favicon.ico",
         "/typography.js",
@@ -1242,6 +1493,7 @@ ROUTE_GROUPS = {
 COMMAND_GROUPS = {
     "A": {
         "heartbeat",
+        "camera_select", "camera_refresh",
         "profile_create", "profile_list", "profile_select",
         "profile_rename", "profile_delete", "profile_export", "profile_import",
         "profile_rollback", "profile_delete_samples"
@@ -1308,6 +1560,10 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(200, runtime.snapshot(known))
             if route == "/api/gate":
                 return self.reply(200, runtime.gate_info)
+            if route == "/api/cameras":
+                params = parse_qs(urlsplit(self.path).query)
+                refresh_flag = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                return self.reply(200, runtime.camera_catalog(refresh=refresh_flag))
             if route in ("/typography.js", "/airwrite/typography.js"):
                 js_file = Path(__file__).resolve().parent / "typography.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
@@ -1473,7 +1729,18 @@ def make_server(runtime: WebRuntime, port: int):
 
 
 def serve(config: Config, port: int, open_browser=False) -> int:
-    runtime = WebRuntime(config)
+    runtime_cfg = replace(config)
+    if (not getattr(runtime_cfg, "camera_explicit", False)
+            and not getattr(runtime_cfg, "camera_device_id", None)
+            and not getattr(runtime_cfg, "camera_name", None)):
+        runtime_cfg.auto_select_camera = True
+    runtime = WebRuntime(runtime_cfg, camera_enumerator=enumerate_cameras)
+    logger.info(
+        "Detected %d camera(s): %s | selected=%s",
+        len(runtime.available_cameras),
+        ", ".join(c.get("label", str(c.get("index"))) for c in runtime.available_cameras) or "none",
+        (runtime.selected_camera or {}).get("label") or f"index {runtime.config.camera}",
+    )
     try:
         server = make_server(runtime, port)
     except OSError as exc:

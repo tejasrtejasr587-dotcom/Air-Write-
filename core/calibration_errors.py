@@ -11,8 +11,8 @@ logger = logging.getLogger("airwrite.calibration")
 
 ERROR_HINTS: dict[str, str] = {
     "CAMERA_NOT_FOUND": (
-        "No camera was detected at the configured index. "
-        "Connect or enable your webcam, then click Retry."
+        "The selected camera was not found or no webcam is connected. "
+        "Choose an available camera from the selector, or connect/enable your webcam and click Retry."
     ),
     "CAMERA_BUSY_OR_BLOCKED": (
         "Cannot access the camera — possibly blocked by Windows camera privacy settings "

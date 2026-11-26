@@ -52,6 +52,10 @@ class Config:
     canvas_width: int = 960
     canvas_height: int = 640
     camera: int = 0
+    camera_device_id: str | None = None
+    camera_name: str | None = None
+    auto_select_camera: bool = False
+    camera_explicit: bool = False
     preview_width: int = 480
     preview_max_width: int = 480  # UNVALIDATED default
     preview_jpeg_quality: int = 62  # UNVALIDATED default

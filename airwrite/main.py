@@ -14,6 +14,8 @@ def parse_args(argv=None):
     parser.add_argument('--config', type=Path, help='Load config JSON; otherwise load airwrite-config.json if present')
     parser.add_argument('--setup', type=Path, help='Measured calibration JSON (default my_setup.json if present)')
     parser.add_argument('--camera', type=int)
+    parser.add_argument('--camera-name', help='Select camera by friendly name (overrides index)')
+    parser.add_argument('--camera-id', help='Select camera by OS device ID/path')
     parser.add_argument('--model', help=f'HandLandmarker .task (default {defaults.model})')
     parser.add_argument('--trigger', choices=['space', 'pinch'])
     parser.add_argument('--finger', choices=list(defaults.fingers))
@@ -42,6 +44,18 @@ def main(argv=None) -> int:
         config.setup_file = str(args.setup)
     if args.camera is not None:
         config.camera = args.camera
+        config.camera_explicit = True
+        config.auto_select_camera = False
+    elif args.camera_id:
+        config.camera_device_id = args.camera_id
+        config.camera_explicit = True
+        config.auto_select_camera = False
+    elif args.camera_name:
+        config.camera_name = args.camera_name
+        config.camera_explicit = True
+        config.auto_select_camera = False
+    elif not config.camera_explicit and not config.camera_device_id and not config.camera_name:
+        config.auto_select_camera = True
     if args.model:
         config.model = args.model
     if args.trigger:
