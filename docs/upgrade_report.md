@@ -571,3 +571,41 @@ scripts/analyze_motion.py on real data, measured values with confidence interval
     8. `test_tracking_and_rendering_never_block_on_dataset_and_no_frames_written`
   - **Step 10B Final Total:** **173 pytest (`28.03s`) + 12 Node (`138.3 ms`) = 185 passed, 0 failed**.
 
+---
+## 13. Step 10C: Quality Control, Replay Viewer, Label Revisions & Leak-Free Splits
+
+**Date:** November 27, 2026  
+**Branch / Tag:** `feature/step-10` · Tag `step-10c`
+
+### 13.1 Implemented Files & Features
+- **Automatic QC, Replay Viewer Payload & Dashboard (`core/dataset/qc.py`, `core/dataset/storage.py`, `scripts/dataset_dashboard.py`):**
+  - `audit_session_qc(...)` flags `TRACKING_LOSS`, `LOW_FPS`, `TOO_SHORT_STROKE`, `TOO_LONG_STROKE`, `DUPLICATE_SAMPLE`, `OUTLIER_SPEED`, `OUTLIER_SIZE`, and optional `RECOGNIZER_TEXT_MISMATCH` (flag only; never overwrites labels; reports `recognizer_status="unavailable"` when no recognizer is available). All numeric QC bounds (`QCConfig`, `QC_UNVALIDATED_FIELDS`) remain **`UNVALIDATED`** pending calibration on real human recordings.
+  - `build_replay_payload(...)` generates filtered + raw replay trajectories with selectable fingertip (`thumb`=`4`, `index`=`8`, `middle`=`12`, `ring`=`16`, `little`=`20`), per-frame validity/trigger/pen state, and timestamps for time-slider scrubbing.
+  - `DatasetStorage.revise_sample_label(...)` appends non-destructive `CORRECT`, `WRONG_TEXT`, `DISCARD`, and `BOUNDARIES` revisions in `label_revisions` while keeping `sample.target_text` unchanged on disk (`effective_target_text(...)` resolves the latest edited label).
+  - `compute_dataset_dashboard(...)` and `scripts/dataset_dashboard.py` compute totals, counts per class/writer/session/condition, `a-z` + common English bigram heatmaps (excluding discarded samples from coverage counts), and data-quality percentages.
+- **Deterministic Leak-Free Splits (`core/dataset/splits.py`, `scripts/dataset_splits.py`):**
+  - `create_split_manifest(...)` stores `schema_version=1` JSON manifests with seeded deterministic splitting: `personal` splits strictly by `session_id` and `multi_writer` splits strictly by `writer_id`.
+  - `verify_split_no_leakage(...)` raises `SplitLeakageError` on any cross-split writer/session/sample overlap, shared `WORD`/`SENTENCE` prompt text, or `SYNTHETIC` session contamination in val/test evaluation.
+  - Returns `status="not enough data"` with no split metrics when fewer than `min_personal_sessions=3` / `min_multi_writers=3` exist (verified on empty `data/dataset`: `Personal split requires at least 3 sessions, found 0.`; split defaults `SPLIT_UNVALIDATED_FIELDS` are **`UNVALIDATED`**).
+- **Web Dashboard & Replay QC Panel (`airwrite/web.py`, `airwrite/web.html`):**
+  - Added Group-A endpoints `GET /api/dataset/dashboard`, `GET /api/dataset/replay`, and `POST /api/command` `dataset_sample_revise` (`revision_action`: `CORRECT` | `WRONG_TEXT` | `DISCARD` | `BOUNDARIES`), plus the live `#datasetQcSection` dashboard, heatmap chips, replay canvas, fingertip selector, time slider, and boundary/revision controls.
+
+### 13.2 Gate & Full Test Verification
+- **Changed Existing Tests:** None (`0` existing tests edited; `tests/airwrite/test_step9b_edge_trim.py` excluded with `--ignore` due to frozen Step 9 WIP import error).
+- **Commands:**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` *(outside sandbox because loopback `127.0.0.1` HTTP tests fail with `WinError 10013` inside Windows sandbox)*
+  - `node --test tests/test_wizard.js tests/test_typography.js`
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help` (exited `0`)
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe scripts/dataset_dashboard.py --data-root data/dataset` (`Writers: 0 | Sessions: 0 (real=0, SYNTHETIC=0) | Samples: 0`)
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe scripts/dataset_splits.py --data-root data/dataset --mode personal` (`"status": "not enough data"`)
+- **Counts Reconciliation:**
+  - Previous total (`step-10b`): **173 pytest + 12 Node = 185 passed**.
+  - Added in `tests/test_step10c_qc.py` (**+5 tests**):
+    1. `test_qc_flags_fire_on_injected_defects_and_never_overwrite_label`
+    2. `test_replay_viewer_fingers_non_destructive_revisions_and_http`
+    3. `test_http_sample_revise_command_keeps_original_label_and_discards`
+    4. `test_splits_deterministic_leak_free_and_not_enough_data`
+    5. `test_dashboard_and_cli_match_independent_fixture`
+  - **Step 10C Final Total:** **178 pytest (`43.30s`) + 12 Node (`290.0656 ms`) = 190 passed, 0 failed**.
+
+

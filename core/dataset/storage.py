@@ -209,6 +209,100 @@ class DatasetStorage:
         self._rebuild_root_metadata()
         return sdir
 
+    def revise_sample_label(
+        self,
+        writer_id: str,
+        session_id: str,
+        sample_id: str,
+        *,
+        action: str,
+        corrected_text: str | None = None,
+        letter_boundaries: list[dict[str, Any]] | None = None,
+        note: str = "",
+        timestamp: float | None = None,
+    ):
+        """Append a non-destructive label revision while keeping original sample.target_text intact."""
+        sess = self.load_session(writer_id, session_id)
+        act = str(action).strip().upper()
+        if act not in ("CORRECT", "WRONG_TEXT", "DISCARD", "BOUNDARIES"):
+            raise ValueError(f"Unsupported review action {action!r}")
+
+        target_idx = next((i for i, s in enumerate(sess.samples) if s.sample_id == sample_id), None)
+        if target_idx is None:
+            raise KeyError(f"Sample {sample_id!r} not found in session {session_id!r}")
+
+        from core.dataset.schema import DatasetSample, ensure_finite_tree
+        old = sess.samples[target_idx]
+        revs = list(old.label_revisions)
+        prev_effective = old.target_text
+        for r in reversed(revs):
+            if isinstance(r.get("new_text"), str) and r["new_text"] != "":
+                prev_effective = r["new_text"]
+                break
+
+        rev_ts = float(timestamp if timestamp is not None else time.time())
+        new_confirmed = old.confirmed
+        new_discarded = old.discarded
+        new_boundaries = old.letter_boundaries
+        new_text: str | None = None
+
+        if act == "CORRECT":
+            new_confirmed = True
+            new_discarded = False
+            new_text = prev_effective
+        elif act == "DISCARD":
+            new_confirmed = False
+            new_discarded = True
+        elif act == "WRONG_TEXT":
+            if corrected_text is None or not str(corrected_text).strip():
+                raise ValueError("WRONG_TEXT revision requires non-empty corrected_text")
+            new_text = str(corrected_text).strip()
+            new_confirmed = True
+            new_discarded = False
+        elif act == "BOUNDARIES":
+            if not isinstance(letter_boundaries, list):
+                raise ValueError("BOUNDARIES revision requires a list of boundary dicts")
+            ensure_finite_tree(letter_boundaries, "letter_boundaries")
+            new_boundaries = list(letter_boundaries)
+
+        rev_entry = {
+            "revision_id": len(revs) + 1,
+            "timestamp": rev_ts,
+            "action": act,
+            "original_text": old.target_text,
+            "previous_text": prev_effective,
+            "new_text": new_text,
+            "confirmed": bool(new_confirmed),
+            "discarded": bool(new_discarded),
+            "letter_boundaries": new_boundaries,
+            "note": str(note or "")[:200],
+        }
+        revs.append(rev_entry)
+
+        # Keep original old.target_text untouched so the original label is never lost.
+        updated = DatasetSample(
+            sample_id=old.sample_id,
+            target_text=old.target_text,
+            label_type=old.label_type,
+            confirmed=bool(new_confirmed),
+            start_frame=old.start_frame,
+            end_frame=old.end_frame,
+            block_id=old.block_id,
+            prompt_id=old.prompt_id,
+            letter_boundaries=new_boundaries,
+            ink_transit_labels=old.ink_transit_labels,
+            fps_flag=old.fps_flag,
+            visibility_flag=old.visibility_flag,
+            discarded=bool(new_discarded),
+            measured_fps=old.measured_fps,
+            visible_hand_pct=old.visible_hand_pct,
+            data_origin=old.data_origin,
+            label_revisions=revs,
+        )
+        sess.samples[target_idx] = updated
+        self.save_session(sess)
+        return updated
+
     def load_session(self, writer_id: str, session_id: str) -> DatasetSession:
         """Load and integrity-check one recorded session from disk."""
         sdir = self._session_dir(writer_id, session_id)

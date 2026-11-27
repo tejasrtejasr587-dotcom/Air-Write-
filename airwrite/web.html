@@ -81,6 +81,54 @@
     </label>
   </div>
 </section>
+<section id="datasetQcSection" style="margin-top:12px;padding:10px;border:1px solid #334155;border-radius:8px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+    <strong>Dataset Dashboard &amp; Replay QC (10C)</strong>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <label style="font-size:12px;"><input id="qcRecognizeCheck" type="checkbox"> Check Recognizer Mismatch (flag only)</label>
+      <button id="qcRefreshBtn" type="button">Refresh Dashboard</button>
+    </div>
+  </div>
+  <div id="qcSummaryText" style="font-size:12px;margin-top:6px;">No dashboard loaded yet.</div>
+  <div id="qcQualityText" style="font-size:12px;margin-top:4px;color:#94a3b8;">Quality metrics will appear here.</div>
+  <div style="margin-top:6px;">
+    <div style="font-size:12px;font-weight:600;">Letters Coverage (a-z)</div>
+    <div id="qcLetterHeatmap" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:11px;"></div>
+  </div>
+  <div style="margin-top:6px;">
+    <div style="font-size:12px;font-weight:600;">Common Bigrams Coverage</div>
+    <div id="qcBigramHeatmap" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:11px;"></div>
+  </div>
+  <hr style="border-color:#334155;margin:10px 0;">
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+    <label style="font-size:12px;">Session <select id="qcSessionSelect"></select></label>
+    <label style="font-size:12px;">Sample <select id="qcSampleSelect"></select></label>
+    <label style="font-size:12px;">Fingertip <select id="qcFingerSelect">
+      <option value="index" selected>Index (8)</option>
+      <option value="thumb">Thumb (4)</option>
+      <option value="middle">Middle (12)</option>
+      <option value="ring">Ring (16)</option>
+      <option value="little">Little (20)</option>
+    </select></label>
+  </div>
+  <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+    <canvas id="qcReplayCanvas" width="480" height="320" style="width:100%;max-width:480px;height:auto;background:#0f172a;border:1px solid #334155;border-radius:6px;"></canvas>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <input id="qcTimeSlider" type="range" min="0" max="0" value="0" style="flex:1;">
+      <span id="qcTimeLabel" style="font-size:12px;min-width:110px;">Frame 0/0 (0.00s)</span>
+    </div>
+    <div id="qcLabelText" style="font-size:12px;">Select a sample to inspect strokes, QC flags, and revisions.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+      <button id="qcMarkCorrectBtn" type="button" disabled>Mark Correct</button>
+      <input id="qcWrongTextInput" type="text" placeholder="Corrected text" style="width:140px;">
+      <button id="qcSaveTextBtn" type="button" disabled>Wrong Text (Revise)</button>
+      <button id="qcDiscardBtn" type="button" disabled>Discard</button>
+      <input id="qcBoundaryCharInput" type="text" maxlength="2" placeholder="char" style="width:52px;">
+      <button id="qcAddBoundaryBtn" type="button" disabled>Set Letter Boundary</button>
+    </div>
+    <div id="qcRevisionsText" style="font-size:11px;color:#94a3b8;"></div>
+  </div>
+</section>
 </div>
 
 <div id="stageCalibration" hidden>
@@ -966,6 +1014,180 @@ function lostFocus(){held=false;if(state?.owner===client&&state.enabled)safeComm
 window.addEventListener('blur',lostFocus);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')lostFocus()});
 window.addEventListener('pagehide',()=>{if(state?.owner===client)fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json','X-Airwrite':'1'},body:JSON.stringify({action:'pause',client,profile_id:state?.profile?.id??null}),keepalive:true}).catch(()=>{})});
+let qcDashboardData=null;
+let qcReplayData=null;
+function renderQcHeatmap(el,counts){
+ el.replaceChildren();
+ for(const [k,v] of Object.entries(counts||{})){
+  const chip=document.createElement('span');
+  chip.style.padding='2px 5px';
+  chip.style.borderRadius='4px';
+  chip.style.border='1px solid #334155';
+  chip.style.background=v>0?`rgba(34,197,94,${Math.min(0.75,0.18+v*0.12)})`:'rgba(15,23,42,0.7)';
+  chip.textContent=`${k}:${v}`;
+  el.appendChild(chip);
+ }
+}
+function updateQcActionButtons(){
+ const hasSample=!!qcReplayData;
+ $('qcMarkCorrectBtn').disabled=!hasSample||!connected;
+ $('qcSaveTextBtn').disabled=!hasSample||!connected;
+ $('qcDiscardBtn').disabled=!hasSample||!connected;
+ $('qcAddBoundaryBtn').disabled=!hasSample||!connected;
+}
+function drawQcReplayFrame(relIdx){
+ const canvas=$('qcReplayCanvas');
+ const ctx=canvas.getContext('2d');
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(!qcReplayData||!Array.isArray(qcReplayData.frames)||!qcReplayData.frames.length){
+  setText('qcTimeLabel','Frame 0/0 (0.00s)');
+  return;
+ }
+ const frames=qcReplayData.frames;
+ const curIdx=Math.max(0,Math.min(frames.length-1,Number(relIdx)||0));
+ const sx=canvas.width/Math.max(1,qcReplayData.canvas_width||960);
+ const sy=canvas.height/Math.max(1,qcReplayData.canvas_height||540);
+ for(let i=1;i<=curIdx;i++){
+  const a=frames[i-1],b=frames[i];
+  if(!a.filtered_xy||!b.filtered_xy)continue;
+  ctx.beginPath();
+  ctx.moveTo(a.filtered_xy[0]*sx,a.filtered_xy[1]*sy);
+  ctx.lineTo(b.filtered_xy[0]*sx,b.filtered_xy[1]*sy);
+  if(!b.valid){ctx.strokeStyle='#ef4444';ctx.setLineDash([3,3]);}
+  else if(b.pen_state==='INK'){ctx.strokeStyle='#38bdf8';ctx.setLineDash([]);}
+  else{ctx.strokeStyle='#64748b';ctx.setLineDash([4,4]);}
+  ctx.lineWidth=b.pen_state==='INK'?2.5:1.2;
+  ctx.stroke();
+ }
+ ctx.setLineDash([]);
+ for(const bd of (qcReplayData.letter_boundaries||[])){
+  const match=frames.find(f=>f.frame_idx===bd.frame_idx&&f.filtered_xy);
+  if(!match)continue;
+  const bx=match.filtered_xy[0]*sx,by=match.filtered_xy[1]*sy;
+  ctx.fillStyle='#f59e0b';
+  ctx.beginPath();ctx.arc(bx,by,4,0,Math.PI*2);ctx.fill();
+  ctx.font='11px sans-serif';
+  ctx.fillText(String(bd.char||'?'),bx+5,Math.max(12,by-5));
+ }
+ const cur=frames[curIdx];
+ if(cur&&cur.filtered_xy){
+  ctx.fillStyle=cur.valid?'#22c55e':'#ef4444';
+  ctx.beginPath();
+  ctx.arc(cur.filtered_xy[0]*sx,cur.filtered_xy[1]*sy,5,0,Math.PI*2);
+  ctx.fill();
+ }
+ setText('qcTimeLabel',`Frame ${curIdx+1}/${frames.length} (${(cur?.rel_t||0).toFixed(2)}s)`);
+}
+async function loadQcReplay(){
+ const sessVal=$('qcSessionSelect').value;
+ const smpId=$('qcSampleSelect').value;
+ const finger=$('qcFingerSelect').value||'index';
+ if(!sessVal||!smpId){qcReplayData=null;updateQcActionButtons();drawQcReplayFrame(0);return;}
+ const [wid,sid]=sessVal.split('|');
+ const rec=$('qcRecognizeCheck').checked?'1':'0';
+ const url=`/api/dataset/replay?writer_id=${encodeURIComponent(wid)}&session_id=${encodeURIComponent(sid)}&sample_id=${encodeURIComponent(smpId)}&finger=${encodeURIComponent(finger)}&recognize=${rec}`;
+ const res=await fetch(url);
+ const data=await res.json();
+ if(!res.ok){notice(data.error||'Replay load failed',true);return;}
+ qcReplayData=data;
+ $('qcTimeSlider').max=String(Math.max(0,(data.frames?.length||1)-1));
+ $('qcTimeSlider').value=String(Math.max(0,(data.frames?.length||1)-1));
+ $('qcWrongTextInput').value=data.effective_text||'';
+ const flagCodes=(data.flags||[]).map(f=>f.code).join(', ')||'None';
+ setText('qcLabelText',`Orig: "${data.original_text}" · Eff: "${data.effective_text}" · Status: ${data.discarded?'DISCARDED':data.confirmed?'CONFIRMED':'UNCONFIRMED'} · Finger: ${data.finger} (${data.landmark_index}) · Flags: ${flagCodes}`);
+ const revs=(data.label_revisions||[]).map(r=>`#${r.revision_id} ${r.action}${r.new_text?` -> "${r.new_text}"`:''}`).join(' | ');
+ const bds=(data.letter_boundaries||[]).map(b=>`${b.char}@${b.frame_idx}`).join(', ');
+ setText('qcRevisionsText',`Revisions: ${revs||'none'} · Boundaries: ${bds||'none'}`);
+ drawQcReplayFrame(Number($('qcTimeSlider').value));
+ updateQcActionButtons();
+}
+function populateQcSampleSelect(){
+ const sessVal=$('qcSessionSelect').value;
+ const sel=$('qcSampleSelect');
+ sel.replaceChildren();
+ if(!qcDashboardData||!sessVal){loadQcReplay();return;}
+ const [,sid]=sessVal.split('|');
+ const rows=(qcDashboardData.sample_qc||[]).filter(r=>r.session_id===sid);
+ for(const r of rows){
+  const opt=document.createElement('option');
+  opt.value=r.sample_id;
+  const tag=r.flagged?' [FLAG]':r.discarded?' [DISC]':'';
+  opt.textContent=`${r.sample_id} · ${r.label_type}: ${r.effective_text}${tag}`;
+  sel.appendChild(opt);
+ }
+ loadQcReplay();
+}
+async function refreshQcDashboard(preserveSelection=false){
+ const prevSess=$('qcSessionSelect').value;
+ const prevSmp=$('qcSampleSelect').value;
+ const rec=$('qcRecognizeCheck').checked?'1':'0';
+ const res=await fetch(`/api/dataset/dashboard?recognize=${rec}`);
+ const d=await res.json();
+ if(!res.ok){notice(d.error||'Dashboard load failed',true);return;}
+ qcDashboardData=d;
+ const t=d.totals||{},q=d.data_quality||{};
+ setText('qcSummaryText',`Writers: ${t.writers||0} · Sessions: ${t.sessions||0} (real=${t.real_sessions||0}, SYNTHETIC=${t.synthetic_sessions||0}) · Samples: ${t.samples||0} · Classes: ${JSON.stringify(d.counts_by_class||{})}`);
+ setText('qcQualityText',`Valid: ${q.tracking_valid_pct??'—'}% · FPS-flagged: ${q.fps_flagged_pct??'—'}% · Vis-flagged: ${q.visibility_flagged_pct??'—'}% · QC-flagged: ${q.qc_flagged_pct??'—'}% · Confirmed: ${q.confirmed_pct??'—'}% · Flags: ${JSON.stringify(q.flag_breakdown||{})}`);
+ renderQcHeatmap($('qcLetterHeatmap'),d.coverage_heatmap?.letters_in_text||{});
+ renderQcHeatmap($('qcBigramHeatmap'),d.coverage_heatmap?.common_bigrams||{});
+ const sSel=$('qcSessionSelect');
+ sSel.replaceChildren();
+ for(const [sid,meta] of Object.entries(d.counts_by_session||{})){
+  const opt=document.createElement('option');
+  opt.value=`${meta.writer_id}|${sid}`;
+  opt.textContent=`${sid} (${meta.writer_id}, n=${meta.samples}, ${meta.data_origin})`;
+  sSel.appendChild(opt);
+ }
+ if(preserveSelection&&prevSess&&[...sSel.options].some(o=>o.value===prevSess))sSel.value=prevSess;
+ populateQcSampleSelect();
+ if(preserveSelection&&prevSmp&&[...$('qcSampleSelect').options].some(o=>o.value===prevSmp)){
+  $('qcSampleSelect').value=prevSmp;
+  await loadQcReplay();
+ }
+}
+async function submitQcRevision(payload){
+ if(!qcReplayData)return;
+ await command('dataset_sample_revise',{
+  writer_id:qcReplayData.writer_id,
+  session_id:qcReplayData.session_id,
+  sample_id:qcReplayData.sample_id,
+  ...payload,
+ });
+ await refreshQcDashboard(true);
+}
+$('qcRefreshBtn').onclick=()=>refreshQcDashboard(true);
+$('qcRecognizeCheck').onchange=()=>refreshQcDashboard(true);
+$('qcSessionSelect').onchange=()=>populateQcSampleSelect();
+$('qcSampleSelect').onchange=()=>loadQcReplay();
+$('qcFingerSelect').onchange=()=>loadQcReplay();
+$('qcTimeSlider').oninput=e=>drawQcReplayFrame(Number(e.target.value));
+$('qcReplayCanvas').onclick=e=>{
+ if(!qcReplayData||!qcReplayData.frames?.length)return;
+ const rect=$('qcReplayCanvas').getBoundingClientRect();
+ const cx=(e.clientX-rect.left)*(qcReplayData.canvas_width||960)/Math.max(1,rect.width);
+ const cy=(e.clientY-rect.top)*(qcReplayData.canvas_height||540)/Math.max(1,rect.height);
+ let bestIdx=0,bestDist=Infinity;
+ qcReplayData.frames.forEach((f,i)=>{
+  if(!f.filtered_xy)return;
+  const d=Math.hypot(f.filtered_xy[0]-cx,f.filtered_xy[1]-cy);
+  if(d<bestDist){bestDist=d;bestIdx=i;}
+ });
+ $('qcTimeSlider').value=String(bestIdx);
+ drawQcReplayFrame(bestIdx);
+};
+$('qcMarkCorrectBtn').onclick=()=>submitQcRevision({revision_action:'CORRECT'});
+$('qcSaveTextBtn').onclick=()=>submitQcRevision({revision_action:'WRONG_TEXT',corrected_text:$('qcWrongTextInput').value});
+$('qcDiscardBtn').onclick=()=>submitQcRevision({revision_action:'DISCARD'});
+$('qcAddBoundaryBtn').onclick=()=>{
+ if(!qcReplayData||!qcReplayData.frames?.length)return;
+ const idx=Math.max(0,Math.min(qcReplayData.frames.length-1,Number($('qcTimeSlider').value)||0));
+ const frm=qcReplayData.frames[idx];
+ const ch=$('qcBoundaryCharInput').value.trim();
+ if(!ch){notice('Enter a letter character for the boundary',true);return;}
+ const existing=Array.isArray(qcReplayData.letter_boundaries)?[...qcReplayData.letter_boundaries]:[];
+ existing.push({char:ch,frame_idx:frm.frame_idx,rel_t:frm.rel_t});
+ submitQcRevision({revision_action:'BOUNDARIES',letter_boundaries:existing});
+};
 refresh();heartbeat();
 </script>
 </body>

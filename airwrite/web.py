@@ -39,9 +39,13 @@ from core.dataset import (
     DatasetConfig,
     DatasetRecorder,
     DatasetStorage,
+    FINGER_LANDMARK_MAP,
     RecorderPhase,
     SelfReportedFields,
+    audit_session_qc,
+    build_replay_payload,
     build_session_plan,
+    compute_dataset_dashboard,
     load_dataset_config,
     new_pseudonymous_writer_id,
 )
@@ -49,10 +53,13 @@ from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorag
 from core.web_practice import WebPractice
 from core.dual_view import (
     WindowsInkProvider,
+    RecognitionStatus,
     RecognizerRegistry,
     RecognitionScheduler,
     ViewMode,
+    WordGeometry,
 )
+from core.line_aligner import Mark
 from core.typography import TypographyConfig, list_available_fonts
 from .filters import preview_point
 from .session import InkSession
@@ -358,6 +365,84 @@ class WebRuntime:
                 raise ConsentRequiredError("CONSENT_REQUIRED: Create or select a profile first.")
             self.dataset_storage.require_consent(wid)
             return wid
+
+    def _dataset_recognizer(self, use_recognizer: bool = False):
+        if not use_recognizer or self.provider is None:
+            return None
+        if callable(self.provider) and not hasattr(self.provider, "recognize"):
+            return self.provider
+        avail_fn = getattr(self.provider, "available", None)
+        if callable(avail_fn):
+            ok, _reason = avail_fn()
+            if not ok:
+                return None
+        provider = self.provider
+
+        def _recognize(strokes: list[list[tuple[float, float]]]) -> str | None:
+            pts = [p for s in strokes for p in s]
+            if not pts:
+                return None
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            left, right = float(min(xs)), float(max(xs))
+            top, bottom = float(min(ys)), float(max(ys))
+            marks = [
+                Mark(
+                    id=i,
+                    raw_points=tuple((float(x), float(y)) for x, y in stroke),
+                    word_id=1,
+                    accent=False,
+                    is_dot=len(stroke) < 2,
+                    ended=0.0,
+                )
+                for i, stroke in enumerate(strokes)
+                if stroke
+            ]
+            if not marks:
+                return None
+            geom = WordGeometry(
+                word_id=1,
+                stroke_ids=tuple(m.id for m in marks),
+                bbox=(left, top, right, bottom),
+                baseline_y=bottom,
+                x_height_px=max(1.0, (bottom - top) * 0.6),
+                ink_width_px=max(1.0, right - left),
+                geometry_version=1,
+            )
+            res = provider.recognize(geom, marks)
+            if res.status in (RecognitionStatus.OK, RecognitionStatus.LOW_CONFIDENCE) and res.best_text:
+                return str(res.best_text)
+            return None
+
+        return _recognize
+
+    def dataset_dashboard(self, include_synthetic: bool = True, use_recognizer: bool = False) -> dict:
+        rec = self._dataset_recognizer(use_recognizer=use_recognizer)
+        data = compute_dataset_dashboard(
+            data_root=self.dataset_storage.root,
+            config=self.dataset_config,
+            include_synthetic=bool(include_synthetic),
+            recognizer=rec,
+        )
+        data["ok"] = True
+        return data
+
+    def dataset_replay(
+        self,
+        writer_id: str,
+        session_id: str,
+        sample_id: str,
+        *,
+        finger: str = "index",
+        use_recognizer: bool = False,
+    ) -> dict:
+        if not writer_id or not session_id or not sample_id:
+            raise ValueError("writer_id, session_id, and sample_id are required")
+        sess = self.dataset_storage.load_session(writer_id, session_id)
+        rec = self._dataset_recognizer(use_recognizer=use_recognizer)
+        payload = build_replay_payload(sess, sample_id, finger=finger, recognizer=rec)
+        payload["ok"] = True
+        return payload
 
     @property
     def gate_info(self) -> dict:
@@ -980,6 +1065,25 @@ class WebRuntime:
                 result = self.dataset_storage.delete_writer(wid)
                 self.error = None
                 self.message = f"Deleted {result['files_removed']} dataset file(s) for writer {wid}."
+            elif action == "dataset_sample_revise":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                sid = str(payload.get("session_id") or "").strip()
+                smp_id = str(payload.get("sample_id") or "").strip()
+                rev_action = str(payload.get("revision_action") or "").strip()
+                if not wid or not sid or not smp_id or not rev_action:
+                    raise ValueError("writer_id, session_id, sample_id, and revision_action are required")
+                updated = self.dataset_storage.revise_sample_label(
+                    wid,
+                    sid,
+                    smp_id,
+                    action=rev_action,
+                    corrected_text=payload.get("corrected_text"),
+                    letter_boundaries=payload.get("letter_boundaries"),
+                    note=str(payload.get("note") or ""),
+                    timestamp=self.wall_clock(),
+                )
+                self.error = None
+                self.message = f"Updated sample {updated.sample_id} ({rev_action.upper()})."
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
             elif isinstance(action, str) and action.startswith("collect_"):
@@ -1731,6 +1835,8 @@ ROUTE_GROUPS = {
         "/api/gate",
         "/api/cameras",
         "/api/dataset/consent",
+        "/api/dataset/dashboard",
+        "/api/dataset/replay",
         "/api/fonts",
         "/favicon.ico",
         "/typography.js",
@@ -1756,7 +1862,7 @@ COMMAND_GROUPS = {
     "A": {
         "heartbeat",
         "camera_select", "camera_refresh",
-        "dataset_consent_accept", "dataset_delete_my_data",
+        "dataset_consent_accept", "dataset_delete_my_data", "dataset_sample_revise",
         "profile_create", "profile_list", "profile_select",
         "profile_rename", "profile_delete", "profile_export", "profile_import",
         "profile_rollback", "profile_delete_samples"
@@ -1831,6 +1937,33 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(200, runtime.camera_catalog(refresh=refresh_flag))
             if route == "/api/dataset/consent":
                 return self.reply(200, runtime.dataset_consent_state())
+            if route == "/api/dataset/dashboard":
+                params = parse_qs(urlsplit(self.path).query)
+                inc_syn = params.get("include_synthetic", ["1"])[0].lower() not in ("0", "false", "no")
+                use_rec = params.get("recognize", ["0"])[0].lower() in ("1", "true", "yes")
+                return self.reply(200, runtime.dataset_dashboard(include_synthetic=inc_syn, use_recognizer=use_rec))
+            if route == "/api/dataset/replay":
+                params = parse_qs(urlsplit(self.path).query)
+                wid = params.get("writer_id", [""])[0]
+                sid = params.get("session_id", [""])[0]
+                smp_id = params.get("sample_id", [""])[0]
+                finger = params.get("finger", ["index"])[0]
+                use_rec = params.get("recognize", ["0"])[0].lower() in ("1", "true", "yes")
+                try:
+                    return self.reply(
+                        200,
+                        runtime.dataset_replay(
+                            wid,
+                            sid,
+                            smp_id,
+                            finger=finger,
+                            use_recognizer=use_rec,
+                        ),
+                    )
+                except (FileNotFoundError, KeyError) as exc:
+                    return self.reply(404, {"ok": False, "error": str(exc)})
+                except ValueError as exc:
+                    return self.reply(400, {"ok": False, "error": str(exc)})
             if route in ("/typography.js", "/airwrite/typography.js"):
                 js_file = Path(__file__).resolve().parent / "typography.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
