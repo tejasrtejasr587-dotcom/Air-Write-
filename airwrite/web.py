@@ -37,8 +37,11 @@ from core.calibration_wizard import CalState, CalibrationStateMachine
 from core.dataset import (
     ConsentRequiredError,
     DatasetConfig,
+    DatasetRecorder,
     DatasetStorage,
+    RecorderPhase,
     SelfReportedFields,
+    build_session_plan,
     load_dataset_config,
     new_pseudonymous_writer_id,
 )
@@ -128,6 +131,8 @@ class WebRuntime:
         self.profile = None
         self.profile_settings = None
         self.practice = None
+        self.collect: DatasetRecorder | None = None
+        self.collect_free_session = None
         self.tuning_busy = False
         self.tuning_report = {}
         self.free_session = None
@@ -647,7 +652,135 @@ class WebRuntime:
         self.epoch += 1
         self.space_held = False
 
-    def _observe_track(self, track):
+    def _collect_command(self, action, payload):
+        if self.profile is None or self.profile_settings is None:
+            raise ValueError("INVALID_STATE: Create or select a profile before collecting dataset recordings.")
+        wid = self.require_dataset_recording()
+        if action in ("collect_start", "collect_resume"):
+            if self.free_session is not None:
+                raise ValueError("INVALID_STATE: Exit guided practice before starting Collect Data.")
+            if self.collect is not None:
+                return
+            if self.calibrating or not self.enabled or not self.camera_ready:
+                raise ValueError("CAMERA_NOT_LIVE: Start the camera and finish calibration before starting Collect Data.")
+            if action == "collect_resume":
+                sid = payload.get("session_id")
+                if not sid:
+                    sessions = self.dataset_storage.list_sessions(writer_id=wid)
+                    if not sessions:
+                        raise ValueError("INVALID_STATE: No previous dataset session found to resume.")
+                    sessions.sort(key=lambda r: float(r.get("created_at", 0.0)))
+                    sid = sessions[-1]["session_id"]
+                recorder = DatasetRecorder.resume(
+                    self.dataset_storage,
+                    wid,
+                    str(sid),
+                    clock=self.clock,
+                    wall_clock=self.wall_clock,
+                )
+                collect_cfg = recorder.app_config
+            else:
+                proto = str(payload.get("protocol_id", "PILOT")).upper()
+                seed = int(payload.get("seed", 0))
+                sess_idx = int(payload.get("session_index", len(self.dataset_storage.list_sessions(writer_id=wid))))
+                trig = str(payload.get("trigger", self.dataset_config.trigger)).upper()
+                dist_tag = str(payload.get("distance_tag", "normal"))
+                light_tag = str(payload.get("lighting_tag", getattr(self.profile_settings, "lighting_tag", "normal")))
+                dcfg = replace(
+                    self.dataset_config,
+                    trigger=trig,
+                    hand=self.profile_settings.handedness,
+                    mirror_state=bool(self.config.mirror),
+                ).validate()
+                plan = build_session_plan(
+                    proto,
+                    seed=seed,
+                    session_index=sess_idx,
+                    config=dcfg,
+                    distance_tag=dist_tag,
+                    lighting_tag=light_tag,
+                )
+                pen_finger = "index" if trig == "HOLD_SPACE" else self.config.pen_finger
+                trig_mode = "space" if trig == "HOLD_SPACE" else "pinch"
+                collect_cfg = replace(self.config, pen_finger=pen_finger, trigger_mode=trig_mode)
+                fp = self._capture_fingerprint_locked()
+                recorder = DatasetRecorder(
+                    self.dataset_storage,
+                    writer_id=wid,
+                    plan=plan,
+                    config=dcfg,
+                    app_config=collect_cfg,
+                    camera_fingerprint=fp,
+                    hand=self.profile_settings.handedness,
+                    mirror_state=bool(self.config.mirror),
+                    distance_tag=dist_tag,
+                    lighting_tag=light_tag,
+                    clock=self.clock,
+                    wall_clock=self.wall_clock,
+                )
+            self.session.interrupt()
+            self.collect_free_session = self.session
+            self.session = InkSession(collect_cfg, VectorCanvas(collect_cfg, self.clock, practice=True))
+            self.session.resume()
+            self.config = collect_cfg
+            self.tracker = HandTracker(collect_cfg)
+            self.collect = recorder
+            self.message = f"Collect Data started ({recorder.plan.protocol_id}, session {recorder.session_id})."
+        elif self.collect is None:
+            raise ValueError("INVALID_STATE: Start Collect Data before sending collection commands.")
+        elif action == "collect_exit":
+            self._close_collect_locked()
+            self.message = "Collect Data closed. Earlier samples were persisted safely."
+        elif action == "collect_confirm":
+            self.collect.confirm_sample()
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+        elif action == "collect_redo":
+            self.collect.redo_sample()
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+            self.message = "Sample reset for redo."
+        elif action == "collect_discard":
+            self.collect.discard_sample()
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+            self.message = "Sample discarded and moved to next target."
+        elif action == "collect_rest":
+            self.collect.trigger_rest()
+            self.session.pause()
+            self.message = f"Rest break started ({self.collect.config.rest_s:.0f}s)."
+        elif action == "collect_rest_done":
+            self.collect.complete_rest(force=bool(payload.get("force", False)))
+            self.session.canvas.clear()
+            self.session.resume()
+            self.message = "Rest completed; continuing collection block."
+        else:
+            raise ValueError(f"UNKNOWN_COMMAND: Unknown collect action {action!r}")
+        self.epoch += 1
+        self.space_held = False
+
+    def _close_collect_locked(self):
+        if self.collect is not None:
+            try:
+                self.collect.close()
+            except Exception as exc:
+                logger.warning("Failed to flush dataset session on close: %s", exc)
+            self.collect = None
+        if self.collect_free_session is not None:
+            self.session.pause()
+            self.session = self.collect_free_session
+            self.collect_free_session = None
+            self.config = self.session.config
+            self.tracker = HandTracker(self.config)
+            if self.enabled:
+                self.session.interrupt()
+            else:
+                self.session.pause()
+
+    def _observe_track(self, track, frame_age_ms=0.0):
         self.tip_xy = track.point_xy if track.valid else None
         gate = self.gate_info
         if gate["state"] not in ("READY", "FULL_CAL_DONE") and self.free_session is None:
@@ -657,10 +790,26 @@ class WebRuntime:
             self.practice.observe(track.timestamp, self.tip_xy,
                                   self.session.cursor if event.append else None,
                                   track.valid, track.reason.value, self.space_held, event.append)
+        if self.collect is not None:
+            prev_idx = self.collect._prompt_index
+            self.collect.observe_frame(
+                track,
+                self.tracker.last_detection,
+                space_held=self.space_held,
+                frame_age_ms=frame_age_ms,
+                measured_fps=self.fps if self.fps > 0 else None,
+            )
+            if self.collect._prompt_index != prev_idx:
+                self.session.canvas.clear()
 
     def _interrupt_practice(self, reason):
         if self.free_session is not None:
             self.practice.interrupt(reason)
+        if self.collect is not None and reason in ("camera_stopped", "server_stopped", "browser_disconnected", "camera_error", "tracker_error"):
+            try:
+                self.collect.flush()
+            except Exception as exc:
+                logger.warning("Failed to flush dataset recorder on %s: %s", reason, exc)
 
     def start(self):
         if not self.capture_worker.is_alive():
@@ -682,6 +831,7 @@ class WebRuntime:
         with self.lock:
             self._release_capture_locked()
             self._interrupt_practice("server_stopped")
+            self._close_collect_locked()
 
     def _release_capture_locked(self):
         cap = self.active_capture
@@ -737,8 +887,8 @@ class WebRuntime:
             if action in ("profile_fit", "profile_apply", "profile_restore"):
                 self._tune_profile(action)
             elif action in ("profile_create", "profile_select", "profile_rename", "profile_delete", "profile_export", "profile_import", "profile_rollback", "profile_delete_samples"):
-                if self.enabled or self.free_session is not None or self.calibrating:
-                    raise ValueError("Exit practice and stop the camera before changing profiles.")
+                if self.enabled or self.free_session is not None or self.collect is not None or self.calibrating:
+                    raise ValueError("Exit practice/collection and stop the camera before changing profiles.")
                 if action == "profile_create":
                     fields = {k: payload[k] for k in ("handedness", "writing_language", "tracking_mode",
                                                       "preferred_pen_finger", "pen_trigger", "lighting_tag",
@@ -832,8 +982,10 @@ class WebRuntime:
                 self.message = f"Deleted {result['files_removed']} dataset file(s) for writer {wid}."
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
-            elif self.free_session is not None and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
-                raise ValueError("Finish practice before editing the free-writing canvas or settings.")
+            elif isinstance(action, str) and action.startswith("collect_"):
+                self._collect_command(action, payload)
+            elif (self.free_session is not None or self.collect is not None) and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
+                raise ValueError("Finish practice or Collect Data before editing the free-writing canvas or settings.")
             elif action == 'view_mode':
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing view mode.')
@@ -864,8 +1016,8 @@ class WebRuntime:
                     canvas.commit()
                 canvas.invalidate()
             elif action == "camera_refresh":
-                if self.enabled or self.calibrating or self.free_session is not None:
-                    raise ValueError("INVALID_STATE: Stop the camera and exit practice before refreshing cameras.")
+                if self.enabled or self.calibrating or self.free_session is not None or self.collect is not None:
+                    raise ValueError("INVALID_STATE: Stop the camera and exit practice/collection before refreshing cameras.")
                 self._refresh_and_resolve_camera_locked(force=True, allow_live_enumeration=True)
                 if self.camera_error:
                     self.error = f"[{self.camera_error['code']}] {self.camera_error['hint']}"
@@ -875,8 +1027,8 @@ class WebRuntime:
                     self.error = None
                     self.message = f"Found {len(self.available_cameras)} camera(s). Selected: {sel_label}."
             elif action == "camera_select":
-                if self.enabled or self.calibrating or self.free_session is not None:
-                    raise ValueError("INVALID_STATE: Stop the camera and finish practice before switching cameras.")
+                if self.enabled or self.calibrating or self.free_session is not None or self.collect is not None:
+                    raise ValueError("INVALID_STATE: Stop the camera and finish practice/collection before switching cameras.")
                 if not any(k in payload for k in ("device_id", "instance_key", "name", "index")):
                     raise ValueError("INVALID_STATE: Choose a camera device.")
                 devices = enumerate_cameras(self.camera_enumerator)
@@ -935,7 +1087,7 @@ class WebRuntime:
                 self.space_held = False
                 self.calibrating = False
                 self._start_mode = "start"
-                if self.free_session is None or self.practice.recording:
+                if self.collect is None and (self.free_session is None or (self.practice and self.practice.recording)):
                     session.resume()
                 self.message = "Starting camera. Release the trigger before writing."
                 self._kick_capture_locked()
@@ -988,6 +1140,8 @@ class WebRuntime:
                     raise ValueError("Finish or cancel calibration first")
                 if self.free_session is not None and not self.practice.recording:
                     raise ValueError("Retry this exercise or choose the next one.")
+                if self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value:
+                    self.collect.complete_rest()
                 session.resume()
                 self.message = "Release the trigger, then apply it to write."
             elif action == "settings":
@@ -1304,6 +1458,11 @@ class WebRuntime:
                         camera=self._camera_status_locked(),
                         cameras=list(self.available_cameras),
                         dataset=self.dataset_consent_state(),
+                        collect=self.collect.state() if self.collect is not None else None,
+                        collect_sessions=(
+                            self.dataset_storage.list_sessions(writer_id=self._writer_id_locked())
+                            if self.profile is not None and self._writer_id_locked() else []
+                        ),
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
@@ -1529,7 +1688,7 @@ class WebRuntime:
                                 self.session.update(track, self.space_held)
                                 self.tip_xy = None
                             else:
-                                self._observe_track(track)
+                                self._observe_track(track, frame_age_ms=float(self.config.stale_ms))
                     continue
                 last_seq = seq
                 # Inference runs outside self.lock and never blocks the capture or preview threads.
@@ -1559,7 +1718,7 @@ class WebRuntime:
                     if self.calibrating:
                         self.calibration.on_track(track, brightness=brightness)
                         self.message = self.calibration.wizard.message
-                    self._observe_track(track)
+                    self._observe_track(track, frame_age_ms=max(0.0, (now - timestamp) * 1000.0))
         finally:
             if detector is not None:
                 detector.close()
@@ -1611,6 +1770,8 @@ COMMAND_GROUPS = {
         "commit_word", "word_complete", "view_mode", "typography_settings",
         "practice_start", "practice_save", "practice_retry", "practice_next",
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
+        "collect_start", "collect_resume", "collect_confirm", "collect_redo",
+        "collect_discard", "collect_rest", "collect_rest_done", "collect_exit",
         "resume", "settings"
     }
 }

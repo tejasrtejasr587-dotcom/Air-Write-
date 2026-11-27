@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "sentences": [
+    "the quick brown fox jumps over the lazy dog",
+    "pack my box with five dozen liquor jugs",
+    "jazz and quiet rhythm fit just right today",
+    "write a little letter to keep your skill steady",
+    "my happy puppy plays near a quiet green river",
+    "bright daylight helps us track every tiny finger motion",
+    "two jolly birds fly high above the foggy valley",
+    "just check the exact time before starting this block",
+    "typing small words cleanly improves speed and steady control",
+    "follow each gentle curve from left to right now"
+  ],
+  "characters": {
+    "lowercase": "abcdefghijklmnopqrstuvwxyz",
+    "uppercase": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "digits": "0123456789",
+    "punctuation": ".,?!'-:;()/"
+  },
+  "t6_drills": {
+    "dot_to_dot_distances": [
+      {"id": "short", "span": 0.16, "y_offset": 0.0},
+      {"id": "medium", "span": 0.36, "y_offset": 0.08},
+      {"id": "long", "span": 0.58, "y_offset": -0.10}
+    ],
+    "dot_to_dot_speeds": ["slow", "fast"],
+    "word_gap_pairs": [
+      ["a", "b"],
+      ["i", "t"],
+      ["g", "y"],
+      ["m", "p"]
+    ]
+  },
+  "protocols": {
+    "PILOT": {
+      "protocol_id": "PILOT",
+      "description": "Pilot collection protocol (~30 min estimated; UNVALIDATED duration)",
+      "rest_rules": {
+        "use_config_block_length": true,
+        "use_config_rest_seconds": true,
+        "break_between_tasks": false
+      },
+      "tasks": [
+        {"task_id": "T1", "kind": "charset", "charset": "lowercase", "repetitions": 5, "label_type": "LETTER", "style": "isolated"},
+        {"task_id": "T3", "kind": "words", "count": 40, "repetitions": 1, "label_type": "WORD", "style": "lifted"},
+        {"task_id": "T6", "kind": "transit_drills", "repetitions": 1, "label_type": "TRANSIT", "style": "transit"}
+      ]
+    },
+    "CORE": {
+      "protocol_id": "CORE",
+      "description": "Core multi-task protocol (~30 to 40 min with rests; UNVALIDATED until measured live)",
+      "rest_rules": {
+        "use_config_block_length": true,
+        "use_config_rest_seconds": true,
+        "break_between_tasks": false
+      },
+      "tasks": [
+        {"task_id": "T1", "kind": "charset", "charset": "lowercase", "repetitions": 3, "label_type": "LETTER", "style": "isolated"},
+        {"task_id": "T2_digits", "kind": "charset", "charset": "digits", "repetitions": 2, "label_type": "DIGIT", "style": "isolated"},
+        {"task_id": "T2_punct", "kind": "charset", "charset": "punctuation", "repetitions": 2, "label_type": "PUNCT", "style": "isolated"},
+        {"task_id": "T2_upper", "kind": "charset", "charset": "uppercase", "repetitions": 2, "label_type": "LETTER", "style": "isolated"},
+        {"task_id": "T3", "kind": "words", "count": 40, "repetitions": 1, "label_type": "WORD", "style": "lifted"},
+        {"task_id": "T4", "kind": "words", "count": 40, "repetitions": 1, "label_type": "WORD", "style": "connected"},
+        {"task_id": "T5", "kind": "sentences", "count": 5, "repetitions": 1, "label_type": "SENTENCE", "style": "natural"},
+        {"task_id": "T6", "kind": "transit_drills", "repetitions": 1, "label_type": "TRANSIT", "style": "transit"}
+      ]
+    }
+  }
+}

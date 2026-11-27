@@ -1,0 +1,1134 @@
+"""Non-blocking Collect-Data recorder writing strictly through 10A DatasetStorage."""
+from __future__ import annotations
+
+from dataclasses import asdict
+from enum import Enum
+import math
+import queue
+import threading
+import time
+from typing import Any
+from uuid import uuid4
+
+import numpy as np
+
+from airwrite.config import Config
+from airwrite.pen_controller import PenController, PinchTrigger
+from airwrite.tracker import Detection, Reason, TrackResult
+from core.dataset.config import DatasetConfig, load_dataset_config
+from core.dataset.protocol import CollectionProtocolPlan, ProtocolPrompt, build_session_plan
+from core.dataset.schema import (
+    BlockMetadata,
+    CalibrationAnchorSegment,
+    CameraFingerprint,
+    ConsentMetadata,
+    DataOrigin,
+    DatasetEvent,
+    DatasetSample,
+    DatasetSession,
+    DatasetSessionMetadata,
+    EventType,
+    PenStateLabel,
+    PenStateQuality,
+    TriggerType,
+)
+from core.dataset.storage import DatasetStorage
+
+DEFAULT_ANCHOR_CORNERS: tuple[tuple[float, float], ...] = (
+    (0.20, 0.20),
+    (0.80, 0.20),
+    (0.80, 0.80),
+    (0.20, 0.80),
+)
+
+
+class RecorderPhase(str, Enum):
+    ANCHOR_HOLD = "ANCHOR_HOLD"
+    ANCHOR_CORNERS = "ANCHOR_CORNERS"
+    PROMPT_READY = "PROMPT_READY"
+    RECORDING = "RECORDING"
+    REVIEW_FLAGGED = "REVIEW_FLAGGED"
+    REST = "REST"
+    COMPLETED = "COMPLETED"
+    PAUSED = "PAUSED"
+
+
+def _software_version_string() -> str:
+    return "airwrite-step10b"
+
+
+def _detrended_jitter_px(valid_xy: np.ndarray, config: Config) -> float | None:
+    """Measure RMS 2nd-difference jitter in canvas pixel units on valid samples."""
+    if valid_xy.shape[0] < 3:
+        return None
+    x0, y0, x1, y1 = config.reach_box
+    sx = (config.canvas_width - 1) / max(x1 - x0, 1e-6)
+    sy = (config.canvas_height - 1) / max(y1 - y0, 1e-6)
+    px = np.empty_like(valid_xy, dtype=np.float64)
+    px[:, 0] = valid_xy[:, 0] * sx
+    px[:, 1] = valid_xy[:, 1] * sy
+    # Second finite difference suppresses linear handwriting velocity while isolating jitter.
+    d2 = px[2:] - 2.0 * px[1:-1] + px[:-2]
+    sq_norm = np.sum(d2 * d2, axis=1) / 6.0
+    return float(np.sqrt(np.mean(sq_norm)))
+
+
+class DatasetRecorder:
+    """Session-based air-writing dataset recorder using 10A storage & existing controllers.
+
+    Reuses `Config`, `PenController`, `PinchTrigger`, `TrackResult`, `Detection`,
+    and persists ONLY via `DatasetStorage`. Frame observation is purely in-memory
+    and lock-bounded; serialization runs on a dedicated background writer thread.
+    """
+
+    def __init__(
+        self,
+        storage: DatasetStorage,
+        *,
+        writer_id: str,
+        session_id: str | None = None,
+        plan: CollectionProtocolPlan | None = None,
+        config: DatasetConfig | None = None,
+        app_config: Config | None = None,
+        camera_fingerprint: CameraFingerprint | dict[str, Any] | None = None,
+        hand: str = "Right",
+        mirror_state: bool = True,
+        distance_tag: str = "normal",
+        lighting_tag: str = "normal",
+        software_version: str | None = None,
+        clock=time.monotonic,
+        wall_clock=time.time,
+        skip_anchor: bool = False,
+        data_origin: str = DataOrigin.REAL.value,
+        async_save: bool = True,
+        corner_radius: float = 0.12,
+    ):
+        self.storage = storage
+        self.config = (config if config is not None else storage.config).validate()
+        self.app_config = (app_config if app_config is not None else Config()).validate()
+        self.clock = clock
+        self.wall_clock = wall_clock
+        self.corner_radius = float(corner_radius)
+        self.async_save = bool(async_save)
+
+        consent_rec = self.storage.require_consent(writer_id)
+        self.writer_id = consent_rec.writer_id
+        self.consent_meta = ConsentMetadata(
+            version=consent_rec.consent_version,
+            timestamp=consent_rec.timestamp,
+            writer_id=self.writer_id,
+        )
+        self.session_id = session_id or f"s_{uuid4().hex[:12]}"
+        self.plan = plan or build_session_plan(
+            "PILOT",
+            seed=0,
+            session_index=0,
+            config=self.config,
+            distance_tag=distance_tag,
+            lighting_tag=lighting_tag,
+        )
+        if camera_fingerprint is None:
+            self.camera_fingerprint = CameraFingerprint(
+                device_name=getattr(self.app_config, "camera_name", None) or "Unknown Camera",
+                actual_width=int(self.app_config.camera_width),
+                actual_height=int(self.app_config.camera_height),
+                actual_fps=float(self.app_config.reference_fps),
+                camera_id=int(self.app_config.camera),
+                device_id=str(getattr(self.app_config, "camera_device_id", "") or ""),
+                mode=str(getattr(self.app_config, "tracking_mode", "HAND")),
+            )
+        elif isinstance(camera_fingerprint, CameraFingerprint):
+            self.camera_fingerprint = camera_fingerprint.validate()
+        else:
+            self.camera_fingerprint = CameraFingerprint.from_dict(camera_fingerprint)
+
+        resolved_hand = self.config.hand or hand
+        if resolved_hand not in ("Left", "Right"):
+            resolved_hand = "Right"
+        self.hand = resolved_hand
+        self.mirror_state = bool(mirror_state)
+        self.distance_tag = str(distance_tag)
+        self.lighting_tag = str(lighting_tag)
+        self.software_version = software_version or _software_version_string()
+        self.data_origin = data_origin
+        self.created_at = float(self.wall_clock())
+
+        self.trigger_type = self.config.trigger
+        self.pen_state_quality = (
+            PenStateQuality.EXACT.value
+            if self.trigger_type == TriggerType.HOLD_SPACE.value
+            else PenStateQuality.DERIVED.value
+        )
+        self.app_config.trigger_mode = (
+            "space" if self.trigger_type == TriggerType.HOLD_SPACE.value else "pinch"
+        )
+        self._pinch = PinchTrigger(self.app_config)
+        self._pen = PenController(self.app_config)
+
+        # In-memory per-frame buffers (no disk writes inside observe_frame)
+        self._lock = threading.RLock()
+        self._t: list[float] = []
+        self._frame_age_ms: list[float] = []
+        self._measured_fps: list[float] = []
+        self._seconds_since_rest: list[float] = []
+        self._landmarks_raw: list[np.ndarray] = []
+        self._world_landmarks: list[np.ndarray] = []
+        self._saw_world_landmarks = False
+        self._handedness: list[str] = []
+        self._confidence: list[float] = []
+        self._tracking_valid: list[bool] = []
+        self._invalid_reason: list[str] = []
+        self._trigger_signal: list[float] = []
+        self._pen_state: list[str] = []
+
+        self._events: list[DatasetEvent] = []
+        self._samples: list[DatasetSample] = []
+        self._blocks: list[BlockMetadata] = []
+        self._calibration_anchor: CalibrationAnchorSegment | None = None
+        self._calibration_anchor_id: str | None = None
+
+        # State machine
+        self._phase = RecorderPhase.PROMPT_READY if skip_anchor else RecorderPhase.ANCHOR_HOLD
+        self._prompt_index = 0
+        self._sample_counter = 0
+        self._clock_offset = 0.0
+        self._clock_aligned = False
+        self._prev_t: float | None = None
+        self._rest_anchor_t: float | None = None
+        self._block_start_t: float | None = None
+        self._block_start_frame = 0
+        self._block_id = 0
+        self._rest_started_t: float | None = None
+        self._rest_due = False
+
+        # Anchor state
+        self._anchor_start_frame = 0
+        self._anchor_hold_start_t: float | None = None
+        self._anchor_hold_start_frame = 0
+        self._anchor_hold_origin: tuple[float, float] | None = None
+        self._anchor_corner_idx = 0
+        self._anchor_corner_frames: list[int] = []
+
+        # Sample recording state
+        self._sample_start_frame: int | None = None
+        self._sample_id: str | None = None
+        self._saw_ink_in_sample = False
+        self._idle_since_t: float | None = None
+        self._prev_space_held = False
+        self._last_sample_flagged = False
+        self._last_sample_reasons: list[str] = []
+
+        # Metrics & non-blocking background persistence worker
+        self.max_observe_ms = 0.0
+        self._save_error: BaseException | None = None
+        self._save_queue: queue.Queue[DatasetSession | None] = queue.Queue()
+        self._writer_thread: threading.Thread | None = None
+        self._closed = False
+
+        if skip_anchor:
+            t0 = float(self.clock())
+            self._rest_anchor_t = t0
+            self._block_start_t = t0
+            self._events.append(DatasetEvent(t=t0, frame_idx=0, event_type=EventType.BLOCK_START.value, block_id=0))
+
+        if self.async_save:
+            self._writer_thread = threading.Thread(
+                target=self._writer_loop, daemon=True, name="airwrite-dataset-writer"
+            )
+            self._writer_thread.start()
+
+    @classmethod
+    def resume(
+        cls,
+        storage: DatasetStorage,
+        writer_id: str,
+        session_id: str,
+        *,
+        app_config: Config | None = None,
+        clock=time.monotonic,
+        wall_clock=time.time,
+        async_save: bool = True,
+    ) -> "DatasetRecorder":
+        """Restore a recorder session cleanly from 10A storage without losing prior samples."""
+        storage.require_consent(writer_id)
+        sess = storage.load_session(writer_id, session_id)
+        meta = sess.metadata
+        fc = dict(meta.filter_config or {})
+        rstate = dict(fc.get("recorder_state") or {})
+        dcfg = DatasetConfig(
+            trigger=meta.trigger_type,
+            hand=meta.hand,
+            mirror_state=meta.mirror_state,
+            block_length_s=float(rstate.get("block_length_s", storage.config.block_length_s)),
+            rest_s=float(rstate.get("rest_s", storage.config.rest_s)),
+            min_fps_gate=float(rstate.get("min_fps_gate", storage.config.min_fps_gate)),
+            min_visible_hand_pct=float(rstate.get("min_visible_hand_pct", storage.config.min_visible_hand_pct)),
+            idle_timeout_s=float(rstate.get("idle_timeout_s", storage.config.idle_timeout_s)),
+            anchor_hold_seconds=float(rstate.get("anchor_hold_seconds", storage.config.anchor_hold_seconds)),
+            consent_version=meta.consent.version,
+        ).validate()
+        plan = build_session_plan(
+            meta.protocol_id,
+            seed=int(rstate.get("seed", 0)),
+            session_index=int(rstate.get("session_index", 0)),
+            config=dcfg,
+            distance_tag=meta.distance_tag,
+            lighting_tag=meta.lighting_tag,
+        )
+        acfg_kwargs = {k: v for k, v in fc.items() if k in Config.__dataclass_fields__}
+        for tk in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide"):
+            if tk in acfg_kwargs and isinstance(acfg_kwargs[tk], list):
+                acfg_kwargs[tk] = tuple(acfg_kwargs[tk])
+        resolved_acfg = app_config or Config(**acfg_kwargs).validate()
+
+        rec = cls(
+            storage,
+            writer_id=meta.writer_id,
+            session_id=meta.session_id,
+            plan=plan,
+            config=dcfg,
+            app_config=resolved_acfg,
+            camera_fingerprint=meta.camera_fingerprint,
+            hand=meta.hand,
+            mirror_state=meta.mirror_state,
+            distance_tag=meta.distance_tag,
+            lighting_tag=meta.lighting_tag,
+            software_version=meta.software_version,
+            clock=clock,
+            wall_clock=wall_clock,
+            skip_anchor=True,
+            data_origin=meta.data_origin,
+            async_save=async_save,
+        )
+        # Replace initialized empty buffers with persisted arrays
+        n = sess.num_frames
+        rec._t = [float(x) for x in sess.t]
+        rec._frame_age_ms = [float(x) for x in sess.frame_age_ms]
+        rec._measured_fps = [float(x) for x in sess.measured_fps]
+        rec._seconds_since_rest = [float(x) for x in sess.seconds_since_rest]
+        rec._landmarks_raw = [sess.landmarks_raw[i].copy() for i in range(n)]
+        if sess.world_landmarks is not None:
+            rec._world_landmarks = [sess.world_landmarks[i].copy() for i in range(n)]
+            rec._saw_world_landmarks = True
+        rec._handedness = [str(x) for x in sess.handedness]
+        rec._confidence = [float(x) for x in sess.confidence]
+        rec._tracking_valid = [bool(x) for x in sess.tracking_valid]
+        rec._invalid_reason = [str(x) for x in sess.invalid_reason]
+        rec._trigger_signal = [float(x) for x in sess.trigger_signal]
+        rec._pen_state = [str(x) for x in sess.pen_state]
+        rec._events = list(sess.events)
+        rec._samples = list(sess.samples)
+        rec._block_id = int(rstate.get("block_id", max(0, len(meta.blocks) - 1)))
+        rec._blocks = [b for b in meta.blocks if b.block_id != rec._block_id]
+        rec._calibration_anchor = sess.calibration_anchor
+        rec._calibration_anchor_id = meta.calibration_anchor_id
+        rec._sample_counter = int(rstate.get("sample_counter", len(rec._samples)))
+        rec._prompt_index = min(int(rstate.get("prompt_index", len(rec._samples))), len(rec.plan.prompts))
+        rec._block_start_frame = int(rstate.get("block_start_frame", n))
+        # Preserve original block start time if resumed inside same block, else fallback
+        prev_blk = next((b for b in meta.blocks if b.block_id == rec._block_id), None)
+        rec._block_start_t = prev_blk.start_t if prev_blk is not None else (rec._t[0] if rec._t else None)
+        if n > 0:
+            rec._rest_anchor_t = max(0.0, rec._t[-1] - float(sess.seconds_since_rest[-1]))
+        rec._prev_t = rec._t[-1] if rec._t else None
+        rec._clock_aligned = False  # Align new process clock safely on next observe_frame
+
+        anchor_done = bool(rstate.get("anchor_done", rec._calibration_anchor is not None))
+        if rec._prompt_index >= len(rec.plan.prompts):
+            rec._phase = RecorderPhase.COMPLETED
+        elif not anchor_done:
+            rec._phase = RecorderPhase.ANCHOR_HOLD
+        else:
+            rec._phase = RecorderPhase.PROMPT_READY
+        return rec
+
+    def _aligned_t(self, raw_timestamp: float) -> float:
+        t = float(raw_timestamp)
+        if not self._clock_aligned:
+            if self._prev_t is not None and (t + self._clock_offset) <= self._prev_t:
+                self._clock_offset = (self._prev_t + 1.0 / max(1.0, self.app_config.reference_fps)) - t
+            self._clock_aligned = True
+        t_out = t + self._clock_offset
+        if self._prev_t is not None and t_out <= self._prev_t:
+            t_out = self._prev_t + 1e-6
+        self._prev_t = t_out
+        return t_out
+
+    @property
+    def current_prompt(self) -> ProtocolPrompt | None:
+        if 0 <= self._prompt_index < len(self.plan.prompts):
+            return self.plan.prompts[self._prompt_index]
+        return None
+
+    def _current_sample_quality_locked(self) -> dict[str, Any]:
+        if self._sample_start_frame is None or len(self._t) <= self._sample_start_frame:
+            if self._samples:
+                last = self._samples[-1]
+                return {
+                    "frames": max(0, last.end_frame - last.start_frame),
+                    "visible_hand_pct": last.visible_hand_pct,
+                    "longest_gap_ms": 0.0,
+                    "jitter_rms_px": None,
+                    "measured_fps": last.measured_fps,
+                    "fps_flag": last.fps_flag,
+                    "visibility_flag": last.visibility_flag,
+                    "flagged": bool(last.fps_flag or last.visibility_flag),
+                }
+            return {
+                "frames": 0,
+                "visible_hand_pct": None,
+                "longest_gap_ms": 0.0,
+                "jitter_rms_px": None,
+                "measured_fps": None,
+                "fps_flag": False,
+                "visibility_flag": False,
+                "flagged": False,
+            }
+        return self._compute_quality_slice_locked(self._sample_start_frame, len(self._t))
+
+    def _compute_quality_slice_locked(self, s0: int, s1: int) -> dict[str, Any]:
+        n = max(0, s1 - s0)
+        if n == 0:
+            return {
+                "frames": 0,
+                "visible_hand_pct": 0.0,
+                "longest_gap_ms": 0.0,
+                "jitter_rms_px": None,
+                "measured_fps": None,
+                "fps_flag": False,
+                "visibility_flag": True,
+                "flagged": True,
+            }
+        val_slice = self._tracking_valid[s0:s1]
+        t_slice = self._t[s0:s1]
+        fps_slice = [x for x in self._measured_fps[s0:s1] if math.isfinite(x) and x > 0]
+        n_valid = sum(1 for v in val_slice if v)
+        vis_pct = round(100.0 * n_valid / n, 2)
+
+        longest_gap_ms = 0.0
+        gap_start_t: float | None = None
+        for idx, is_val in enumerate(val_slice):
+            if not is_val and gap_start_t is None:
+                gap_start_t = t_slice[idx - 1] if idx > 0 else t_slice[idx]
+            elif is_val and gap_start_t is not None:
+                longest_gap_ms = max(longest_gap_ms, (t_slice[idx] - gap_start_t) * 1000.0)
+                gap_start_t = None
+        if gap_start_t is not None:
+            longest_gap_ms = max(longest_gap_ms, (t_slice[-1] - gap_start_t) * 1000.0)
+
+        span = t_slice[-1] - t_slice[0] if n >= 2 else 0.0
+        if n >= 2 and span > 0:
+            meas_fps: float | None = round((n - 1) / span, 2)
+        elif fps_slice:
+            meas_fps = round(float(np.median(fps_slice)), 2)
+        else:
+            meas_fps = None
+
+        pen_idx = self.app_config.index_tip
+        valid_xy_list = [
+            self._landmarks_raw[i][pen_idx, :2]
+            for i in range(s0, s1)
+            if self._tracking_valid[i] and np.isfinite(self._landmarks_raw[i][pen_idx, :2]).all()
+        ]
+        jitter = (
+            _detrended_jitter_px(np.asarray(valid_xy_list, dtype=np.float64), self.app_config)
+            if len(valid_xy_list) >= 3 else None
+        )
+        fps_flag = bool(meas_fps is not None and meas_fps < self.config.min_fps_gate)
+        vis_flag = bool(vis_pct < self.config.min_visible_hand_pct)
+        return {
+            "frames": n,
+            "visible_hand_pct": vis_pct,
+            "longest_gap_ms": round(longest_gap_ms, 2),
+            "jitter_rms_px": round(jitter, 3) if jitter is not None else None,
+            "measured_fps": meas_fps,
+            "fps_flag": fps_flag,
+            "visibility_flag": vis_flag,
+            "flagged": bool(fps_flag or vis_flag),
+        }
+
+    def state(self) -> dict[str, Any]:
+        with self._lock:
+            now = float(self.clock())
+            if self._clock_aligned and self._prev_t is not None:
+                aligned_now = max(self._prev_t, now + self._clock_offset)
+            else:
+                aligned_now = now
+            prompt = self.current_prompt
+            block_elapsed = (
+                max(0.0, aligned_now - self._block_start_t)
+                if self._block_start_t is not None else 0.0
+            )
+            rest_remaining = (
+                max(0.0, self.config.rest_s - (aligned_now - self._rest_started_t))
+                if self._phase == RecorderPhase.REST and self._rest_started_t is not None else 0.0
+            )
+            anchor_hold_elapsed = (
+                max(0.0, aligned_now - self._anchor_hold_start_t)
+                if self._phase == RecorderPhase.ANCHOR_HOLD and self._anchor_hold_start_t is not None else 0.0
+            )
+            quality = self._current_sample_quality_locked()
+            ready_cue = (
+                "READY (pinch auto-start)" if self.trigger_type == TriggerType.PINCH.value
+                else "Hold Space to draw (ends on release + idle)"
+            )
+            return {
+                "active": self._phase != RecorderPhase.COMPLETED,
+                "phase": self._phase.value,
+                "writer_id": self.writer_id,
+                "session_id": self.session_id,
+                "protocol_id": self.plan.protocol_id,
+                "trigger_type": self.trigger_type,
+                "pen_state_quality": self.pen_state_quality,
+                "hand": self.hand,
+                "mirror_state": self.mirror_state,
+                "countdown_enabled": False,
+                "ready_cue": ready_cue,
+                "prompt_index": self._prompt_index,
+                "total_prompts": len(self.plan.prompts),
+                "progress_pct": round(100.0 * self._prompt_index / max(1, len(self.plan.prompts)), 2),
+                "completed_samples": sum(1 for s in self._samples if s.confirmed),
+                "saved_samples": len(self._samples),
+                "discarded_samples": sum(1 for s in self._samples if s.discarded),
+                "flagged_samples": sum(1 for s in self._samples if s.fps_flag or s.visibility_flag),
+                "block_id": self._block_id,
+                "block_elapsed_s": round(block_elapsed, 2),
+                "block_length_s": self.config.block_length_s,
+                "break_reminder": bool(self._rest_due or block_elapsed >= self.config.block_length_s),
+                "rest_remaining_s": round(rest_remaining, 2),
+                "rest_s": self.config.rest_s,
+                "seconds_since_rest": round(self._seconds_since_rest[-1], 3) if self._seconds_since_rest else 0.0,
+                "anchor": {
+                    "done": self._calibration_anchor is not None,
+                    "hold_elapsed_s": round(anchor_hold_elapsed, 2),
+                    "hold_target_s": self.config.anchor_hold_seconds,
+                    "corner_index": self._anchor_corner_idx,
+                    "corner_target": (
+                        list(DEFAULT_ANCHOR_CORNERS[self._anchor_corner_idx])
+                        if self._phase == RecorderPhase.ANCHOR_CORNERS and self._anchor_corner_idx < 4
+                        else None
+                    ),
+                },
+                "prompt": prompt.to_dict() if prompt is not None else None,
+                "quality": quality,
+                "flagged_review": {
+                    "active": self._phase == RecorderPhase.REVIEW_FLAGGED,
+                    "reasons": list(self._last_sample_reasons),
+                    "offer_redo": self._phase == RecorderPhase.REVIEW_FLAGGED,
+                },
+                "total_frames": len(self._t),
+                "max_observe_ms": round(self.max_observe_ms, 3),
+            }
+
+    # -- Frame Observation (strictly O(1) in-memory; never touches disk) -------
+    def observe_frame(
+        self,
+        track: TrackResult,
+        detection: Detection | None = None,
+        *,
+        space_held: bool = False,
+        frame_age_ms: float = 0.0,
+        measured_fps: float | None = None,
+    ) -> dict[str, Any]:
+        t0_perf = time.perf_counter()
+        with self._lock:
+            if self._phase == RecorderPhase.COMPLETED:
+                return self.state()
+
+            t = self._aligned_t(track.timestamp)
+            if self._rest_anchor_t is None:
+                self._rest_anchor_t = t
+            if self._block_start_t is None and self._phase not in (RecorderPhase.ANCHOR_HOLD, RecorderPhase.ANCHOR_CORNERS):
+                self._block_start_t = t
+
+            frame_idx = len(self._t)
+            valid = bool(track.valid)
+
+            lm = np.full((21, 3), np.nan, dtype=np.float32)
+            wl = np.full((21, 3), np.nan, dtype=np.float32)
+            has_world_row = False
+            hand_str = ""
+            conf = 0.0
+            if detection is not None and detection.landmarks is not None:
+                arr = np.asarray(detection.landmarks, dtype=np.float32)
+                if arr.shape == (21, 3):
+                    lm = arr
+                elif arr.shape == (21, 2):
+                    lm[:, :2] = arr
+                    lm[:, 2] = 0.0
+                if detection.world_landmarks is not None:
+                    warr = np.asarray(detection.world_landmarks, dtype=np.float32)
+                    if warr.shape == (21, 3):
+                        wl = warr
+                        has_world_row = True
+                        self._saw_world_landmarks = True
+                hand_str = str(detection.handedness or "")
+                conf = float(detection.confidence) if math.isfinite(detection.confidence) else 0.0
+            elif valid and track.point_xy is not None:
+                # Reconstruct tip if caller only supplied TrackResult without Detection
+                lm[self.app_config.index_tip, :2] = np.asarray(track.point_xy, dtype=np.float32)
+                lm[self.app_config.index_tip, 2] = 0.0
+                hand_str = self.hand
+                conf = 1.0
+
+            if measured_fps is not None and math.isfinite(measured_fps) and measured_fps > 0:
+                fps_val = float(measured_fps)
+            elif len(self._t) > 0 and (t - self._t[-1]) > 0:
+                fps_val = float(1.0 / (t - self._t[-1]))
+            else:
+                fps_val = float(self.app_config.reference_fps)
+
+            if self.trigger_type == TriggerType.HOLD_SPACE.value:
+                trig_sig = 1.0 if space_held else 0.0
+                is_ink = bool(space_held)
+            else:
+                pr = float(track.pinch_ratio) if (valid and math.isfinite(track.pinch_ratio)) else math.nan
+                trig_sig = pr
+                trig_active = self._pinch.update(pr) if (valid and math.isfinite(pr)) else self._pinch.active
+                self._pen.update(valid, trig_active)
+                is_ink = (self._pen.state.value == "WRITING")
+
+            pen_lbl = PenStateLabel.INK.value if is_ink else PenStateLabel.TRANSIT.value
+
+            # Advance REST countdown cleanly BEFORE computing seconds_since_rest so reset takes effect immediately
+            if self._phase == RecorderPhase.REST:
+                if self._rest_started_t is not None and (t - self._rest_started_t) >= self.config.rest_s:
+                    self._finish_rest_locked(t, next_block_frame=frame_idx)
+
+            sec_since_rest = max(0.0, t - self._rest_anchor_t)
+
+            self._t.append(t)
+            self._frame_age_ms.append(float(frame_age_ms))
+            self._measured_fps.append(fps_val)
+            self._seconds_since_rest.append(float(sec_since_rest))
+            self._landmarks_raw.append(lm)
+            self._world_landmarks.append(wl if has_world_row else wl)
+            self._handedness.append(hand_str)
+            self._confidence.append(conf)
+            self._tracking_valid.append(valid)
+            self._invalid_reason.append(track.reason.value)
+            self._trigger_signal.append(trig_sig)
+            self._pen_state.append(pen_lbl)
+
+            # Check block timer
+            if (
+                self._block_start_t is not None
+                and self._phase in (RecorderPhase.PROMPT_READY, RecorderPhase.RECORDING, RecorderPhase.REVIEW_FLAGGED)
+                and (t - self._block_start_t) >= self.config.block_length_s
+            ):
+                self._rest_due = True
+
+            # Phase state machine progression
+            if self._phase == RecorderPhase.ANCHOR_HOLD:
+                self._step_anchor_hold_locked(frame_idx, t, valid, track.point_xy)
+            elif self._phase == RecorderPhase.ANCHOR_CORNERS:
+                self._step_anchor_corners_locked(frame_idx, t, valid, track.point_xy)
+            elif self._phase == RecorderPhase.PROMPT_READY:
+                if self._rest_due:
+                    self._start_rest_locked(t, frame_idx)
+                elif self._should_auto_start_sample_locked(valid, space_held):
+                    self._start_sample_locked(frame_idx, t, space_held=space_held)
+            elif self._phase == RecorderPhase.RECORDING:
+                self._step_recording_locked(frame_idx, t, valid, space_held, is_ink)
+
+            self._prev_space_held = bool(space_held)
+
+        elapsed_ms = (time.perf_counter() - t0_perf) * 1000.0
+        if elapsed_ms > self.max_observe_ms:
+            self.max_observe_ms = elapsed_ms
+        return self.state()
+
+    def _step_anchor_hold_locked(self, frame_idx: int, t: float, valid: bool, point_xy: tuple[float, float] | None) -> None:
+        if not valid or point_xy is None:
+            self._anchor_hold_start_t = None
+            self._anchor_hold_origin = None
+            return
+        if self._anchor_hold_start_t is None:
+            if not any(e.event_type == EventType.ANCHOR_START.value for e in self._events):
+                self._anchor_start_frame = frame_idx
+                self._events.append(DatasetEvent(t=t, frame_idx=frame_idx, event_type=EventType.ANCHOR_START.value))
+            self._anchor_hold_start_t = t
+            self._anchor_hold_start_frame = frame_idx
+            self._anchor_hold_origin = point_xy
+            return
+        dist = math.hypot(point_xy[0] - self._anchor_hold_origin[0], point_xy[1] - self._anchor_hold_origin[1])
+        if dist > self.app_config.calibration_hold_radius:
+            self._anchor_hold_start_t = t
+            self._anchor_hold_start_frame = frame_idx
+            self._anchor_hold_origin = point_xy
+            return
+        if (t - self._anchor_hold_start_t) >= self.config.anchor_hold_seconds:
+            self._phase = RecorderPhase.ANCHOR_CORNERS
+            self._anchor_corner_idx = 0
+            self._anchor_corner_frames = []
+
+    def _step_anchor_corners_locked(self, frame_idx: int, t: float, valid: bool, point_xy: tuple[float, float] | None) -> None:
+        if not valid or point_xy is None or self._anchor_corner_idx >= len(DEFAULT_ANCHOR_CORNERS):
+            return
+        cx, cy = DEFAULT_ANCHOR_CORNERS[self._anchor_corner_idx]
+        if math.hypot(point_xy[0] - cx, point_xy[1] - cy) <= self.corner_radius:
+            self._anchor_corner_frames.append(frame_idx)
+            self._anchor_corner_idx += 1
+            if self._anchor_corner_idx >= len(DEFAULT_ANCHOR_CORNERS):
+                anchor_id = f"anc_{self.session_id}"
+                self._calibration_anchor = CalibrationAnchorSegment(
+                    anchor_id=anchor_id,
+                    start_frame=self._anchor_start_frame,
+                    end_frame=frame_idx + 1,
+                    hold_start_frame=self._anchor_hold_start_frame,
+                    hold_end_frame=self._anchor_corner_frames[0],
+                    corner_frames=list(self._anchor_corner_frames),
+                )
+                self._calibration_anchor_id = anchor_id
+                self._events.append(DatasetEvent(t=t, frame_idx=frame_idx, event_type=EventType.ANCHOR_END.value))
+                self._block_id = 0
+                self._block_start_frame = frame_idx + 1
+                self._block_start_t = t
+                self._rest_anchor_t = t
+                self._events.append(DatasetEvent(t=t, frame_idx=frame_idx + 1, event_type=EventType.BLOCK_START.value, block_id=0))
+                self._phase = RecorderPhase.PROMPT_READY
+                self._schedule_save_locked()
+
+    def _should_auto_start_sample_locked(self, valid: bool, space_held: bool) -> bool:
+        if self.current_prompt is None:
+            return False
+        if self.trigger_type == TriggerType.HOLD_SPACE.value:
+            return bool(space_held and not self._prev_space_held)
+        return bool(valid and self.config.pinch_ready_cue)
+
+    def _start_sample_locked(self, frame_idx: int, t: float, *, space_held: bool) -> None:
+        prompt = self.current_prompt
+        if prompt is None:
+            return
+        self._sample_counter += 1
+        self._sample_id = f"smp_{self._sample_counter:04d}"
+        self._sample_start_frame = frame_idx
+        self._saw_ink_in_sample = bool(space_held) if self.trigger_type == TriggerType.HOLD_SPACE.value else False
+        self._idle_since_t = None
+        self._phase = RecorderPhase.RECORDING
+        self._events.append(DatasetEvent(
+            t=t,
+            frame_idx=frame_idx,
+            event_type=EventType.PROMPT_START.value,
+            block_id=self._block_id,
+            sample_id=self._sample_id,
+            payload={"prompt_id": prompt.prompt_id, "target_text": prompt.target_text},
+        ))
+        if self.trigger_type == TriggerType.HOLD_SPACE.value and space_held:
+            self._events.append(DatasetEvent(
+                t=t, frame_idx=frame_idx, event_type=EventType.KEY_DOWN.value,
+                block_id=self._block_id, sample_id=self._sample_id,
+            ))
+
+    def _step_recording_locked(self, frame_idx: int, t: float, valid: bool, space_held: bool, is_ink: bool) -> None:
+        if self.trigger_type == TriggerType.HOLD_SPACE.value:
+            if space_held and not self._prev_space_held:
+                self._events.append(DatasetEvent(
+                    t=t, frame_idx=frame_idx, event_type=EventType.KEY_DOWN.value,
+                    block_id=self._block_id, sample_id=self._sample_id,
+                ))
+            elif not space_held and self._prev_space_held:
+                self._events.append(DatasetEvent(
+                    t=t, frame_idx=frame_idx, event_type=EventType.KEY_UP.value,
+                    block_id=self._block_id, sample_id=self._sample_id,
+                ))
+
+        if is_ink:
+            self._saw_ink_in_sample = True
+            self._idle_since_t = None
+        elif self._saw_ink_in_sample:
+            if self._idle_since_t is None:
+                self._idle_since_t = t
+            elif (t - self._idle_since_t) >= self.config.idle_timeout_s:
+                self._finalize_sample_locked(end_frame=frame_idx + 1, t=t)
+
+    def _finalize_sample_locked(self, *, end_frame: int, t: float, discarded: bool = False) -> None:
+        prompt = self.current_prompt
+        if prompt is None or self._sample_start_frame is None or self._sample_id is None:
+            return
+        s0 = self._sample_start_frame
+        s1 = max(s0, end_frame)
+        q = self._compute_quality_slice_locked(s0, s1)
+        flagged = bool(q["flagged"])
+        reasons: list[str] = []
+        if q["fps_flag"]:
+            reasons.append("LOW_FPS")
+        if q["visibility_flag"]:
+            reasons.append("LOW_VISIBILITY")
+
+        ink_labels = list(self._pen_state[s0:s1])
+        smp = DatasetSample(
+            sample_id=self._sample_id,
+            target_text=prompt.target_text,
+            label_type=prompt.label_type,
+            confirmed=bool(not discarded and not flagged),
+            start_frame=s0,
+            end_frame=s1,
+            block_id=self._block_id,
+            prompt_id=prompt.prompt_id,
+            ink_transit_labels=ink_labels,
+            fps_flag=bool(q["fps_flag"]),
+            visibility_flag=bool(q["visibility_flag"]),
+            discarded=bool(discarded),
+            measured_fps=q["measured_fps"],
+            visible_hand_pct=q["visible_hand_pct"],
+            data_origin=self.data_origin,
+        )
+        self._samples.append(smp)
+        self._events.append(DatasetEvent(
+            t=t,
+            frame_idx=s1 - 1 if s1 > 0 else 0,
+            event_type=EventType.PROMPT_END.value,
+            block_id=self._block_id,
+            sample_id=self._sample_id,
+            payload={"flagged": flagged, "discarded": discarded},
+        ))
+
+        self._sample_start_frame = None
+        self._sample_id = None
+        self._saw_ink_in_sample = False
+        self._idle_since_t = None
+
+        if discarded:
+            self._advance_prompt_locked(t, frame_idx=s1)
+        elif flagged:
+            self._last_sample_flagged = True
+            self._last_sample_reasons = reasons
+            self._phase = RecorderPhase.REVIEW_FLAGGED
+        else:
+            self._last_sample_flagged = False
+            self._last_sample_reasons = []
+            self._advance_prompt_locked(t, frame_idx=s1)
+
+        self._schedule_save_locked()
+
+    def _advance_prompt_locked(self, t: float, *, frame_idx: int) -> None:
+        self._prompt_index += 1
+        if self._prompt_index >= len(self.plan.prompts):
+            self._close_current_block_locked(t, end_frame=frame_idx)
+            self._phase = RecorderPhase.COMPLETED
+            return
+        if self._rest_due:
+            self._start_rest_locked(t, frame_idx)
+        else:
+            self._phase = RecorderPhase.PROMPT_READY
+
+    def _close_current_block_locked(self, t: float, *, end_frame: int) -> None:
+        if any(b.block_id == self._block_id for b in self._blocks):
+            return
+        p = self.plan.prompts[min(self._prompt_index, max(0, len(self.plan.prompts) - 1))] if self.plan.prompts else None
+        spd = p.speed_tag if p else "normal"
+        sz = p.size_tag if p else "normal"
+        if end_frame >= self._block_start_frame:
+            self._blocks.append(BlockMetadata(
+                block_id=self._block_id,
+                speed_tag=spd,
+                size_tag=sz,
+                distance_tag=self.distance_tag,
+                lighting_tag=self.lighting_tag,
+                start_t=float(self._block_start_t if self._block_start_t is not None else t),
+                end_t=float(t),
+                start_frame=self._block_start_frame,
+                end_frame=end_frame,
+            ))
+
+    def _start_rest_locked(self, t: float, frame_idx: int) -> None:
+        self._close_current_block_locked(t, end_frame=frame_idx)
+        self._rest_due = False
+        self._rest_started_t = t
+        self._phase = RecorderPhase.REST
+        self._events.append(DatasetEvent(
+            t=t, frame_idx=frame_idx, event_type=EventType.REST_START.value, block_id=self._block_id
+        ))
+        self._schedule_save_locked()
+
+    def _finish_rest_locked(self, t: float, *, next_block_frame: int) -> None:
+        self._events.append(DatasetEvent(
+            t=t, frame_idx=next_block_frame, event_type=EventType.REST_END.value, block_id=self._block_id
+        ))
+        self._block_id += 1
+        self._block_start_frame = next_block_frame
+        self._block_start_t = t
+        self._rest_started_t = None
+        self._rest_anchor_t = t
+        self._rest_due = False
+        self._events.append(DatasetEvent(
+            t=t, frame_idx=next_block_frame, event_type=EventType.BLOCK_START.value, block_id=self._block_id
+        ))
+        self._phase = RecorderPhase.COMPLETED if self._prompt_index >= len(self.plan.prompts) else RecorderPhase.PROMPT_READY
+        self._schedule_save_locked()
+
+    # -- Explicit user controls ------------------------------------------------
+    def confirm_sample(self) -> dict[str, Any]:
+        """Confirm/accept the active sample or a flagged sample awaiting review."""
+        with self._lock:
+            t = self._prev_t if self._prev_t is not None else float(self.clock())
+            if self._phase == RecorderPhase.RECORDING:
+                self._finalize_sample_locked(end_frame=len(self._t), t=t)
+            elif self._phase == RecorderPhase.REVIEW_FLAGGED and self._samples:
+                last = self._samples[-1]
+                self._samples[-1] = DatasetSample(**{**last.__dict__, "confirmed": True})
+                self._last_sample_flagged = False
+                self._last_sample_reasons = []
+                self._advance_prompt_locked(t, frame_idx=len(self._t))
+                self._schedule_save_locked()
+            else:
+                raise ValueError("INVALID_STATE: No active or flagged sample to confirm.")
+        return self.state()
+
+    def redo_sample(self) -> dict[str, Any]:
+        """Redo current attempt or the flagged sample just recorded (preserves audit trail)."""
+        with self._lock:
+            t = self._prev_t if self._prev_t is not None else float(self.clock())
+            if self._phase == RecorderPhase.RECORDING:
+                self._events.append(DatasetEvent(
+                    t=t,
+                    frame_idx=max(0, len(self._t) - 1),
+                    event_type=EventType.REDO.value,
+                    block_id=self._block_id,
+                    sample_id=self._sample_id,
+                ))
+                self._sample_start_frame = None
+                self._sample_id = None
+                self._saw_ink_in_sample = False
+                self._idle_since_t = None
+                self._phase = RecorderPhase.PROMPT_READY
+                self._schedule_save_locked()
+            elif self._phase == RecorderPhase.REVIEW_FLAGGED and self._samples:
+                last = self._samples[-1]
+                self._samples[-1] = DatasetSample(**{**last.__dict__, "discarded": True, "confirmed": False})
+                self._events.append(DatasetEvent(
+                    t=t,
+                    frame_idx=max(0, len(self._t) - 1),
+                    event_type=EventType.REDO.value,
+                    block_id=self._block_id,
+                    sample_id=last.sample_id,
+                ))
+                self._last_sample_flagged = False
+                self._last_sample_reasons = []
+                self._phase = RecorderPhase.PROMPT_READY
+                self._schedule_save_locked()
+            elif self._samples:
+                # Allow immediate undo/redo of last confirmed sample when returning to PROMPT_READY
+                last = self._samples[-1]
+                self._samples[-1] = DatasetSample(**{**last.__dict__, "discarded": True, "confirmed": False})
+                if self._prompt_index > 0:
+                    self._prompt_index -= 1
+                self._events.append(DatasetEvent(
+                    t=t,
+                    frame_idx=max(0, len(self._t) - 1),
+                    event_type=EventType.REDO.value,
+                    block_id=self._block_id,
+                    sample_id=last.sample_id,
+                ))
+                self._phase = RecorderPhase.PROMPT_READY
+                self._schedule_save_locked()
+            else:
+                raise ValueError("INVALID_STATE: Nothing recorded yet to redo.")
+        return self.state()
+
+    def discard_sample(self) -> dict[str, Any]:
+        """Mark active or flagged sample as discarded and advance to next prompt."""
+        with self._lock:
+            t = self._prev_t if self._prev_t is not None else float(self.clock())
+            if self._phase == RecorderPhase.RECORDING:
+                self._events.append(DatasetEvent(
+                    t=t,
+                    frame_idx=max(0, len(self._t) - 1),
+                    event_type=EventType.DISCARD.value,
+                    block_id=self._block_id,
+                    sample_id=self._sample_id,
+                ))
+                self._finalize_sample_locked(end_frame=len(self._t), t=t, discarded=True)
+            elif self._phase == RecorderPhase.REVIEW_FLAGGED and self._samples:
+                last = self._samples[-1]
+                self._samples[-1] = DatasetSample(**{**last.__dict__, "discarded": True, "confirmed": False})
+                self._events.append(DatasetEvent(
+                    t=t,
+                    frame_idx=max(0, len(self._t) - 1),
+                    event_type=EventType.DISCARD.value,
+                    block_id=self._block_id,
+                    sample_id=last.sample_id,
+                ))
+                self._last_sample_flagged = False
+                self._last_sample_reasons = []
+                self._advance_prompt_locked(t, frame_idx=len(self._t))
+                self._schedule_save_locked()
+            else:
+                raise ValueError("INVALID_STATE: No active or flagged sample to discard.")
+        return self.state()
+
+    def trigger_rest(self) -> dict[str, Any]:
+        with self._lock:
+            t = self._prev_t if self._prev_t is not None else float(self.clock())
+            if self._phase == RecorderPhase.RECORDING:
+                self._rest_due = True
+                self._finalize_sample_locked(end_frame=len(self._t), t=t)
+            elif self._phase == RecorderPhase.PROMPT_READY:
+                self._start_rest_locked(t, len(self._t))
+            else:
+                raise ValueError("INVALID_STATE: Cannot enter rest from current recorder phase.")
+        return self.state()
+
+    def complete_rest(self, *, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self._phase != RecorderPhase.REST:
+                raise ValueError("INVALID_STATE: Recorder is not currently resting.")
+            now = self._aligned_t(float(self.clock()))
+            elapsed = now - (self._rest_started_t or now)
+            if not force and elapsed < self.config.rest_s:
+                remaining = self.config.rest_s - elapsed
+                raise ValueError(f"REST_IN_PROGRESS: Rest countdown has {remaining:.1f}s remaining.")
+            self._finish_rest_locked(now, next_block_frame=len(self._t))
+        return self.state()
+
+    # -- Snapshot & Async Storage Serialization --------------------------------
+    def build_session_snapshot(self) -> DatasetSession:
+        with self._lock:
+            n = len(self._t)
+            t_end = self._t[-1] if n > 0 else float(self.clock())
+            cur_prompt = self.current_prompt
+            blocks = list(self._blocks)
+            if (not any(b.block_id == self._block_id for b in blocks)
+                    and (self._calibration_anchor is not None or self._phase != RecorderPhase.ANCHOR_HOLD)):
+                if n > self._block_start_frame:
+                    blocks.append(BlockMetadata(
+                        block_id=self._block_id,
+                        speed_tag=cur_prompt.speed_tag if cur_prompt else "normal",
+                        size_tag=cur_prompt.size_tag if cur_prompt else "normal",
+                        distance_tag=self.distance_tag,
+                        lighting_tag=self.lighting_tag,
+                        start_t=float(self._block_start_t if self._block_start_t is not None else (self._t[self._block_start_frame] if n > self._block_start_frame else t_end)),
+                        end_t=float(t_end),
+                        start_frame=self._block_start_frame,
+                        end_frame=n,
+                    ))
+
+            fc = asdict(self.app_config)
+            fc["recorder_state"] = {
+                "seed": self.plan.seed,
+                "session_index": self.plan.session_index,
+                "prompt_index": self._prompt_index,
+                "sample_counter": self._sample_counter,
+                "block_id": self._block_id,
+                "block_start_frame": self._block_start_frame,
+                "anchor_done": self._phase not in (RecorderPhase.ANCHOR_HOLD, RecorderPhase.ANCHOR_CORNERS),
+                "block_length_s": self.config.block_length_s,
+                "rest_s": self.config.rest_s,
+                "min_fps_gate": self.config.min_fps_gate,
+                "min_visible_hand_pct": self.config.min_visible_hand_pct,
+                "idle_timeout_s": self.config.idle_timeout_s,
+                "anchor_hold_seconds": self.config.anchor_hold_seconds,
+            }
+
+            meta = DatasetSessionMetadata(
+                writer_id=self.writer_id,
+                session_id=self.session_id,
+                protocol_id=self.plan.protocol_id,
+                hand=self.hand,
+                mirror_state=self.mirror_state,
+                trigger_type=self.trigger_type,
+                pen_state_quality=self.pen_state_quality,
+                distance_tag=self.distance_tag,
+                lighting_tag=self.lighting_tag,
+                blocks=blocks,
+                camera_fingerprint=self.camera_fingerprint,
+                software_version=self.software_version,
+                config_hash=self.config.config_hash(),
+                consent=self.consent_meta,
+                calibration_anchor_id=self._calibration_anchor_id,
+                data_origin=self.data_origin,
+                has_world_landmarks=self._saw_world_landmarks,
+                has_cap=False,
+                filter_config=fc,
+                created_at=self.created_at,
+            )
+
+            landmarks_arr = (
+                np.stack(self._landmarks_raw, axis=0).astype(np.float32)
+                if n > 0 else np.zeros((0, 21, 3), dtype=np.float32)
+            )
+            world_arr = (
+                np.stack(self._world_landmarks, axis=0).astype(np.float32)
+                if (n > 0 and self._saw_world_landmarks) else None
+            )
+
+            return DatasetSession(
+                metadata=meta,
+                t=np.asarray(self._t, dtype=np.float64),
+                frame_age_ms=np.asarray(self._frame_age_ms, dtype=np.float32),
+                measured_fps=np.asarray(self._measured_fps, dtype=np.float32),
+                seconds_since_rest=np.asarray(self._seconds_since_rest, dtype=np.float32),
+                landmarks_raw=landmarks_arr,
+                world_landmarks=world_arr,
+                handedness=np.asarray(self._handedness, dtype="U8"),
+                confidence=np.asarray(self._confidence, dtype=np.float32),
+                tracking_valid=np.asarray(self._tracking_valid, dtype=np.bool_),
+                invalid_reason=np.asarray(self._invalid_reason, dtype="U20"),
+                trigger_signal=np.asarray(self._trigger_signal, dtype=np.float32),
+                pen_state=np.asarray(self._pen_state, dtype="U8"),
+                events=list(self._events),
+                samples=list(self._samples),
+                calibration_anchor=self._calibration_anchor,
+            )
+
+    def _writer_loop(self) -> None:
+        while True:
+            item = self._save_queue.get()
+            try:
+                if item is None:
+                    return
+                # Coalesce multiple queued snapshots: always save latest snapshot cleanly
+                latest = item
+                while True:
+                    try:
+                        nxt = self._save_queue.get_nowait()
+                        self._save_queue.task_done()
+                        if nxt is None:
+                            self.storage.save_session(latest)
+                            return
+                        latest = nxt
+                    except queue.Empty:
+                        break
+                self.storage.save_session(latest)
+            except BaseException as exc:
+                self._save_error = exc
+            finally:
+                self._save_queue.task_done()
+
+    def _schedule_save_locked(self) -> None:
+        if self._closed:
+            return
+        snap = self.build_session_snapshot()
+        if self.async_save and self._writer_thread is not None and self._writer_thread.is_alive():
+            self._save_queue.put(snap)
+        else:
+            self.storage.save_session(snap)
+
+    def flush(self, timeout: float = 10.0) -> None:
+        """Persist latest state and wait for background writer queue to finish."""
+        with self._lock:
+            if self._save_error is not None:
+                err = self._save_error
+                self._save_error = None
+                raise err
+            snap = self.build_session_snapshot()
+        if self.async_save and self._writer_thread is not None and self._writer_thread.is_alive():
+            self._save_queue.put(snap)
+            self._save_queue.join()
+            if self._save_error is not None:
+                err = self._save_error
+                self._save_error = None
+                raise err
+        else:
+            self.storage.save_session(snap)
+
+    def close(self) -> None:
+        """Flush final snapshot and cleanly stop background persistence thread."""
+        if self._closed:
+            return
+        self.flush()
+        self._closed = True
+        if self._writer_thread is not None and self._writer_thread.is_alive():
+            self._save_queue.put(None)
+            self._writer_thread.join(timeout=5.0)

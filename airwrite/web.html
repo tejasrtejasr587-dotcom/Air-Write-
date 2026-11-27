@@ -109,6 +109,59 @@
 <div id="basicCalBanner" class="cal-basic-banner" hidden>Basic calibration only. Full short calibration (S0 to S6) is not available yet.</div>
 <div class="workspace">
 <div class="writing-column">
+<section class="panel practice-panel" id="collectSection" aria-labelledby="collectHeading">
+  <div class="practice-top">
+    <div>
+      <h2 id="collectHeading">Collect dataset <span id="collectStatusTag" class="tag" style="margin-left:8px">Inactive</span></h2>
+      <p class="supporting">Record landmark-only PILOT/CORE sessions with anchor hold, quality flags, and block rests.</p>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button id="collectStartBtn" class="primary" disabled>Collect data</button>
+      <button id="collectResumeBtn" class="quiet" disabled>Resume session</button>
+      <button id="collectExitBtn" class="quiet" hidden>Exit collection</button>
+    </div>
+  </div>
+  <div id="collectSetupRow" style="display:grid;grid-template-columns:repeat(5,minmax(90px,1fr));gap:10px;margin:12px 0;">
+    <div class="field" style="margin:0"><label for="collectProtocol">PROTOCOL</label><select id="collectProtocol"><option value="PILOT">PILOT (~30m)</option><option value="CORE">CORE (~35m)</option></select></div>
+    <div class="field" style="margin:0"><label for="collectTrigger">TRIGGER</label><select id="collectTrigger"><option value="HOLD_SPACE">HOLD_SPACE (EXACT)</option><option value="PINCH">PINCH (DERIVED)</option></select></div>
+    <div class="field" style="margin:0"><label for="collectDistance">DISTANCE</label><select id="collectDistance"><option value="normal">Normal</option><option value="close">Close</option><option value="far">Far</option></select></div>
+    <div class="field" style="margin:0"><label for="collectLighting">LIGHTING</label><select id="collectLighting"><option value="normal">Normal</option><option value="bright">Bright</option><option value="dim">Dim</option></select></div>
+    <div class="field" style="margin:0"><label for="collectSeed">SEED</label><input id="collectSeed" type="number" value="0" min="0" step="1"></div>
+  </div>
+  <p id="collectEmpty" class="practice-empty">Accept dataset consent in Profile and start the live camera before collecting data.</p>
+  <div id="collectBody" hidden>
+    <div style="margin:8px 0;">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px"><span id="collectProgressText">Sample 0 / 0</span><span id="collectConditionText"></span></div>
+      <div style="height:8px;background:var(--wash);border:1px solid var(--line);border-radius:4px;overflow:hidden"><div id="collectProgressBar" style="height:100%;width:0%;background:var(--green);transition:width .2s"></div></div>
+    </div>
+    <div id="collectRestBanner" hidden style="padding:10px 14px;background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;margin:10px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      <span id="collectRestCountdown" style="font-weight:600;color:#92400e;">Rest break: 45s</span>
+      <button id="collectRestDoneBtn" type="button" class="primary">Resume Block</button>
+    </div>
+    <div class="practice-body">
+      <div class="practice-reference">
+        <svg id="collectTargetSvg" viewBox="0 0 960 640" role="img" aria-label="Dataset target guide" hidden></svg>
+        <div id="collectTargetText" class="practice-target-text">—</div>
+        <div id="collectTargetHint" class="practice-target-name"></div>
+      </div>
+      <div>
+        <div class="metrics" style="margin:0 0 10px 0;padding-top:0;border-top:none;grid-template-columns:repeat(4,1fr);">
+          <div><div class="metric-label">Visible hand</div><div class="metric-value"><b id="collectVisPct">—</b><span>%</span></div></div>
+          <div><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
+          <div><div class="metric-label">Jitter</div><div class="metric-value"><b id="collectJitterPx">—</b><span>px</span></div></div>
+          <div><div class="metric-label">FPS</div><div class="metric-value"><b id="collectFps">—</b></div></div>
+        </div>
+        <p id="collectFlagAlert" class="practice-state" role="status" aria-live="polite"></p>
+        <div class="practice-actions">
+          <button id="collectConfirmBtn" class="primary" disabled>Keep / Confirm</button>
+          <button id="collectRedoBtn" disabled>Redo</button>
+          <button id="collectDiscardBtn" class="quiet danger" disabled>Discard</button>
+          <button id="collectRestBtn" class="quiet" disabled>Take Break</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
 <details class="panel" style="margin-bottom:16px;padding:12px 18px;" id="advancedSettings">
 <summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--muted);margin-bottom:12px;">Settings → Advanced (Practice & Tuning)</summary>
 <section class="panel practice-panel" aria-labelledby="practiceHeading" style="border:none;padding:0;">
@@ -724,6 +777,67 @@ function render(s){
  if(!s.calibrating&&corners.length)resetCorners();
  renderProfiles(s);renderPractice(s);
  if(Date.now()>errorUntil)notice(s.message,!!s.error);
+ renderCollect(s);
+}
+function renderCollect(s){
+ const col=s.collect, active=!!col;
+ const consented=!!s.dataset?.recording_allowed;
+ const live=ownCamera()&&!!s.camera_ready&&!s.calibrating;
+ const blockedReason=!s.profile?'Select a profile first':!consented?'CONSENT_REQUIRED: accept consent in Profile first':!live?'Start your camera to collect data':s.practice?'Exit practice before collecting data':'';
+ const sessions=Array.isArray(s.collect_sessions)?s.collect_sessions:[];
+ $('collectStartBtn').hidden=active;
+ $('collectResumeBtn').hidden=active;
+ $('collectExitBtn').hidden=!active;
+ $('collectStartBtn').disabled=!connected||active||!!blockedReason||!!s.tuning?.busy;
+ $('collectResumeBtn').disabled=!connected||active||!!blockedReason||!sessions.length||!!s.tuning?.busy;
+ $('collectSetupRow').hidden=active;
+ $('collectBody').hidden=!active;
+ $('collectEmpty').hidden=active;
+ if(!active){
+  setText('collectStatusTag',blockedReason?(!consented&&s.profile?'CONSENT_REQUIRED':'Blocked'):'Ready');
+  setText('collectEmpty',blockedReason?`Collect data blocked: ${blockedReason}`:'Ready to record PILOT or CORE dataset sessions (anchor first, no per-sample 3-2-1 countdown).');
+  return;
+ }
+ setText('collectStatusTag',col.phase);
+ setText('collectProgressText',`Sample ${Math.min(col.prompt_index+1,col.total_prompts)}/${col.total_prompts} · Saved ${col.saved_samples} · Block ${col.block_id} (${col.block_elapsed_s.toFixed(0)}/${col.block_length_s.toFixed(0)}s) · Since rest ${col.seconds_since_rest.toFixed(1)}s`);
+ setText('collectProgressBar','');
+ $('collectProgressBar').style.width=(col.progress_pct||0)+'%';
+ const p=col.prompt||{};
+ setText('collectConditionText',[col.protocol_id,col.trigger_type,col.pen_state_quality,p.speed_tag,p.size_tag,col.ready_cue].filter(Boolean).join(' · '));
+ const resting=col.phase==='REST';
+ $('collectRestBanner').hidden=!resting&&!col.break_reminder;
+ setText('collectRestCountdown',resting?`Rest break: ${col.rest_remaining_s.toFixed(1)}s remaining`:'Block duration reached — break recommended after this prompt.');
+ $('collectRestDoneBtn').hidden=!resting;
+ $('collectRestDoneBtn').disabled=!resting||col.rest_remaining_s>0;
+ const anc=col.anchor||{};
+ if(col.phase==='ANCHOR_HOLD'){
+  setText('collectTargetText','HOLD STEADY');
+  setText('collectTargetHint',`Calibration anchor: hold steady ${anc.hold_elapsed_s?.toFixed(1)||0}/${anc.hold_target_s||3}s`);
+  $('collectTargetSvg').hidden=true;
+ }else if(col.phase==='ANCHOR_CORNERS'){
+  setText('collectTargetText',`CORNER ${(anc.corner_index||0)+1}/4`);
+  setText('collectTargetHint','Touch the highlighted corner target with your fingertip');
+  $('collectTargetSvg').hidden=true;
+ }else if(col.phase==='COMPLETED'){
+  setText('collectTargetText','SESSION COMPLETE');
+  setText('collectTargetHint',`Recorded ${col.saved_samples} samples cleanly via storage layer.`);
+  $('collectTargetSvg').hidden=true;
+ }else{
+  setText('collectTargetText',p.target_text||'—');
+  setText('collectTargetHint',p.instruction||'');
+  $('collectTargetSvg').hidden=true;
+ }
+ const q=col.quality||{};
+ setText('collectVisPct',q.visible_hand_pct!==null&&q.visible_hand_pct!==undefined?String(q.visible_hand_pct):'—');
+ setText('collectGapMs',q.longest_gap_ms!==undefined?String(q.longest_gap_ms):'—');
+ setText('collectJitterPx',q.jitter_rms_px!==null&&q.jitter_rms_px!==undefined?String(q.jitter_rms_px):'—');
+ setText('collectFps',q.measured_fps!==null&&q.measured_fps!==undefined?String(q.measured_fps):'—');
+ const rev=col.flagged_review||{};
+ setText('collectFlagAlert',rev.active?`FLAGGED (${(rev.reasons||[]).join(', ')}): sample retained. Click Redo or Keep / Confirm.`:col.phase==='RECORDING'?'Recording active sample…':(col.ready_cue||''));
+ $('collectConfirmBtn').disabled=!(col.phase==='RECORDING'||rev.active);
+ $('collectRedoBtn').disabled=!(col.phase==='RECORDING'||rev.active||col.saved_samples>0);
+ $('collectDiscardBtn').disabled=!(col.phase==='RECORDING'||rev.active);
+ $('collectRestBtn').disabled=!(col.phase==='PROMPT_READY'||col.phase==='RECORDING');
 }
 async function refresh(){
  let delay=50;
@@ -807,6 +921,14 @@ $('consentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{accep
 $('datasetDeleteMyDataBtn').onclick=()=>{const wid=state?.dataset?.writer_id||'this writer';if(confirm(`Delete ALL dataset files (consent, sessions, index entries) for pseudonymous ID ${wid}?`))profileCommand('dataset_delete_my_data',{})};
 for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
 for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
+$('collectStartBtn').onclick=()=>command('collect_start',{protocol_id:$('collectProtocol').value,trigger:$('collectTrigger').value,distance_tag:$('collectDistance').value,lighting_tag:$('collectLighting').value,seed:Number($('collectSeed').value)||0}).then(()=>readState());
+$('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>readState());
+$('collectExitBtn').onclick=()=>command('collect_exit',{}).then(()=>readState());
+$('collectConfirmBtn').onclick=()=>command('collect_confirm',{}).then(()=>readState());
+$('collectRedoBtn').onclick=()=>command('collect_redo',{}).then(()=>readState());
+$('collectDiscardBtn').onclick=()=>command('collect_discard',{}).then(()=>readState());
+$('collectRestBtn').onclick=()=>command('collect_rest',{}).then(()=>readState());
+$('collectRestDoneBtn').onclick=()=>command('collect_rest_done',{}).then(()=>readState());
 // Mouse clicks should not leave Start/Stop focused, where the next Space would
 // activate that button. Keyboard navigation retains its normal focus behavior.
 document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});

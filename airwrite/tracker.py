@@ -39,6 +39,7 @@ class Detection:
     landmarks: np.ndarray
     confidence: float
     handedness: str
+    world_landmarks: np.ndarray | None = None
 
     @property
     def bbox(self):
@@ -77,8 +78,10 @@ class HandTracker:
         self.tip_offset = None
         self.tip_timestamp = None
         self.tip_index = None
+        self.last_detection = None
 
     def invalid(self, reason: Reason, timestamp: float, now: float) -> TrackResult:
+        self.last_detection = None
         if self.invalid_since is None:
             self.invalid_since = now
         if reason in (Reason.NO_HAND, Reason.STALE, Reason.HIJACK_OVERLAP) or (now - self.invalid_since) * 1000 >= self.config.lock_release_ms:
@@ -170,6 +173,7 @@ class HandTracker:
         self.centroid = center(hand).copy()
         self.tip_offset, self.tip_timestamp, self.tip_index = offset.copy(), timestamp, selected
         self.invalid_since = None
+        self.last_detection = hand
         return TrackResult(True, Reason.OK, tuple(map(float, point)), scale, ratio, timestamp)
 
 
@@ -295,13 +299,18 @@ class MediaPipeDetector:
         result = self.landmarker.detect_for_video(
             self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb), ms)
         detections = []
-        for landmarks, categories in zip(result.hand_landmarks, result.handedness):
+        world_lists = getattr(result, "hand_world_landmarks", None) or []
+        for idx, (landmarks, categories) in enumerate(zip(result.hand_landmarks, result.handedness)):
             category = max(categories, key=lambda item: item.score) if categories else None
             # Tasks exposes handedness scores, NOT per-hand presence/tracking scores.
             # The latter are gated internally by the configured Tasks thresholds.
+            w_arr = None
+            if idx < len(world_lists) and world_lists[idx]:
+                w_arr = np.array([(p.x, p.y, p.z) for p in world_lists[idx]], dtype=np.float32)
             detections.append(Detection(np.array([(p.x, p.y, p.z) for p in landmarks]),
                                         category.score if category else 0.0,
-                                        physical_handedness(category.category_name) if category else ""))
+                                        physical_handedness(category.category_name) if category else "",
+                                        world_landmarks=w_arr))
         return detections
 
     def close(self):

@@ -523,3 +523,51 @@ scripts/analyze_motion.py on real data, measured values with confidence interval
     10. `test_replay_filtered_parity_with_live_pipeline[pinch]`
     11. `test_dataset_card_matches_independent_fixture_computation`
   - **Step 10A Final Total:** **165 pytest + 12 Node = 177 passed, 0 failed**.
+
+---
+## 12. Step 10B: Collect-Data Recorder, Protocols & Word List Coverage
+
+**Date:** November 27, 2026  
+**Branch / Tag:** `feature/step-10` · Tag `step-10b`
+
+### 12.1 Reused Components & Explicit Non-Existence Checks
+- **Reused verbatim from repo:** `LatestFrameCapture`, `MediaPipeDetector` (+ optional `world_landmarks` extraction in `Detection` and `HandTracker.last_detection`), `InkSession`, `PenController`, `PinchTrigger`, `VectorCanvas`, `core.practice_curriculum.LETTER_EXERCISES` guides, and 10A `DatasetStorage` (strictly all dataset writes go through `DatasetStorage`).
+- **Step 9D Drills Check:** `step9d_drills_available()` verified `False` (`core/transit/` contains only `edge_trim.py`, `transit_classifier.py`, `transit_report.py`); T6 dot-to-dot (3 distances × 2 speeds) and word-gap drills implemented in `core/dataset/protocol.py` and `core/dataset/data/protocols.json`.
+
+### 12.2 Implemented Files & Features
+- **Bundled Word List & Coverage (`core/dataset/data/wordlist.json`, `core/dataset/wordlist.py`):**
+  - `977` unique alphabetic English lowercase words, `license = "not verified"` explicitly tagged.
+  - Measured coverage on bundled list: `26/26` letters (`a-z`), `517` words with `i`/`j`/`t` (`i=254`, `j=23`, `t=351`), `152` double-letter words, `336` descender words (`g,j,p,q,y`), and `30/30` target common English bigrams (`0` missing).
+- **Seeded Counterbalanced Protocols (`core/dataset/data/protocols.json`, `core/dataset/protocol.py`):**
+  - `PILOT` (`180` prompts): T1 `a-z` × 5 (`130`), `40` lifted words × 1, T6 (`6` dot-to-dot + `4` word-gap drills). **Live human duration: `NOT MEASURED`** (`~30 min` unvalidated estimate).
+  - `CORE` (`267` prompts): T1 `a-z` × 3 (`78`), T2 digits × 2 (`20`) + punctuation × 2 (`22`) + uppercase × 2 (`52`), T3 `40` lifted words, T4 `40` connected words (disjoint from T3), T5 `5` sentences, T6 (`10` transit drills). Disjoint per-session seeded word slicing verified (`0` overlap between `CORE` session 0 and session 1). **Live human duration: `NOT MEASURED`** (`~30–40 min` unvalidated estimate).
+  - Block condition tags assigned per block (`speed_tag` `slow/normal/fast`, `size_tag` `small/normal/large`, `distance_tag`, `lighting_tag`); pacing gates remain **`UNVALIDATED`** defaults (`block_length_s=120.0`, `rest_s=45.0`, `min_fps_gate=15.0`, `min_visible_hand_pct=90.0`, `idle_timeout_s=1.5`, `anchor_hold_seconds=3.0`).
+- **Non-Blocking Recorder (`core/dataset/recorder.py`):**
+  - Calibration anchor first (`3.0s` steady hold + 4 corner touches stored as `CalibrationAnchorSegment`).
+  - No per-sample `3-2-1` countdown: `HOLD_SPACE` starts on key down (`KEY_DOWN`) and ends on key up + `idle_timeout_s`; `PINCH` shows one `READY` cue + auto-start and derives pen state with `PenController` (`PEN_STATE_QUALITY = "DERIVED"`).
+  - Tracks `seconds_since_rest` on every frame (verified resetting to `0.0s` after block rest completes).
+  - Low FPS (`< min_fps_gate`) and low hand visibility (`< min_visible_hand_pct`) samples are explicitly flagged (`LOW_FPS` / `LOW_VISIBILITY`), retained cleanly (never silently dropped), and offer Redo or Keep & Confirm.
+  - Background `airwrite-dataset-writer` thread writes strictly via `DatasetStorage.save_session()` so tracking+render frame loop stays non-blocking (`Baseline 120-frame loop: median=0.140 ms, max=15.715 ms` vs `Collect active: median=0.207 ms, max=3.540 ms, max observe_frame=2.478 ms`).
+  - Resumable sessions via `DatasetRecorder.resume()` preserving prior saved samples and monotonic clock continuity across restarts.
+- **Collect Data UI & Gated Server Endpoints (`airwrite/web.py`, `airwrite/web.html`, `airwrite/tracker.py`, `core/calibration_errors.py`):**
+  - Added Group-C `collect_start`, `collect_resume`, `collect_confirm`, `collect_redo`, `collect_discard`, `collect_rest`, `collect_rest_done`, `collect_exit` enforcing active profile + stored consent (`CONSENT_REQUIRED`) + live camera (`CAMERA_NOT_LIVE`).
+
+### 12.3 Gate & Full Test Verification
+- **Changed Existing Tests:** None (`0` existing tests edited; `tests/airwrite/test_step9b_edge_trim.py` excluded with `--ignore` due to frozen Step 9 WIP import error).
+- **Commands:**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` *(outside sandbox because loopback `127.0.0.1` HTTP tests fail with `WinError 10013` inside Windows sandbox)*
+  - `node --test tests/test_wizard.js tests/test_typography.js`
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help` (exited `0`)
+- **Counts Reconciliation:**
+  - Previous total (`step-10a`): **165 pytest + 12 Node = 177 passed**.
+  - Added in `tests/test_step10b_recorder.py` (**+8 tests**):
+    1. `test_protocol_seeded_determinism_counterbalance_and_counts`
+    2. `test_word_list_coverage_report_matches_fixture`
+    3. `test_calibration_anchor_hold_space_and_pinch_modes`
+    4. `test_redo_discard_and_quality_flags_never_silently_dropped`
+    5. `test_resume_after_simulated_restart_keeps_samples`
+    6. `test_seconds_since_rest_resets_after_rest`
+    7. `test_collect_mode_blocked_without_consent_or_live_camera`
+    8. `test_tracking_and_rendering_never_block_on_dataset_and_no_frames_written`
+  - **Step 10B Final Total:** **173 pytest (`28.03s`) + 12 Node (`138.3 ms`) = 185 passed, 0 failed**.
+

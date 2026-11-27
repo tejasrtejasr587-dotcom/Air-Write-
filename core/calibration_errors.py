@@ -68,6 +68,9 @@ ERROR_HINTS: dict[str, str] = {
     "CONSENT_REQUIRED": (
         "Dataset collection is blocked until you review and accept the local dataset consent form."
     ),
+    "CAMERA_NOT_LIVE": (
+        "Start your camera and complete calibration before starting data collection."
+    ),
 }
 
 
