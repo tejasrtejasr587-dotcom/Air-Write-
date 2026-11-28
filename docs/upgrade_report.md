@@ -656,4 +656,33 @@ scripts/analyze_motion.py on real data, measured values with confidence interval
   - Added Node tests in [tests/test_studio_ui.js](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_studio_ui.js) (**+3 tests**): pause/resume wizard actions, `drawFingerOverlayCanvas`, and `renderFilmstripCards` + `computePinchMeterState`.
   - **Final Verified Total:** **187 pytest + 15 Node = 202 passed, 0 failed**.
 
+---
+## 15. Step 6B-1: Pure Rotation- & Mirror-Invariant Eraser Pose Classifier
+
+**Date:** November 28, 2026  
+**Branch / Base Commit:** `feature/step-6b` (branched from clean commit `4ca1eae` on `feature/step-10`, which landed the Studio upgrade and lock-removal changes; `tests/test_calibration_fsm_and_studio.py` + `tests/test_studio_ui.js` baseline: **189 pytest + 17 Node = 206 passed**) · Tag `step-6b-1`
+
+### 15.1 Audit Delta & Scope Constraints
+- **Untouched:** Step 9 (`core/transit/*`, tags `step-9a`, `step-9b`) and all existing test files (`0` existing tests edited).
+- **New Pure Classifier Module ([core/eraser_pose.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/eraser_pose.py)):**
+  - `classify_eraser_pose(landmarks21, handedness_unused, aspect, config=None) -> PoseResult{is_eraser, confidence, features, reason}`.
+  - Aspect-corrects 2D coordinates `(x * W/H, y)`, ignoring Z depth (monocular depth is unreliable) and deliberately ignoring handedness so mirrored/unmirrored and Left/Right hands match symmetrically.
+  - Normalized by `palm_scale = ||lm[9] - lm[0]||_2`: `finger_extended(f)` checks both `(d_tip - d_pip) / palm_scale >= ext_tip_pip_margin` and `PIP angle >= ext_pip_angle_deg`; requires index and middle extended, ring and little curled, and ignores thumb.
+  - Supports `pose_variant`: `TOGETHER` (default; distance between tips 8 and 12 `/ palm_scale <= together_max_tip_dist` and finger-direction angle `<= together_max_angle_deg`), `SPREAD`, and `EITHER`.
+- **Single UNVALIDATED Config Block ([airwrite/config.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/config.py)):**
+  - Added `eraser_enabled`, `eraser_pose_variant`, `eraser_ext_tip_pip_margin=0.25`, `eraser_ext_pip_angle_deg=145.0`, `eraser_curl_tip_pip_margin=0.12`, `eraser_curl_pip_angle_deg=135.0`, `eraser_together_max_tip_dist=0.35`, `eraser_together_max_angle_deg=22.0`, `eraser_spread_min_tip_dist=0.38`, `eraser_spread_min_angle_deg=18.0`, and `eraser_either_max_angle_deg=80.0` (all numeric defaults **UNVALIDATED** until Step 6B-6) validated via `eraser_pose_config_from_config(self)`.
+- **Real Hardware Pose Metrics:** **`NOT MEASURED`** (synthetic landmark stream gate only in 6B-1; hardware tuning & false-erase measurement belong to Step 6B-6).
+
+### 15.2 Gate & Full Test Verification
+- **Changed Existing Tests:** None (`0` existing tests modified; `tests/airwrite/test_step9b_edge_trim.py` excluded via `--ignore` because that frozen Step 9B file raises `ImportError: cannot import name 'TrimReason' from 'airwrite.pen_controller'` during collection).
+- **Commands:**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest tests/test_step6b1_pose.py -v` (`197 passed in 1.63s`)
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` *(executed outside sandbox with `BypassSandbox: true` because Windows sandbox blocks loopback `127.0.0.1` HTTP socket bindings in `WebRuntime` tests with `WinError 10013`)*
+  - `node --test tests/test_wizard.js tests/test_typography.js tests/test_studio_ui.js`
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help`
+- **Counts Reconciliation:**
+  - Previous baseline (`4ca1eae`): **189 pytest + 17 Node = 206 passed**.
+  - Added in [tests/test_step6b1_pose.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_step6b1_pose.py) (**+197 parameterized cases** across 5 test functions: `test_accepted_eraser_together_invariant_rotation_scale_hand_mirror`, `test_pose_variants_together_spread_either_and_config_block`, `test_rejected_distractor_poses`, `test_mirrored_unmirrored_handedness_and_z_invariance`, `test_invalid_landmarks_return_explicit_false_never_raise`).
+  - **Step 6B-1 Final Total:** **386 pytest + 17 Node = 403 passed, 0 failed**.
+
 

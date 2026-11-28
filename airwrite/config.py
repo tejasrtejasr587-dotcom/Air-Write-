@@ -46,6 +46,18 @@ class Config:
     non_active_opacity: float = 0.0
     cap_mode: bool = False
     cap_conf_threshold: float = 0.55  # UNVALIDATED
+    # Eraser Pose Classifier (all numeric defaults UNVALIDATED until measured in Step 6B-6)
+    eraser_enabled: bool = True
+    eraser_pose_variant: str = "TOGETHER"  # TOGETHER | SPREAD | EITHER
+    eraser_ext_tip_pip_margin: float = 0.25  # UNVALIDATED: (d_tip - d_pip) / palm_scale
+    eraser_ext_pip_angle_deg: float = 145.0  # UNVALIDATED: minimum PIP joint angle (deg)
+    eraser_curl_tip_pip_margin: float = 0.12  # UNVALIDATED: max (d_tip - d_pip) / palm_scale for curled finger
+    eraser_curl_pip_angle_deg: float = 135.0  # UNVALIDATED: max PIP angle (deg) for curled finger
+    eraser_together_max_tip_dist: float = 0.35  # UNVALIDATED: max ||tip8 - tip12|| / palm_scale
+    eraser_together_max_angle_deg: float = 22.0  # UNVALIDATED: max angle between index & middle dirs (deg)
+    eraser_spread_min_tip_dist: float = 0.38  # UNVALIDATED: min ||tip8 - tip12|| / palm_scale when SPREAD
+    eraser_spread_min_angle_deg: float = 18.0  # UNVALIDATED: min angle between index & middle dirs when SPREAD
+    eraser_either_max_angle_deg: float = 80.0  # UNVALIDATED: anatomical upper bound when EITHER
     settle_points: int = 2
     recovery_frames: int = 3
     reach_box: tuple[float, float, float, float] = (0.15, 0.15, 0.85, 0.85)
@@ -138,6 +150,9 @@ class Config:
             raise ValueError("Invalid overlay tip_radius, bone_thickness, or trail_length")
         if not 0.0 <= float(self.non_active_opacity) <= 1.0 or not 0.0 < float(self.cap_conf_threshold) <= 1.0:
             raise ValueError("Invalid non_active_opacity or cap_conf_threshold")
+        from core.eraser_pose import eraser_pose_config_from_config
+
+        eraser_pose_config_from_config(self)
         if self.preferred_handedness not in (None, "Auto", "Left", "Right"):
             raise ValueError("preferred_handedness must be Left, Right, Auto or null")
         if not 0 < self.pinch_on < self.pinch_off:
