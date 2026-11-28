@@ -608,4 +608,52 @@ scripts/analyze_motion.py on real data, measured values with confidence interval
     5. `test_dashboard_and_cli_match_independent_fixture`
   - **Step 10C Final Total:** **178 pytest (`43.30s`) + 12 Node (`290.0656 ms`) = 190 passed, 0 failed**.
 
+## 14. Studio Upgrade: Resumable Calibration FSM, Finger-Only Color Isolation & Multi-Sample Customizable Data Studio
+
+**Date:** November 27, 2026  
+**Branch / Base Tag:** `feature/step-10` (working tree atop `step-10c`, commit `4ed518b`; **pending live webcam confirmation before commit/tag**)
+
+### 14.1 Audit Summary & Scope Constraints
+- Audited before editing: `core/calibration_wizard.py` (`CalState`, `CalStep`, `CalibrationStateMachine`), `airwrite/wizard.js` (`CalibrationWizardController`, `CalibrationWizardUI`), `airwrite/wizard.css`, `airwrite/config.py`, `airwrite/tracker.py`, `airwrite/session.py`, `core/personalization.py`, `core/profile_storage.py`, `core/dataset/*`, `airwrite/web.py`, and `airwrite/web.html`.
+- **Untouched:** Step 9 (`core/transit/*`, tags `step-9a`, `step-9b`) and all existing test files (`0` existing tests modified).
+- **Privacy Invariant:** Dataset storage continues storing landmarks, timestamps, events, and metadata only (never camera frames, thumbnails, or video). Live tracking/rendering loops never block on disk I/O.
+
+### 14.2 Implemented Upgrades (Parts 1–4)
+1. **Resumable Calibration FSM (`core/calibration_wizard.py`, `airwrite/web.py`, `airwrite/wizard.js`, `airwrite/wizard.css`, `airwrite/web.html`):**
+   - Extended `CalState` with `PAUSED`, explicit transition table `ALLOWED_TRANSITIONS`, `fsm_state` (`IDLE`, `STARTING_CAM`, `RUNNING`, `PAUSED`, `COMPLETED`, `FAILED`), idempotent `pause()`, `resume(settle_seconds=0.4)` (`UNVALIDATED`), and `begin_camera_reconnect()`.
+   - Pause keeps live camera preview active, preserves completed steps (`ACQUIRE` / `HOLD` / `REACH`), and clears only partial in-progress hold dwell (`hold_start = None`).
+   - Added idempotent `WebRuntime._ensure_camera_running_locked(mode)` so resuming with an active capture reuses the open hardware handle (`reused_camera=True`), while resuming after a simulated camera drop automatically reconnects and restores the exact paused step.
+   - Updated `CalibrationWizardController` and wizard UI with `Pause Calibration`, `Resume Calibration`, and `Restart Calibration`.
+2. **Finger-Only Color Mode & Colored-Cap ROI Assist (`core/finger_overlay.py`, `airwrite/web.py`, `airwrite/studio_ui.js`):**
+   - Added `OverlayMode` (`FINGER_ONLY`, `TIP_ONLY`, `MULTI_COLOR_FINGERS`, `FULL_SKELETON`), `FINGER_CHAINS`, `validate_hex_color`, `FingerStyleConfig`, dynamic state rings (`HOVER`, `WRITING`, `PAUSED`/`TRANSIT`, `TRACKING_LOST`), `infer_pointing_finger`, `calibrate_cap_color`, `detect_colored_cap_roi`, `fuse_tip_with_cap`, and `build_finger_overlay`.
+   - `FINGER_ONLY` isolates the active 4-joint chain (`3` segments, `4` joints) visually while full 21-landmark detection `(T, 21, 3)` remains intact internally and in dataset storage.
+   - Added opt-in colored-cap calibration (`cap_pick_color`) and palm-scaled ROI HSV+Lab detection with automatic MediaPipe fallback (`source: "cap" | "mediapipe"`).
+3. **Multi-Sample Customizable Data Studio (`core/dataset/config.py`, `core/dataset/schema.py`, `core/dataset/recorder.py`, `airwrite/web.py`, `airwrite/studio_ui.js`, `airwrite/web.html`):**
+   - Added `stay_on_target`, optional `target_reps` (`1..100` or unlimited `∞`), `TOGGLE_SPACE` (`EXACT`), `pre_roll_s` (`0.0s` default `UNVALIDATED`, configurable), `guide_mode` (`ghost` | `baseline` | `none`), `variation_nudge` (`condition_tags`), `set_custom_target`, `repeat_current_target` (`+ Another Sample of This`), `sample_id`-targeted `redo_sample`/`discard_sample` logging immutable `REDO`/`DISCARD` events, and landmark-only SVG vector filmstrip with Replay / Redo (`R`) / Discard (`D`).
+4. **Profile Customization & Mid-Stroke Safety (`airwrite/config.py`, `airwrite/tracker.py`, `airwrite/session.py`, `core/personalization.py`, `core/profile_storage.py`, `airwrite/web.py`):**
+   - Persisted hand preference (`Right`/`Left`/`Auto`), `mirror_state`, 5-finger visual selection + pointing detector (`track_selected_finger`), overlay style & hex color, `pinch_pair` + live pinch meter + hysteresis, and timing bounds (`UNVALIDATED`: `idle_timeout_s=1.5`, `pre_roll_s=0.0`, `block_length_s=120.0`, `rest_s=45.0`, `min_fps_gate=15.0`, `min_visible_hand_pct=90.0`, `pinch_on=0.28`, `pinch_off=0.38`, `tip_radius=10`, `bone_thickness=3`, `trail_length=16`, `cap_conf_threshold=0.55`).
+   - Mid-stroke settings changes cleanly call `session.interrupt()`, clear trigger state, reset One-Euro filter, and clear live trail so zero bridge lines form, while snapshotting active pipeline settings into `pipeline_snapshot` per dataset session.
+   - Live physical webcam FPS/latency, real cap tracking accuracy, and hardware resume behavior remain **`NOT MEASURED`** pending interactive confirmation.
+
+### 14.3 Verification Gate & Counts Reconciliation
+- **Changed Existing Tests:** None (`0` existing tests edited; `tests/airwrite/test_step9b_edge_trim.py` excluded via `--ignore` per repo baseline due to frozen Step 9 WIP import error).
+- **Commands Executed After Final Code Edit:**
+  - `node --test tests/test_wizard.js tests/test_typography.js tests/test_studio_ui.js` (`15 passed, 0 failed`, `185.3308 ms`)
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` *(executed outside Windows sandbox with `BypassSandbox: true` because loopback `127.0.0.1` HTTP tests fail inside sandbox with `WinError 10013`)* -> **`187 passed in 35.50s`**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help` (exited `0`)
+- **Counts Reconciliation:**
+  - Baseline (`step-10c`): **178 pytest + 12 Node = 190 passed**.
+  - Added Python tests in [tests/test_calibration_fsm_and_studio.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_calibration_fsm_and_studio.py) (**+9 tests**):
+    1. `test_calibration_fsm_pause_resume_preserves_completed_steps_and_discards_partial_hold`
+    2. `test_calibration_http_pause_resume_reuses_live_camera_and_reconnects_on_drop`
+    3. `test_calibration_pause_cancel_restart_never_deadlocks`
+    4. `test_finger_only_isolates_4_joint_chain_all_fingers_while_dataset_keeps_21_landmarks`
+    5. `test_indicator_style_and_pointing_finger_detection`
+    6. `test_colored_cap_roi_calibration_fusion_and_fallback`
+    7. `test_studio_stay_on_target_5x_toggle_space_preroll_and_filmstrip_revisions`
+    8. `test_studio_customization_mid_stroke_interrupt_prevents_bridge_and_persists_profile`
+    9. `test_studio_ui_js_route_served_over_http`
+  - Added Node tests in [tests/test_studio_ui.js](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_studio_ui.js) (**+3 tests**): pause/resume wizard actions, `drawFingerOverlayCanvas`, and `renderFilmstripCards` + `computePinchMeterState`.
+  - **Final Verified Total:** **187 pytest + 15 Node = 202 passed, 0 failed**.
+
 

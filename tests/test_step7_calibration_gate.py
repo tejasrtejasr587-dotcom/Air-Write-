@@ -32,38 +32,39 @@ def empty_lib(tmp_path):
 
 
 def test_gate_state_no_profile_blocks_endpoints(empty_lib):
-    """When no profile exists, gate is NO_PROFILE and drawing endpoints return HTTP 423."""
+    """When no profile exists, board/ink endpoints remain UNLOCKED (HTTP 200) and profile_create works."""
     runtime = WebRuntime(Config(), profile_library=empty_lib)
     server = make_server(runtime, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_port}"
     try:
-        # Check /api/state reflects NO_PROFILE
+        # Check /api/state reflects UNLOCKED READY with DEFAULT level
         with urlopen(f"{base_url}/api/state", timeout=3) as res:
             data = json.load(res)
-            assert data["gate"]["state"] == "NO_PROFILE"
-            assert "create_profile" in data["gate"]["missing_steps"]
+            assert data["board_unlocked"] is True
+            assert data["can_open_board"] is True
+            assert data["camera_allowed"] is True
+            assert data["calibration_required"] is False
+            assert data["gate"]["state"] == "READY"
+            assert data["gate"]["status"] == "UNLOCKED"
+            assert data["gate"]["board_unlocked"] is True
+            assert data["gate"]["missing_steps"] == []
 
-        # GET /api/ink.png must return HTTP 423 Locked
-        with pytest.raises(HTTPError) as exc_info:
-            urlopen(f"{base_url}/api/ink.png", timeout=3)
-        assert exc_info.value.code == 423
-        body = json.loads(exc_info.value.read().decode())
-        assert body["state"] == "NO_PROFILE"
-        assert "create_profile" in body["missing_steps"]
+        # GET /api/ink.png returns HTTP 200 PNG without calibration
+        with urlopen(f"{base_url}/api/ink.png", timeout=3) as res:
+            assert res.status == 200
+            assert res.read().startswith(b"\x89PNG")
 
-        # POST /api/command with action="start" must return HTTP 423
-        cmd = json.dumps({"action": "start", "client": "test_client"}).encode()
-        req = Request(f"{base_url}/api/command", data=cmd,
-                      headers={"X-Airwrite": "1", "Content-Type": "application/json"})
-        with pytest.raises(HTTPError) as exc_info:
-            urlopen(req, timeout=3)
-        assert exc_info.value.code == 423
-        body = json.loads(exc_info.value.read().decode())
-        assert body["state"] == "NO_PROFILE"
+        # POST /api/command whiteboard action="clear" succeeds without profile or calibration
+        clr_cmd = json.dumps({"action": "clear", "client": "test_client"}).encode()
+        clr_req = Request(f"{base_url}/api/command", data=clr_cmd,
+                          headers={"X-Airwrite": "1", "Content-Type": "application/json"})
+        with urlopen(clr_req, timeout=3) as res:
+            assert res.status == 200
+            assert json.load(res)["ok"] is True
 
-        # POST /api/command with action="profile_create" must NOT be blocked (HTTP 200)
+        # POST /api/command with action="profile_create" succeeds (HTTP 200)
         create_cmd = json.dumps({"action": "profile_create", "client": "test_client", "name": "Alice"}).encode()
         create_req = Request(f"{base_url}/api/command", data=create_cmd,
                              headers={"X-Airwrite": "1", "Content-Type": "application/json"})
@@ -77,10 +78,10 @@ def test_gate_state_no_profile_blocks_endpoints(empty_lib):
         thread.join(timeout=2)
 
 
-def test_gate_state_needs_short_cal_blocks_endpoints(empty_lib):
-    """When a profile exists without calibration, gate is NEEDS_SHORT_CAL and endpoints return HTTP 423."""
-    entry = empty_lib.create("Bob")
-    runtime = WebRuntime(Config(), profile_library=empty_lib)
+def test_gate_state_needs_short_cal_blocks_endpoints(empty_lib, tmp_path):
+    """When a profile exists without calibration, board and endpoints remain UNLOCKED (HTTP 200)."""
+    empty_lib.create("Bob")
+    runtime = WebRuntime(Config(output=str(tmp_path / "ink.png")), profile_library=empty_lib)
     server = make_server(runtime, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -88,24 +89,23 @@ def test_gate_state_needs_short_cal_blocks_endpoints(empty_lib):
     try:
         with urlopen(f"{base_url}/api/state", timeout=3) as res:
             data = json.load(res)
-            assert data["gate"]["state"] == "NEEDS_SHORT_CAL"
-            assert "S0" in data["gate"]["missing_steps"]
+            assert data["gate"]["state"] == "READY"
+            assert data["gate"]["board_unlocked"] is True
+            assert data["gate"]["calibration_level"] == "NONE"
+            assert data["gate"]["missing_steps"] == []
 
-        # GET /api/ink.png returns 423
-        with pytest.raises(HTTPError) as exc_info:
-            urlopen(f"{base_url}/api/ink.png", timeout=3)
-        assert exc_info.value.code == 423
-        body = json.loads(exc_info.value.read().decode())
-        assert body["state"] == "NEEDS_SHORT_CAL"
-        assert body["missing_steps"] == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
+        # GET /api/ink.png returns 200 without calibration
+        with urlopen(f"{base_url}/api/ink.png", timeout=3) as res:
+            assert res.status == 200
+            assert res.read().startswith(b"\x89PNG")
 
-        # POST /api/command action="save" returns 423
+        # POST /api/command action="save" succeeds without calibration
         cmd = json.dumps({"action": "save", "client": "test_client"}).encode()
         req = Request(f"{base_url}/api/command", data=cmd,
                       headers={"X-Airwrite": "1", "Content-Type": "application/json"})
-        with pytest.raises(HTTPError) as exc_info:
-            urlopen(req, timeout=3)
-        assert exc_info.value.code == 423
+        with urlopen(req, timeout=3) as res:
+            assert res.status == 200
+            assert json.load(res)["ok"] is True
     finally:
         server.shutdown()
         server.server_close()
@@ -155,7 +155,7 @@ def test_short_cal_unlocks_ready(empty_lib):
 
 
 def test_fingerprint_mismatch_marks_stale_and_locks(empty_lib):
-    """Changing camera or resolution creates a fingerprint mismatch, marking calibration STALE and locking."""
+    """Changing camera or resolution sets advisory stale=True while keeping board UNLOCKED."""
     entry = empty_lib.create("Dave")
     folder = empty_lib.folder(entry["id"])
     prof = ProfileStorage(folder / PROFILE_FILENAME).load()
@@ -167,24 +167,21 @@ def test_fingerprint_mismatch_marks_stale_and_locks(empty_lib):
     })
     ProfileStorage(folder / PROFILE_FILENAME).save(prof)
 
-    # Runtime with camera width changed to 1280 (mismatch!)
+    # Runtime with camera width changed to 1280 -> advisory stale=True, board stays UNLOCKED
     runtime = WebRuntime(Config(camera_width=1280), profile_library=empty_lib)
     gate = runtime.gate_info
-    assert gate["state"] == "NEEDS_SHORT_CAL"
+    assert gate["state"] == "READY"
+    assert gate["board_unlocked"] is True
     assert gate["stale"] is True
-    assert "recalibration_fingerprint_mismatch" in gate["missing_steps"]
 
     server = make_server(runtime, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_port}"
     try:
-        with pytest.raises(HTTPError) as exc_info:
-            urlopen(f"{base_url}/api/ink.png", timeout=3)
-        assert exc_info.value.code == 423
-        body = json.loads(exc_info.value.read().decode())
-        assert body["stale"] is True
-        assert "recalibration_fingerprint_mismatch" in body["missing_steps"]
+        with urlopen(f"{base_url}/api/ink.png", timeout=3) as res:
+            assert res.status == 200
+            assert res.read().startswith(b"\x89PNG")
     finally:
         server.shutdown()
         server.server_close()

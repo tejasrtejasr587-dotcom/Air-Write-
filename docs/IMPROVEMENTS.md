@@ -49,3 +49,4 @@ Save versioned profiles with camera resolution, coordinate convention, reach box
 Run a real-camera benchmark on the user's machine with representative short and long writing sessions. Record capture/inference/display rates separately, capture-to-ink latency, dropped/stale frames, CPU use, and memory growth. Include native and localhost modes, long strokes, calibration, undo/redo, and multiple browser clients. Target 30 FPS and report observed results and conditions; no real-camera performance benchmark is established by this audit.
 
 Keep anti-bridge tests as a release requirement: loss or overlap must end the stroke, filtering must reset on loss or release, and re-entry with a held trigger must never draw a connecting line.
+  

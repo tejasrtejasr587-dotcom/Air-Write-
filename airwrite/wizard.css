@@ -67,6 +67,12 @@
   color: #285f4e;
   border-color: #b7d5c2;
 }
+.wizard-step.paused {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+  font-weight: 600;
+}
 .wizard-scope-note {
   font-size: 11px;
   color: #6b7a72;
@@ -131,6 +137,16 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+}
+.wizard-apply-error {
+  color: #9e4536;
+  background: #faefeb;
+  border: 1px solid #f2d2ca;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
 }
 .wizard-spinner {
   display: inline-block;

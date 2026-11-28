@@ -95,7 +95,8 @@ class ProfileLibrary:
         
         pen_trigger = kwargs.get("pen_trigger", kwargs.get("trigger_mode", "space"))
         preferred_pen_finger = kwargs.get("preferred_pen_finger", "index")
-        if pen_trigger == "pinch" and preferred_pen_finger in ("thumb", "index"):
+        pinch_pair = tuple(kwargs.get("pinch_pair", ("thumb", "index")))
+        if pen_trigger == "pinch" and preferred_pen_finger in pinch_pair:
             raise ValueError("Pinch trigger conflicts with pen finger (thumb or index)")
 
         profile_id = uuid4().hex

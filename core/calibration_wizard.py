@@ -25,9 +25,54 @@ class CalState(str, Enum):
     STARTING_CAMERA = "STARTING_CAMERA"
     WAITING_FIRST_FRAME = "WAITING_FIRST_FRAME"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
     COMPLETE = "COMPLETE"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+
+
+ALLOWED_TRANSITIONS: dict[CalState, frozenset[CalState]] = {
+    CalState.IDLE: frozenset({CalState.IDLE, CalState.STARTING_CAMERA, CalState.FAILED}),
+    CalState.STARTING_CAMERA: frozenset({
+        CalState.STARTING_CAMERA,
+        CalState.WAITING_FIRST_FRAME,
+        CalState.RUNNING,
+        CalState.PAUSED,
+        CalState.FAILED,
+        CalState.IDLE,
+    }),
+    CalState.WAITING_FIRST_FRAME: frozenset({
+        CalState.WAITING_FIRST_FRAME,
+        CalState.RUNNING,
+        CalState.PAUSED,
+        CalState.FAILED,
+        CalState.IDLE,
+    }),
+    CalState.RUNNING: frozenset({
+        CalState.RUNNING,
+        CalState.PAUSED,
+        CalState.COMPLETE,
+        CalState.FAILED,
+        CalState.IDLE,
+        CalState.STARTING_CAMERA,
+    }),
+    CalState.PAUSED: frozenset({
+        CalState.PAUSED,
+        CalState.RUNNING,
+        CalState.STARTING_CAMERA,
+        CalState.FAILED,
+        CalState.IDLE,
+    }),
+    CalState.COMPLETE: frozenset({
+        CalState.COMPLETE,
+        CalState.RUNNING,
+        CalState.STARTING_CAMERA,
+        CalState.IDLE,
+        CalState.FAILED,
+    }),
+    CalState.FAILED: frozenset({CalState.FAILED, CalState.STARTING_CAMERA, CalState.IDLE}),
+    CalState.CANCELLED: frozenset({CalState.IDLE, CalState.STARTING_CAMERA}),
+}
 
 
 class CalStep(str, Enum):
@@ -65,6 +110,26 @@ class CalibrationStateMachine:
         self._valid_window: deque[bool] = deque(maxlen=30)
         self.palm_scale: float = 0.0
         self.brightness: float | None = None
+        self.resume_settle_s: float = 0.4  # UNVALIDATED post-resume settle window
+        self._paused_step: CalStep | None = None
+        self._resume_from_pause: bool = False
+        self._resume_settle_start: float | None = None
+        self._first_resume_track_ts: float | None = None
+
+    @property
+    def fsm_state(self) -> str:
+        """Canonical 6-state view (STARTING_CAM/COMPLETED normalized for consumers)."""
+        if self.state in (CalState.STARTING_CAMERA, CalState.WAITING_FIRST_FRAME):
+            return "STARTING_CAM"
+        if self.state == CalState.COMPLETE:
+            return "COMPLETED"
+        return self.state.value
+
+    def _transition(self, target: CalState) -> None:
+        allowed = ALLOWED_TRANSITIONS.get(self.state, frozenset())
+        if target not in allowed:
+            raise ValueError(f"INVALID_TRANSITION: {self.state.value} -> {target.value}")
+        self.state = target
 
     def _record_state(self, label: str) -> None:
         self.history.append(label)
@@ -77,34 +142,123 @@ class CalibrationStateMachine:
         self.result = None
         self._valid_window.clear()
         self.palm_scale = 0.0
+        self._paused_step = None
+        self._resume_from_pause = False
+        self._resume_settle_start = None
+        self._first_resume_track_ts = None
 
-    def begin(self) -> dict:
-        """Start calibration from IDLE/FAILED/COMPLETE; idempotent during camera startup."""
+    def begin(self, now: float | None = None) -> dict:
+        """Start calibration from IDLE/FAILED/COMPLETE, or resume if PAUSED; idempotent when active."""
+        if self.state == CalState.PAUSED:
+            return self.resume(now=now)
         if self.state == CalState.STARTING_CAMERA:
             return {"ok": True, "idempotent": True, "state": self.state.value}
         if self.state in (CalState.WAITING_FIRST_FRAME, CalState.RUNNING):
             return {"ok": True, "idempotent": True, "state": self.state.value}
+        self._transition(CalState.STARTING_CAMERA)
         self.session_id += 1
         self._reset_session()
-        self.state = CalState.STARTING_CAMERA
         self.step = None
         self.last_outcome = None
-        self.phase_started_at = self.clock()
+        self.phase_started_at = self.clock() if now is None else float(now)
         self._record_state("STARTING_CAMERA")
         logger.info("calibration begin session=%s -> STARTING_CAMERA", self.session_id)
         return {"ok": True, "idempotent": False, "state": self.state.value}
 
-    def retry(self) -> dict:
-        """Restart calibration cleanly after failure, completion, or interruption."""
+    def retry(self, now: float | None = None) -> dict:
+        """Restart calibration cleanly after failure, completion, pause, or interruption."""
         self.session_id += 1
         self._reset_session()
-        self.state = CalState.STARTING_CAMERA
+        self._transition(CalState.STARTING_CAMERA)
         self.step = None
         self.last_outcome = None
-        self.phase_started_at = self.clock()
+        self.phase_started_at = self.clock() if now is None else float(now)
         self._record_state("RETRY->STARTING_CAMERA")
         logger.info("calibration retry session=%s -> STARTING_CAMERA", self.session_id)
         return {"ok": True, "state": self.state.value}
+
+    def pause(self) -> dict:
+        """Pause calibration without closing camera; preserve completed steps, drop partial hold dwell."""
+        if self.state == CalState.PAUSED:
+            return {
+                "ok": True,
+                "idempotent": True,
+                "state": self.state.value,
+                "step": self.step.value if self.step else None,
+            }
+        if self.state not in (CalState.RUNNING, CalState.STARTING_CAMERA, CalState.WAITING_FIRST_FRAME):
+            raise ValueError(f"INVALID_STATE: Cannot pause calibration from state {self.state.value}.")
+        paused_step = self.step or CalStep.ACQUIRE
+        if paused_step == CalStep.HOLD and self.wizard.jitter is None:
+            # Discard partial in-progress dwell while preserving completed ACQUIRE step.
+            self.wizard.reset_hold("Calibration paused during hold. Click Resume Calibration to continue.")
+        elif paused_step == CalStep.REACH:
+            self.wizard.message = (
+                f"Calibration paused during reach trace ({self.wizard.trace_count} samples kept). "
+                "Click Resume Calibration to continue."
+            )
+        else:
+            self.wizard.message = "Calibration paused. Click Resume Calibration to continue."
+        self._paused_step = paused_step
+        self.step = paused_step
+        self._resume_from_pause = False
+        self._resume_settle_start = None
+        self._first_resume_track_ts = None
+        self.phase_started_at = None
+        self._transition(CalState.PAUSED)
+        self._record_state(f"PAUSED:{paused_step.value}")
+        logger.info("calibration paused session=%s step=%s", self.session_id, paused_step.value)
+        return {"ok": True, "idempotent": False, "state": self.state.value, "step": paused_step.value}
+
+    def begin_camera_reconnect(self, now: float | None = None) -> dict:
+        """Reconnect camera cleanly while keeping PAUSED step and completed progress intact."""
+        if self.state != CalState.PAUSED:
+            raise ValueError("INVALID_STATE: Camera reconnect from pause requires PAUSED state.")
+        self._resume_from_pause = True
+        self._transition(CalState.STARTING_CAMERA)
+        self.phase_started_at = self.clock() if now is None else float(now)
+        self._record_state("RECONNECT->STARTING_CAMERA")
+        return {"ok": True, "reconnecting": True, "state": self.state.value, "step": self._paused_step.value if self._paused_step else None}
+
+    def resume(self, now: float | None = None, *, settle_seconds: float | None = None) -> dict:
+        """Resume calibration on the exact paused step with a fresh settle window."""
+        if self.state == CalState.RUNNING:
+            return {
+                "ok": True,
+                "idempotent": True,
+                "state": self.state.value,
+                "step": self.step.value if self.step else None,
+            }
+        if self.state != CalState.PAUSED:
+            raise ValueError(f"INVALID_STATE: Cannot resume calibration from state {self.state.value}.")
+        t = float(self.clock() if now is None else now)
+        settle = self.resume_settle_s if settle_seconds is None else max(0.0, float(settle_seconds))
+        target_step = self._paused_step or self.step or CalStep.ACQUIRE
+        step_map = {
+            CalStep.ACQUIRE: CalibrationStep.ACQUIRE,
+            CalStep.HOLD: CalibrationStep.HOLD,
+            CalStep.REACH: CalibrationStep.REACH,
+        }
+        if target_step in step_map:
+            self.wizard.step = step_map[target_step]
+        self.wizard.last_timestamp = None
+        self.step = target_step
+        self._resume_from_pause = False
+        self._first_resume_track_ts = None
+        self._resume_settle_start = t if settle > 0 else None
+        self.resume_settle_s = settle
+        self.phase_started_at = None
+        self._transition(CalState.RUNNING)
+        self.wizard.message = f"Resumed step {target_step.value.lower()} — settling ({settle:.1f}s)..."
+        self._record_state(f"RESUME->{target_step.value}")
+        logger.info("calibration resumed session=%s step=%s settle=%.2fs", self.session_id, target_step.value, settle)
+        return {
+            "ok": True,
+            "idempotent": False,
+            "state": self.state.value,
+            "step": target_step.value,
+            "settle_seconds": settle,
+        }
 
     def cancel(self) -> dict:
         """Always succeeds; releases active run and returns to IDLE."""
@@ -121,18 +275,22 @@ class CalibrationStateMachine:
     def on_camera_opened(self) -> None:
         """Transition STARTING_CAMERA -> WAITING_FIRST_FRAME once device opens."""
         if self.state == CalState.STARTING_CAMERA:
-            self.state = CalState.WAITING_FIRST_FRAME
+            self._transition(CalState.WAITING_FIRST_FRAME)
             self.phase_started_at = self.clock()
             self._record_state("WAITING_FIRST_FRAME")
             logger.info("calibration session=%s -> WAITING_FIRST_FRAME", self.session_id)
 
     def on_first_frame(self, brightness: float | None = None) -> None:
-        """Transition WAITING_FIRST_FRAME -> RUNNING(ACQUIRE) when raw frames arrive."""
+        """Transition WAITING_FIRST_FRAME -> RUNNING (Step 1 or resumed paused step)."""
         if brightness is not None:
             self.brightness = brightness
         if self.state in (CalState.STARTING_CAMERA, CalState.WAITING_FIRST_FRAME):
+            if self._resume_from_pause:
+                self.state = CalState.PAUSED
+                self.resume()
+                return
             self.wizard = CalibrationWizard(self.config)
-            self.state = CalState.RUNNING
+            self._transition(CalState.RUNNING)
             self.step = CalStep.ACQUIRE
             self.phase_started_at = self.clock()
             self._record_state("RUNNING:ACQUIRE")
@@ -143,6 +301,9 @@ class CalibrationStateMachine:
         self.state = CalState.FAILED
         self.step = None
         self.phase_started_at = None
+        self._resume_from_pause = False
+        self._resume_settle_start = None
+        self._first_resume_track_ts = None
         self.error = error_payload(code, detail)
         self._record_state(f"FAILED:{self.error['code']}")
         logger.warning("calibration failed code=%s hint=%s detail=%s",
@@ -182,11 +343,26 @@ class CalibrationStateMachine:
         if brightness is not None:
             self.brightness = brightness
         self._valid_window.append(bool(track.valid))
-        self.palm_scale = float(track.palm_scale) if track.valid else 0.0
+        if track.valid and float(track.palm_scale) > 0.0:
+            self.palm_scale = float(track.palm_scale)
         if self.state == CalState.WAITING_FIRST_FRAME:
             self.on_first_frame(brightness=brightness)
         if self.state != CalState.RUNNING:
             return
+        if self._resume_settle_start is not None:
+            now_clk = float(self.clock())
+            clk_elapsed = now_clk - self._resume_settle_start
+            track_elapsed = 0.0
+            if np.isfinite(track.timestamp):
+                if self._first_resume_track_ts is None:
+                    self._first_resume_track_ts = float(track.timestamp)
+                track_elapsed = float(track.timestamp) - self._first_resume_track_ts
+                self.wizard.last_timestamp = track.timestamp
+            if max(clk_elapsed, track_elapsed) + 1e-9 < self.resume_settle_s:
+                return
+            self._resume_settle_start = None
+            self._first_resume_track_ts = None
+            self.wizard.last_timestamp = None
         if self.step not in (CalStep.ACQUIRE, CalStep.HOLD, CalStep.REACH):
             return
         self.wizard.update(track)
@@ -244,6 +420,7 @@ class CalibrationStateMachine:
                 "rms_jitter": float(self.wizard.jitter),
                 "rms_x": float(self.wizard.rms_xy[0]) if self.wizard.rms_xy is not None else None,
                 "rms_y": float(self.wizard.rms_xy[1]) if self.wizard.rms_xy is not None else None,
+                "palm_scale": float(self.palm_scale),
                 "hold_duration_seconds": float(self.wizard.hold_duration or 0.0),
                 "sample_count": len(self.wizard.samples),
                 "trace_count": int(self.wizard.trace_count),
@@ -254,6 +431,7 @@ class CalibrationStateMachine:
             }
             self.state = CalState.COMPLETE
             self.step = CalStep.COMPLETE
+            self.wizard.message = self._instruction_text({"state": "NEEDS_SHORT_CAL"})
             self._record_state("COMPLETE")
             logger.info("calibration session=%s -> COMPLETE (jitter=%.6f, reach=%s)",
                         self.session_id, self.result["rms_jitter"], self.result["reach_box"])
@@ -294,11 +472,13 @@ class CalibrationStateMachine:
         """Build persisted short_calibration metadata record without mutating state yet."""
         if self.state != CalState.COMPLETE or self.result is None:
             raise ValueError("APPLY_NOT_READY: Complete all calibration steps before applying.")
+        palm_val = float(self.result.get("palm_scale", self.palm_scale))
         applied_parameters = {
             "reach_box": list(self.result["reach_box"]),
             "min_cutoff": float(self.result["min_cutoff"]),
             "beta": float(self.result["beta"]),
             "d_cutoff": float(self.result["d_cutoff"]),
+            "palm_scale": palm_val,
             "trigger_mode": self.config.trigger_mode,
             "pen_finger": self.config.pen_finger,
             "coordinate_space": self.config.coordinate_space,
@@ -315,11 +495,16 @@ class CalibrationStateMachine:
             "passed": True,
             "timestamp": float(wall_timestamp),
             "fingerprint": fp_copy,
+            "rms_jitter": float(self.result["rms_jitter"]),
+            "reach_box": list(self.result["reach_box"]),
+            "min_cutoff": float(self.result["min_cutoff"]),
+            "palm_scale": palm_val,
             "per_step_metrics": {
                 "hold": {
                     "rms_jitter": self.result["rms_jitter"],
                     "rms_x": self.result["rms_x"],
                     "rms_y": self.result["rms_y"],
+                    "palm_scale": palm_val,
                     "sample_count": self.result["sample_count"],
                     "hold_duration_seconds": self.result["hold_duration_seconds"],
                 },
@@ -339,6 +524,7 @@ class CalibrationStateMachine:
         self.state = CalState.IDLE
         self.step = None
         self.phase_started_at = None
+        self.wizard.message = "Basic calibration applied. Writing board unlocked."
         self._record_state("APPLIED->IDLE")
 
     @property
@@ -372,10 +558,12 @@ class CalibrationStateMachine:
         cur_idx = order.index(self.step) if self.step in order else (-1 if self.state != CalState.COMPLETE else len(order))
         out = []
         for idx, (s, label) in enumerate(BASIC_STEPS):
-            if self.state == CalState.COMPLETE:
+            if self.state == CalState.COMPLETE or (self.state == CalState.IDLE and self.last_outcome == "APPLIED"):
                 status = "done"
-            elif self.state == CalState.RUNNING and idx < cur_idx:
+            elif self.state in (CalState.RUNNING, CalState.PAUSED) and idx < cur_idx:
                 status = "done"
+            elif self.state == CalState.PAUSED and idx == cur_idx:
+                status = "paused"
             elif self.state == CalState.RUNNING and idx == cur_idx:
                 status = "active"
             else:
@@ -387,44 +575,50 @@ class CalibrationStateMachine:
         if self.state == CalState.IDLE:
             return {"action": "begin", "label": "Start Calibration", "enabled": True}, ["begin", "cancel"]
         if self.state == CalState.STARTING_CAMERA:
-            return {"action": "begin", "label": "Starting camera...", "enabled": False, "pending": True}, ["cancel"]
+            return {"action": "begin", "label": "Starting camera...", "enabled": False, "pending": True}, ["pause", "cancel"]
         if self.state == CalState.WAITING_FIRST_FRAME:
-            return {"action": "begin", "label": "Waiting for first frame...", "enabled": False, "pending": True}, ["cancel"]
+            return {"action": "begin", "label": "Waiting for first frame...", "enabled": False, "pending": True}, ["pause", "cancel"]
+        if self.state == CalState.PAUSED:
+            return {"action": "resume", "label": "Resume Calibration", "enabled": True}, ["resume", "retry", "cancel"]
         if self.state == CalState.FAILED:
             return {"action": "retry", "label": "Retry", "enabled": True}, ["retry", "cancel"]
         if self.state == CalState.COMPLETE:
             return {"action": "apply", "label": "Apply Calibration", "enabled": True}, ["apply", "back", "retry", "cancel"]
         # RUNNING
         if self.step == CalStep.ACQUIRE:
-            return {"action": "next", "label": "Place fingertip in green guide", "enabled": False}, ["cancel"]
+            return {"action": "next", "label": "Place fingertip in green guide", "enabled": False}, ["pause", "cancel"]
         if self.step == CalStep.HOLD:
-            return {"action": "next", "label": f"Hold steady ({self.countdown_s:.1f}s)", "enabled": False}, ["back", "cancel"]
+            return {"action": "next", "label": f"Hold steady ({self.countdown_s:.1f}s)", "enabled": False}, ["pause", "back", "cancel"]
         if self.step == CalStep.REACH:
             passed, _, _ = self._reach_status()
-            return {"action": "next", "label": "Finish Reach Trace", "enabled": passed}, ["next", "back", "cancel"]
+            return {"action": "next", "label": "Finish Reach Trace", "enabled": passed}, ["next", "pause", "back", "cancel"]
         return {"action": "begin", "label": "Start Calibration", "enabled": True}, ["cancel"]
 
     def _instruction_text(self, gate_info: dict) -> str:
         if self.state == CalState.IDLE:
             if self.last_outcome == CalState.CANCELLED.value:
-                return "Calibration cancelled. Press Start Calibration when ready."
-            return gate_info.get("reason") or "Press Start Calibration to open camera and begin basic calibration."
+                return "Optional calibration closed. Writing board stays unlocked with default setup."
+            if self.last_outcome == "APPLIED":
+                return "Optional calibration applied and saved to profile."
+            return "Using default setup — optional calibration available."
         if self.state == CalState.STARTING_CAMERA:
             return f"Opening camera device (timeout in {self.countdown_s:.1f}s)..."
         if self.state == CalState.WAITING_FIRST_FRAME:
             return f"Camera opened. Waiting for first video frame (timeout in {self.countdown_s:.1f}s)..."
+        if self.state == CalState.PAUSED:
+            return self.wizard.message or "Calibration paused. Camera preview stays live — click Resume Calibration."
         if self.state == CalState.FAILED and self.error:
             return f"[{self.error['code']}] {self.error['hint']}"
         if self.state == CalState.COMPLETE and self.result:
             r = self.result
             return (
-                f"Basic calibration ready: RMS jitter {r['rms_jitter']:.5f}, "
-                f"cutoff {r['min_cutoff']:.2f} Hz. Click Apply Calibration to unlock the board."
+                f"Optional calibration ready: RMS jitter {r['rms_jitter']:.5f}, "
+                f"cutoff {r['min_cutoff']:.2f} Hz. Click Apply Calibration to save to your profile."
             )
         return self.wizard.message
 
     def snapshot(self, gate_info: dict, tip_xy: tuple[float, float] | None = None,
-                 tracker_error: dict | None = None) -> dict:
+                 tracker_error: dict | None = None, finger_overlay: dict | None = None) -> dict:
         self.tick_watchdog()
         t_max, elapsed, remaining = self._timeout_info()
         primary_action, available_actions = self._actions_payload()
@@ -458,7 +652,13 @@ class CalibrationStateMachine:
         return {
             "ok": True,
             "state": self.state.value,
+            "fsm_state": self.fsm_state,
+            "allowed_transitions": sorted(s.value for s in ALLOWED_TRANSITIONS.get(self.state, ())),
+            "paused_step": self._paused_step.value if self._paused_step else None,
+            "settling": self._resume_settle_start is not None,
             "last_outcome": self.last_outcome,
+            "applied": bool(self.state == CalState.IDLE and self.last_outcome == "APPLIED"),
+            "applied_record": dict(self.applied_record) if self.applied_record is not None else None,
             "step": self.step.value if self.step else None,
             "step_label": next((lbl for s, lbl in BASIC_STEPS if s == self.step), self.step.value if self.step else None),
             "steps": self._steps_payload(),
@@ -485,6 +685,7 @@ class CalibrationStateMachine:
                 "reach_box": reach_box or trace_box or list(self.config.reach_box),
                 "trace_box": trace_box,
                 "tip_xy": list(tip_xy) if tip_xy is not None else None,
+                "finger_overlay": finger_overlay,
             },
             "result": dict(self.result) if self.result is not None else None,
             "error": dict(effective_error) if effective_error is not None else None,

@@ -12,6 +12,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import math
 from pathlib import Path
 import threading
 import time
@@ -34,6 +35,15 @@ from core.camera_devices import (
     selector_from_fingerprint,
 )
 from core.calibration_wizard import CalState, CalibrationStateMachine
+from core.finger_overlay import (
+    FingerStyleConfig,
+    OverlayMode,
+    build_finger_overlay,
+    calibrate_cap_color,
+    detect_colored_cap_roi,
+    fuse_tip_with_cap,
+    infer_pointing_finger,
+)
 from core.dataset import (
     ConsentRequiredError,
     DatasetConfig,
@@ -42,6 +52,7 @@ from core.dataset import (
     FINGER_LANDMARK_MAP,
     RecorderPhase,
     SelfReportedFields,
+    TriggerType,
     audit_session_qc,
     build_replay_payload,
     build_session_plan,
@@ -147,6 +158,13 @@ class WebRuntime:
         self.tip_xy = None
         self.active_capture = None
         self.epoch = 0
+        self.trail: list[tuple[float, float]] = []
+        self.cap_color_target: dict | None = None
+        self.last_cap_info: dict = {"enabled": False, "xy": None, "conf": 0.0, "source": "mediapipe", "roi_box": None}
+        self.last_pinch_ratio: float | None = None
+        self.last_finger_overlay: dict | None = None
+        self._toggle_space_held: bool = False
+        self._last_brightness: float | None = None
         self.available_cameras: list[dict] = []
         self.selected_camera: dict | None = None
         self.camera_selector: dict | None = self._initial_selector_from_config(config)
@@ -446,43 +464,40 @@ class WebRuntime:
 
     @property
     def gate_info(self) -> dict:
-        if not getattr(self.config, "enforce_access_gate", True):
-            return {
-                "state": "READY",
-                "calibration_level": "FULL",
-                "full_cal_locked": False,
-                "missing_steps": [],
-                "reason": "Access gate is disabled in configuration.",
-                "stale": False,
-                "assisted": False,
-                "next_action": {"id": "open_board", "label": "Open Whiteboard"},
-            }
+        base_unlocked = {
+            "status": "UNLOCKED",
+            "board_unlocked": True,
+            "can_open_board": True,
+            "camera_allowed": True,
+            "practice_allowed": True,
+            "calibration_required": False,
+            "full_cal_locked": False,
+            "missing_steps": [],
+            "next_action": {"id": "open_board", "label": "Open Whiteboard"},
+        }
         if self.profile is None or self.profile_settings is None:
             return {
-                "state": "NO_PROFILE",
-                "calibration_level": "NONE",
-                "full_cal_locked": True,
-                "missing_steps": ["create_profile"],
-                "reason": "No active profile. Create or select a profile to continue.",
+                **base_unlocked,
+                "state": "READY",
+                "calibration_level": "DEFAULT",
+                "reason": "Using default setup — optional calibration available.",
                 "stale": False,
                 "assisted": False,
-                "next_action": {"id": "create_profile", "label": "Create Profile"},
             }
         stored = self.profile_settings
         short_cal = getattr(stored, "short_calibration", None)
+        assisted = bool(getattr(stored, "is_assisted", False))
         if not short_cal or not short_cal.get("passed"):
-            missing = short_cal.get("missing_steps", ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) if short_cal else ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]
             return {
-                "state": "NEEDS_SHORT_CAL",
+                **base_unlocked,
+                "state": "READY",
                 "calibration_level": "NONE",
-                "full_cal_locked": True,
-                "missing_steps": missing,
-                "reason": "Short calibration required before using writing canvas.",
+                "reason": "Using default setup — optional calibration available.",
                 "stale": False,
-                "assisted": getattr(stored, "is_assisted", False),
-                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
+                "assisted": assisted,
             }
-        # Check camera/mode fingerprint (prefer stable OS device identity over mutable index)
+
+        # Check camera/mode fingerprint purely as advisory stale hint (never locks board)
         cur_fp = self.current_fingerprint()
         cal_fp = short_cal.get("fingerprint", {})
         cal_ident = cal_fp.get("instance_key") or cal_fp.get("device_id")
@@ -497,68 +512,41 @@ class WebRuntime:
                 for k in ("camera_id", "device_id", "width", "height", "mode")
                 if k in cal_fp and (k != "device_id" or cur_fp.get("device_id"))
             )
-        if fp_mismatch:
-            return {
-                "state": "NEEDS_SHORT_CAL",
-                "calibration_level": "NONE",
-                "full_cal_locked": True,
-                "missing_steps": ["recalibration_fingerprint_mismatch"],
-                "reason": f"Camera/mode fingerprint mismatch (was {cal_fp}, now {cur_fp}). Short recalibration required.",
-                "stale": True,
-                "assisted": getattr(stored, "is_assisted", False),
-                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
-            }
-        # Check age
         cal_time = short_cal.get("timestamp", 0.0)
         age_days = (self.wall_clock() - cal_time) / 86400.0 if cal_time else 0.0
         max_age = getattr(self.config, "calibration_max_age_days", 30.0)
-        if age_days > max_age and getattr(self.config, "enforce_calibration_age", True):
-            return {
-                "state": "NEEDS_SHORT_CAL",
-                "calibration_level": "NONE",
-                "full_cal_locked": True,
-                "missing_steps": ["recalibration_expired"],
-                "reason": f"Calibration expired ({age_days:.1f} days old > {max_age} days). Recalibration required.",
-                "stale": True,
-                "assisted": getattr(stored, "is_assisted", False),
-                "next_action": {"id": "start_calibration", "label": "Start Calibration"},
-            }
+        stale = bool(fp_mismatch or (age_days > max_age and getattr(self.config, "enforce_calibration_age", True)))
+
         level = short_cal.get(
             "level",
             "FULL" if short_cal.get("steps_completed") == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"] else "BASIC",
         )
-        # Check full calibration (locked while level == "BASIC" or assisted)
+        advisory_steps = ["recalibration_fingerprint_mismatch"] if fp_mismatch else []
         full_cal = getattr(stored, "full_calibration", None)
-        if full_cal and full_cal.get("passed") and not getattr(stored, "is_assisted", False) and level == "FULL":
+        if full_cal and full_cal.get("passed") and not assisted and level == "FULL":
             return {
+                **base_unlocked,
+                "missing_steps": advisory_steps,
                 "state": "FULL_CAL_DONE",
                 "calibration_level": level,
-                "full_cal_locked": False,
-                "missing_steps": [],
-                "reason": "Full calibration complete. Personalization features unlocked.",
-                "stale": age_days > max_age,
+                "reason": "Optional calibration complete.",
+                "stale": stale,
                 "assisted": False,
-                "next_action": {"id": "open_board", "label": "Open Whiteboard"},
             }
-        locked_reason = (
-            "Basic calibration only. Full short calibration (S0 to S6) is not available yet."
-            if level == "BASIC"
-            else (
-                "Assisted mode locks full personalization."
-                if getattr(stored, "is_assisted", False)
-                else "Complete full short calibration to unlock personalization."
-            )
+        reason = (
+            "Camera or mode changed since optional calibration; board stays unlocked with current setup."
+            if stale
+            else ("Optional calibration saved (Basic)." if level == "BASIC" else "Profile calibrated and ready.")
         )
         return {
+            **base_unlocked,
+            "missing_steps": advisory_steps,
             "state": "READY",
             "calibration_level": level,
-            "full_cal_locked": True,
-            "full_calibration_reason": locked_reason,
-            "missing_steps": [],
-            "reason": "Basic calibration ready." if level == "BASIC" else "Profile calibrated and ready.",
-            "stale": age_days > max_age,
-            "assisted": getattr(stored, "is_assisted", False),
-            "next_action": {"id": "open_board", "label": "Open Whiteboard"},
+            "full_calibration_reason": "Optional calibration saved (Basic).",
+            "reason": reason,
+            "stale": stale,
+            "assisted": assisted,
         }
 
     def _on_recognition_result(self, word_id, state):
@@ -572,18 +560,156 @@ class WebRuntime:
             self.raw_seq += 1
         self.preview_cache = self.preview_width = self.preview_height = self.preview_encode_ms = None
         self.camera_ready = False
+        self.trail.clear()
+        self.last_finger_overlay = None
+        self.last_pinch_ratio = None
+        self.last_cap_info = {
+            "enabled": bool(getattr(self.config, "cap_mode", False)),
+            "xy": None,
+            "conf": 0.0,
+            "source": "mediapipe",
+            "roi_box": None,
+        }
+
+    def _style_from_config_locked(self) -> FingerStyleConfig:
+        return FingerStyleConfig(
+            overlay_mode=getattr(self.config, "overlay_mode", OverlayMode.FINGER_ONLY.value),
+            finger_color=getattr(self.config, "finger_color", "#38bdf8"),
+            multi_finger_colors=tuple(getattr(self.config, "multi_finger_colors", ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899"))),
+            tip_radius=int(getattr(self.config, "tip_radius", 10)),
+            bone_thickness=int(getattr(self.config, "bone_thickness", 3)),
+            trail_length=int(getattr(self.config, "trail_length", 16)),
+            non_active_opacity=float(getattr(self.config, "non_active_opacity", 0.0)),
+            cap_mode=bool(getattr(self.config, "cap_mode", False)),
+            cap_conf_threshold=float(getattr(self.config, "cap_conf_threshold", 0.55)),
+        )
+
+    def _pipeline_snapshot_locked(self) -> dict:
+        c = self.config
+        dc = self.dataset_config
+        return {
+            "hand": c.preferred_handedness or (self.profile_settings.handedness if self.profile_settings else "Right"),
+            "mirror_state": bool(c.mirror),
+            "pen_finger": c.pen_finger,
+            "track_selected_finger": bool(getattr(c, "track_selected_finger", False)),
+            "trigger_mode": c.trigger_mode,
+            "dataset_trigger": dc.trigger,
+            "pinch_pair": list(getattr(c, "pinch_pair", ("thumb", "index"))),
+            "pinch_on": float(c.pinch_on),
+            "pinch_off": float(c.pinch_off),
+            "reach_box": list(c.reach_box),
+            "min_cutoff": float(c.min_cutoff),
+            "beta": float(c.beta),
+            "d_cutoff": float(c.d_cutoff),
+            "overlay_mode": getattr(c, "overlay_mode", "FINGER_ONLY"),
+            "finger_color": getattr(c, "finger_color", "#38bdf8"),
+            "multi_finger_colors": list(getattr(c, "multi_finger_colors", ())),
+            "tip_radius": int(getattr(c, "tip_radius", 10)),
+            "bone_thickness": int(getattr(c, "bone_thickness", 3)),
+            "trail_length": int(getattr(c, "trail_length", 16)),
+            "non_active_opacity": float(getattr(c, "non_active_opacity", 0.0)),
+            "cap_mode": bool(getattr(c, "cap_mode", False)),
+            "cap_conf_threshold": float(getattr(c, "cap_conf_threshold", 0.55)),
+            "idle_timeout_s": float(dc.idle_timeout_s),
+            "pre_roll_s": float(dc.pre_roll_s),
+            "block_length_s": float(dc.block_length_s),
+            "rest_s": float(dc.rest_s),
+            "min_fps_gate": float(dc.min_fps_gate),
+            "min_visible_hand_pct": float(dc.min_visible_hand_pct),
+            "guide_mode": dc.guide_mode,
+            "stay_on_target": bool(dc.stay_on_target),
+            "variation_nudge": bool(dc.variation_nudge),
+        }
+
+    def _ensure_camera_running_locked(self, mode: str = "calibration") -> dict:
+        already_live = bool(
+            self.enabled
+            and self.camera_ready
+            and self.active_capture is not None
+            and not getattr(self.active_capture, "released", False)
+            and not getattr(self.active_capture, "error", None)
+        )
+        if already_live:
+            self._start_mode = mode
+            self.calibrating = (mode == "calibration")
+            self.error = None
+            return {"reused": True, "holder": None, "error": None}
+        err = self._resolve_for_capture_start_locked()
+        if err is not None:
+            return {"reused": False, "holder": None, "error": err}
+        self.epoch += 1
+        self._clear_live_buffers_locked()
+        self.enabled = True
+        self.space_held = False
+        self._toggle_space_held = False
+        self.calibrating = (mode == "calibration")
+        self.error = None
+        self.tracker_error = None
+        self._start_mode = mode
+        holder = self._kick_capture_locked()
+        return {"reused": False, "holder": holder, "error": None}
 
     def _activate_profile(self, entry):
         folder = self.library.folder(entry["id"])
         stored = ProfileStorage(folder / PROFILE_FILENAME).load()
-        config = replace(self.base_config, pen_finger="index", trigger_mode=stored.trigger_mode,
-                         reach_box=stored.reach_box, min_cutoff=stored.min_cutoff,
-                         beta=stored.beta, d_cutoff=stored.d_cutoff, gain_x=stored.gain_x,
-                         gain_y=stored.gain_y, linked_gain=stored.linked_gain,
-                         preferred_handedness=stored.hand,
-                         setup_file=str(folder / "my_setup.json"),
-                         calibration_file=str(folder / "airwrite-config.json"),
-                         output=str(folder / "exports" / "airwriting.png")).validate()
+        trig_val = stored.pen_trigger or stored.trigger_mode
+        if trig_val == "HOLD_SPACE":
+            trig_val = "space"
+        elif trig_val == "TOGGLE_SPACE":
+            trig_val = "toggle_space"
+        elif trig_val == "PINCH":
+            trig_val = "pinch"
+        config = replace(
+            self.base_config,
+            pen_finger=getattr(stored, "preferred_pen_finger", "index"),
+            track_selected_finger=bool(getattr(stored, "track_selected_finger", False)),
+            trigger_mode=trig_val,
+            pinch_pair=tuple(getattr(stored, "pinch_pair", ("thumb", "index"))),
+            pinch_on=float(getattr(stored, "pinch_on", self.base_config.pinch_on)),
+            pinch_off=float(getattr(stored, "pinch_off", self.base_config.pinch_off)),
+            reach_box=stored.reach_box,
+            min_cutoff=stored.min_cutoff,
+            beta=stored.beta,
+            d_cutoff=stored.d_cutoff,
+            gain_x=stored.gain_x,
+            gain_y=stored.gain_y,
+            linked_gain=stored.linked_gain,
+            preferred_handedness=(stored.handedness if stored.handedness in ("Left", "Right", "Auto") else stored.hand),
+            overlay_mode=getattr(stored, "overlay_mode", self.base_config.overlay_mode),
+            finger_color=getattr(stored, "finger_color", self.base_config.finger_color),
+            multi_finger_colors=tuple(getattr(stored, "multi_finger_colors", self.base_config.multi_finger_colors)),
+            tip_radius=int(getattr(stored, "tip_radius", self.base_config.tip_radius)),
+            bone_thickness=int(getattr(stored, "bone_thickness", self.base_config.bone_thickness)),
+            trail_length=int(getattr(stored, "trail_length", self.base_config.trail_length)),
+            non_active_opacity=float(getattr(stored, "non_active_opacity", self.base_config.non_active_opacity)),
+            cap_mode=bool(getattr(stored, "cap_mode", self.base_config.cap_mode)),
+            cap_conf_threshold=float(getattr(stored, "cap_conf_threshold", self.base_config.cap_conf_threshold)),
+            setup_file=str(folder / "my_setup.json"),
+            calibration_file=str(folder / "airwrite-config.json"),
+            output=str(folder / "exports" / "airwriting.png"),
+        ).validate()
+        self.cap_color_target = getattr(stored, "cap_color_target", None)
+        ds_trig = (
+            TriggerType.PINCH.value
+            if trig_val == "pinch"
+            else (TriggerType.TOGGLE_SPACE.value if trig_val == "toggle_space" else TriggerType.HOLD_SPACE.value)
+        )
+        self.dataset_config = replace(
+            self.dataset_config,
+            trigger=ds_trig,
+            pinch_pair=tuple(config.pinch_pair),
+            pinch_on=float(config.pinch_on),
+            pinch_off=float(config.pinch_off),
+            idle_timeout_s=float(getattr(stored, "idle_timeout_s", self.dataset_config.idle_timeout_s)),
+            pre_roll_s=float(getattr(stored, "pre_roll_s", self.dataset_config.pre_roll_s)),
+            block_length_s=float(getattr(stored, "block_length_s", self.dataset_config.block_length_s)),
+            rest_s=float(getattr(stored, "rest_s", self.dataset_config.rest_s)),
+            min_fps_gate=float(getattr(stored, "min_fps_gate", self.dataset_config.min_fps_gate)),
+            min_visible_hand_pct=float(getattr(stored, "min_visible_hand_pct", self.dataset_config.min_visible_hand_pct)),
+            guide_mode=str(getattr(stored, "guide_mode", self.dataset_config.guide_mode)),
+            stay_on_target=bool(getattr(stored, "stay_on_target", self.dataset_config.stay_on_target)),
+            variation_nudge=bool(getattr(stored, "variation_nudge", self.dataset_config.variation_nudge)),
+        ).validate()
         practice = WebPractice(config, folder)
         new_session = InkSession(config, VectorCanvas(config, self.clock))
         new_session.pause()
@@ -607,7 +733,7 @@ class WebRuntime:
         self.profiles = self.library.list_profiles()
         self.epoch += 1
         self._clear_live_buffers_locked()
-        self.calibrating = self.space_held = False
+        self.calibrating = self.space_held = self._toggle_space_held = False
         self.last_capture_fingerprint = None
         self.tracker_error = None
         saved_sel = selector_from_fingerprint(getattr(stored, "camera_fingerprint", None)) or selector_from_fingerprint(
@@ -627,12 +753,156 @@ class WebRuntime:
     def _save_settings(self, config, **changes):
         if not self.profile:
             return
-        settings = replace(self.profile_settings, name=self.profile["name"],
-                           reach_box=config.reach_box, min_cutoff=config.min_cutoff,
-                           beta=config.beta, d_cutoff=config.d_cutoff,
-                           trigger_mode=config.trigger_mode, **changes)
+        ds = self.dataset_config
+        settings = replace(
+            self.profile_settings,
+            name=self.profile["name"],
+            hand=config.preferred_handedness or self.profile_settings.hand,
+            handedness=config.preferred_handedness or self.profile_settings.handedness,
+            reach_box=config.reach_box,
+            min_cutoff=config.min_cutoff,
+            beta=config.beta,
+            d_cutoff=config.d_cutoff,
+            trigger_mode=config.trigger_mode,
+            pen_trigger=config.trigger_mode,
+            preferred_pen_finger=config.pen_finger,
+            track_selected_finger=bool(getattr(config, "track_selected_finger", False)),
+            mirror_state=bool(config.mirror),
+            overlay_mode=config.overlay_mode,
+            finger_color=config.finger_color,
+            multi_finger_colors=tuple(config.multi_finger_colors),
+            tip_radius=int(config.tip_radius),
+            bone_thickness=int(config.bone_thickness),
+            trail_length=int(config.trail_length),
+            non_active_opacity=float(config.non_active_opacity),
+            cap_mode=bool(config.cap_mode),
+            cap_color_target=self.cap_color_target,
+            cap_conf_threshold=float(config.cap_conf_threshold),
+            pinch_pair=tuple(config.pinch_pair),
+            pinch_on=float(config.pinch_on),
+            pinch_off=float(config.pinch_off),
+            idle_timeout_s=float(ds.idle_timeout_s),
+            pre_roll_s=float(ds.pre_roll_s),
+            block_length_s=float(ds.block_length_s),
+            rest_s=float(ds.rest_s),
+            min_fps_gate=float(ds.min_fps_gate),
+            min_visible_hand_pct=float(ds.min_visible_hand_pct),
+            guide_mode=str(ds.guide_mode),
+            stay_on_target=bool(ds.stay_on_target),
+            variation_nudge=bool(ds.variation_nudge),
+            **changes,
+        )
         ProfileStorage(Path(self.profile["folder"]) / PROFILE_FILENAME).save(settings)
         self.profile_settings = settings
+
+    def _apply_customization_locked(self, payload: dict) -> dict:
+        c = self.config
+        cfg_updates: dict = {}
+        if "mirror" in payload:
+            if not isinstance(payload["mirror"], bool):
+                raise ValueError("mirror must be a boolean")
+            cfg_updates["mirror"] = payload["mirror"]
+        if "beta" in payload:
+            cfg_updates["beta"] = float(payload["beta"])
+        if "pen_finger" in payload:
+            cfg_updates["pen_finger"] = str(payload["pen_finger"])
+            if "track_selected_finger" not in payload:
+                cfg_updates["track_selected_finger"] = True
+        if "track_selected_finger" in payload:
+            cfg_updates["track_selected_finger"] = bool(payload["track_selected_finger"])
+        if "preferred_handedness" in payload or "hand" in payload:
+            hval = payload.get("preferred_handedness", payload.get("hand"))
+            cfg_updates["preferred_handedness"] = None if hval in (None, "") else str(hval)
+        if "trigger_mode" in payload:
+            tm = str(payload["trigger_mode"]).strip()
+            tm_norm = {"HOLD_SPACE": "space", "TOGGLE_SPACE": "toggle_space", "PINCH": "pinch"}.get(tm.upper(), tm)
+            cfg_updates["trigger_mode"] = tm_norm
+        if "pinch_pair" in payload:
+            pair = payload["pinch_pair"]
+            if isinstance(pair, str) and "+" in pair:
+                pair = [x.strip() for x in pair.split("+", 1)]
+            cfg_updates["pinch_pair"] = tuple(str(x) for x in pair)
+        if "pinch_on" in payload:
+            cfg_updates["pinch_on"] = float(payload["pinch_on"])
+        if "pinch_off" in payload:
+            cfg_updates["pinch_off"] = float(payload["pinch_off"])
+        if "overlay_mode" in payload:
+            cfg_updates["overlay_mode"] = str(payload["overlay_mode"])
+        if "finger_color" in payload:
+            cfg_updates["finger_color"] = str(payload["finger_color"]).lower()
+        if "multi_finger_colors" in payload:
+            cfg_updates["multi_finger_colors"] = tuple(str(x).lower() for x in payload["multi_finger_colors"])
+        if "tip_radius" in payload:
+            cfg_updates["tip_radius"] = int(payload["tip_radius"])
+        if "bone_thickness" in payload:
+            cfg_updates["bone_thickness"] = int(payload["bone_thickness"])
+        if "trail_length" in payload:
+            cfg_updates["trail_length"] = int(payload["trail_length"])
+        if "non_active_opacity" in payload:
+            cfg_updates["non_active_opacity"] = float(payload["non_active_opacity"])
+        if "cap_mode" in payload:
+            cfg_updates["cap_mode"] = bool(payload["cap_mode"])
+        if "cap_conf_threshold" in payload:
+            cfg_updates["cap_conf_threshold"] = float(payload["cap_conf_threshold"])
+
+        candidate = replace(c, **cfg_updates).validate()
+        # Validate finger hex colors strictly via FingerStyleConfig
+        FingerStyleConfig(
+            overlay_mode=candidate.overlay_mode,
+            finger_color=candidate.finger_color,
+            multi_finger_colors=tuple(candidate.multi_finger_colors),
+            tip_radius=candidate.tip_radius,
+            bone_thickness=candidate.bone_thickness,
+            trail_length=candidate.trail_length,
+            non_active_opacity=candidate.non_active_opacity,
+            cap_mode=candidate.cap_mode,
+            cap_conf_threshold=candidate.cap_conf_threshold,
+        ).validate()
+
+        ds_updates: dict = {}
+        for k in ("idle_timeout_s", "pre_roll_s", "block_length_s", "rest_s", "min_fps_gate", "min_visible_hand_pct"):
+            if k in payload:
+                ds_updates[k] = float(payload[k])
+        if "guide_mode" in payload:
+            ds_updates["guide_mode"] = str(payload["guide_mode"])
+        if "stay_on_target" in payload:
+            ds_updates["stay_on_target"] = bool(payload["stay_on_target"])
+        if "variation_nudge" in payload:
+            ds_updates["variation_nudge"] = bool(payload["variation_nudge"])
+        ds_trig = (
+            TriggerType.PINCH.value
+            if candidate.trigger_mode == "pinch"
+            else (TriggerType.TOGGLE_SPACE.value if candidate.trigger_mode == "toggle_space" else TriggerType.HOLD_SPACE.value)
+        )
+        ds_updates["trigger"] = ds_trig
+        ds_updates["pinch_pair"] = tuple(candidate.pinch_pair)
+        ds_updates["pinch_on"] = float(candidate.pinch_on)
+        ds_updates["pinch_off"] = float(candidate.pinch_off)
+        new_ds_cfg = replace(self.dataset_config, **ds_updates).validate()
+
+        # Terminate active stroke BEFORE changing coordinates/trigger so no bridge line forms
+        self.session.interrupt()
+        self.space_held = False
+        self._toggle_space_held = False
+        self.trail.clear()
+        self.session.filter.reset()
+
+        for key in cfg_updates:
+            setattr(c, key, getattr(candidate, key))
+        self.session.config = c
+        self.tracker.config = c
+        self.dataset_config = new_ds_cfg
+        if self.collect is not None:
+            self.collect.set_studio_options(
+                stay_on_target=new_ds_cfg.stay_on_target,
+                guide_mode=new_ds_cfg.guide_mode,
+                variation_nudge=new_ds_cfg.variation_nudge,
+                pipeline_snapshot=self._pipeline_snapshot_locked(),
+            )
+        if self.profile:
+            self._save_settings(candidate)
+        self.tuning_report = {}
+        return self._pipeline_snapshot_locked()
 
     def _tune_profile(self, action):
         if not self.profile or self.enabled or self.free_session is not None:
@@ -771,11 +1041,19 @@ class WebRuntime:
                 trig = str(payload.get("trigger", self.dataset_config.trigger)).upper()
                 dist_tag = str(payload.get("distance_tag", "normal"))
                 light_tag = str(payload.get("lighting_tag", getattr(self.profile_settings, "lighting_tag", "normal")))
+                stay_on = bool(payload.get("stay_on_target", self.dataset_config.stay_on_target))
+                guide_mode = str(payload.get("guide_mode", self.dataset_config.guide_mode))
+                var_nudge = bool(payload.get("variation_nudge", self.dataset_config.variation_nudge))
+                raw_reps = payload.get("target_reps")
+                tgt_reps = int(raw_reps) if (raw_reps is not None and str(raw_reps).strip() != "") else None
                 dcfg = replace(
                     self.dataset_config,
                     trigger=trig,
                     hand=self.profile_settings.handedness,
                     mirror_state=bool(self.config.mirror),
+                    guide_mode=guide_mode,
+                    stay_on_target=stay_on,
+                    variation_nudge=var_nudge,
                 ).validate()
                 plan = build_session_plan(
                     proto,
@@ -785,9 +1063,8 @@ class WebRuntime:
                     distance_tag=dist_tag,
                     lighting_tag=light_tag,
                 )
-                pen_finger = "index" if trig == "HOLD_SPACE" else self.config.pen_finger
-                trig_mode = "space" if trig == "HOLD_SPACE" else "pinch"
-                collect_cfg = replace(self.config, pen_finger=pen_finger, trigger_mode=trig_mode)
+                trig_mode = "pinch" if trig == "PINCH" else ("toggle_space" if trig == "TOGGLE_SPACE" else "space")
+                collect_cfg = replace(self.config, trigger_mode=trig_mode)
                 fp = self._capture_fingerprint_locked()
                 recorder = DatasetRecorder(
                     self.dataset_storage,
@@ -802,7 +1079,15 @@ class WebRuntime:
                     lighting_tag=light_tag,
                     clock=self.clock,
                     wall_clock=self.wall_clock,
+                    stay_on_target=stay_on,
+                    target_reps=tgt_reps,
+                    guide_mode=guide_mode,
+                    variation_nudge=var_nudge,
+                    pipeline_snapshot=self._pipeline_snapshot_locked(),
                 )
+                custom_tgt = payload.get("custom_target")
+                if isinstance(custom_tgt, str) and custom_tgt.strip():
+                    recorder.set_custom_target(custom_tgt, reps=tgt_reps, stay_on_target=stay_on, guide_mode=guide_mode)
             self.session.interrupt()
             self.collect_free_session = self.session
             self.session = InkSession(collect_cfg, VectorCanvas(collect_cfg, self.clock, practice=True))
@@ -822,17 +1107,57 @@ class WebRuntime:
             self.session.canvas.clear()
             self.session.resume()
         elif action == "collect_redo":
-            self.collect.redo_sample()
+            self.collect.redo_sample(sample_id=payload.get("sample_id"))
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
             self.message = "Sample reset for redo."
         elif action == "collect_discard":
-            self.collect.discard_sample()
+            self.collect.discard_sample(sample_id=payload.get("sample_id"))
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
-            self.message = "Sample discarded and moved to next target."
+            self.message = "Sample discarded cleanly."
+        elif action == "collect_set_target":
+            raw_reps = payload.get("target_reps")
+            reps = int(raw_reps) if (raw_reps is not None and str(raw_reps).strip() != "") else None
+            stay = payload.get("stay_on_target")
+            self.collect.set_custom_target(
+                str(payload.get("target_text") or ""),
+                reps=reps,
+                stay_on_target=bool(stay) if stay is not None else None,
+                guide_mode=payload.get("guide_mode"),
+            )
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+            self.message = f"Target switched to {self.collect.current_prompt.target_text!r}."
+        elif action == "collect_repeat_target":
+            cnt = int(payload.get("count", 1))
+            self.collect.repeat_current_target(count=cnt)
+            self.message = f"Queued +{cnt} extra repeat(s) of current target."
+        elif action == "collect_studio_options":
+            raw_reps = payload.get("target_reps")
+            clear_reps = "target_reps" in payload and (raw_reps is None or str(raw_reps).strip() == "")
+            reps = int(raw_reps) if (raw_reps is not None and str(raw_reps).strip() != "") else None
+            self.collect.set_studio_options(
+                stay_on_target=payload.get("stay_on_target"),
+                target_reps=reps,
+                clear_target_reps=clear_reps,
+                guide_mode=payload.get("guide_mode"),
+                variation_nudge=payload.get("variation_nudge"),
+                pipeline_snapshot=self._pipeline_snapshot_locked(),
+            )
+            if "guide_mode" in payload or "stay_on_target" in payload or "variation_nudge" in payload:
+                self.dataset_config = replace(
+                    self.dataset_config,
+                    guide_mode=self.collect.guide_mode,
+                    stay_on_target=self.collect.stay_on_target,
+                    variation_nudge=self.collect.variation_nudge,
+                ).validate()
+                if self.profile:
+                    self._save_settings(self.config)
+            self.message = "Studio options updated."
         elif action == "collect_rest":
             self.collect.trigger_rest()
             self.session.pause()
@@ -846,6 +1171,7 @@ class WebRuntime:
             raise ValueError(f"UNKNOWN_COMMAND: Unknown collect action {action!r}")
         self.epoch += 1
         self.space_held = False
+        self._toggle_space_held = False
 
     def _close_collect_locked(self):
         if self.collect is not None:
@@ -865,26 +1191,86 @@ class WebRuntime:
             else:
                 self.session.pause()
 
-    def _observe_track(self, track, frame_age_ms=0.0):
-        self.tip_xy = track.point_xy if track.valid else None
-        gate = self.gate_info
-        if gate["state"] not in ("READY", "FULL_CAL_DONE") and self.free_session is None:
-            return
-        event = self.session.update(track, self.space_held)
+    def _observe_track(self, track, frame_age_ms=0.0, raw_frame=None):
+        det = self.tracker.last_detection
+        lm = det.landmarks if det is not None else None
+        style = self._style_from_config_locked()
+        active_finger = self.config.pen_finger
+        active_tip_idx = self.config.fingers.get(active_finger, self.config.index_tip)
+        selected_mp_xy = (
+            (float(lm[active_tip_idx, 0]), float(lm[active_tip_idx, 1]))
+            if (track.valid and lm is not None and np.isfinite(lm[active_tip_idx, :2]).all())
+            else track.point_xy
+        )
+        cap_xy, cap_conf, roi_box = (None, 0.0, None)
+        if track.valid and self.config.cap_mode and self.cap_color_target is not None:
+            cap_xy, cap_conf, roi_box = detect_colored_cap_roi(
+                raw_frame if raw_frame is not None else self.raw_frame,
+                selected_mp_xy,
+                track.palm_scale,
+                self.cap_color_target,
+            )
+        fused_tip, tip_src = fuse_tip_with_cap(
+            track.point_xy,
+            cap_xy,
+            cap_conf,
+            cap_mode=bool(self.config.cap_mode),
+            conf_threshold=float(self.config.cap_conf_threshold),
+        )
+        self.tip_xy = fused_tip if track.valid else None
+        self.last_pinch_ratio = float(track.pinch_ratio) if (track.valid and math.isfinite(track.pinch_ratio)) else None
+        self.last_cap_info = {
+            "enabled": bool(self.config.cap_mode),
+            "xy": list(cap_xy) if cap_xy is not None else None,
+            "conf": round(float(cap_conf), 4),
+            "source": tip_src,
+            "roi_box": roi_box,
+        }
+        overlay_tip = self.tip_xy if (tip_src == "cap" or getattr(self.config, "track_selected_finger", False)) else selected_mp_xy
+        if track.valid and overlay_tip is not None and style.trail_length > 0:
+            self.trail.append((float(overlay_tip[0]), float(overlay_tip[1])))
+            if len(self.trail) > style.trail_length:
+                self.trail = self.trail[-style.trail_length:]
+        elif not track.valid:
+            self.trail.clear()
+
+        if self.calibrating and self.calibration.state == CalState.PAUSED:
+            pen_lbl = "PAUSED"
+        elif not track.valid:
+            pen_lbl = "TRACKING_LOST"
+        else:
+            pen_lbl = self.session.pen.state.value
+        self.last_finger_overlay = build_finger_overlay(
+            lm,
+            valid=track.valid,
+            pen_state=pen_lbl,
+            active_finger=active_finger,
+            style=style,
+            trail=self.trail,
+            tip_xy_override=overlay_tip,
+            cap_info=self.last_cap_info,
+        )
+
+        eff_space = self._toggle_space_held if self.config.trigger_mode == "toggle_space" else self.space_held
+        event = self.session.update(track, eff_space, point_override=self.tip_xy if tip_src == "cap" else None)
         if self.free_session is not None and event is not None:
             self.practice.observe(track.timestamp, self.tip_xy,
                                   self.session.cursor if event.append else None,
-                                  track.valid, track.reason.value, self.space_held, event.append)
+                                  track.valid, track.reason.value, eff_space, event.append)
         if self.collect is not None:
             prev_idx = self.collect._prompt_index
+            prev_saved = len(self.collect._samples)
             self.collect.observe_frame(
                 track,
-                self.tracker.last_detection,
+                det,
                 space_held=self.space_held,
                 frame_age_ms=frame_age_ms,
                 measured_fps=self.fps if self.fps > 0 else None,
+                cap_xy=cap_xy,
+                cap_conf=cap_conf if cap_xy is not None else None,
+                toggle_active_override=(self._toggle_space_held if self.config.trigger_mode == "toggle_space" else None),
             )
-            if self.collect._prompt_index != prev_idx:
+            if self.collect._prompt_index != prev_idx or len(self.collect._samples) != prev_saved:
                 self.session.canvas.clear()
 
     def _interrupt_practice(self, reason):
@@ -1229,43 +1615,88 @@ class WebRuntime:
                 if not isinstance(payload.get("held"), bool):
                     raise ValueError("held must be true or false")
                 self.space_held = payload["held"]
-                if not self.space_held and c.trigger_mode == "space" and session.pen.state == State.WRITING:
+                if c.trigger_mode == "toggle_space":
+                    if self.space_held:
+                        self._toggle_space_held = not self._toggle_space_held
+                    if not self._toggle_space_held and session.pen.state == State.WRITING:
+                        session.apply(session.pen.update(True, False))
+                        self._interrupt_practice("pen_up")
+                elif not self.space_held and c.trigger_mode == "space" and session.pen.state == State.WRITING:
                     session.apply(session.pen.update(True, False))
                     self._interrupt_practice("pen_up")
             elif action == "pause":
-                self._interrupt_practice("paused")
-                self.space_held = False
-                session.pause()
-                self.message = "Paused. Resume, release the trigger, then apply it again."
-            elif action == "resume":
-                if not self.enabled:
-                    raise ValueError("Start the camera first")
                 if self.calibrating:
-                    raise ValueError("Finish or cancel calibration first")
-                if self.free_session is not None and not self.practice.recording:
-                    raise ValueError("Retry this exercise or choose the next one.")
-                if self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value:
-                    self.collect.complete_rest()
-                session.resume()
-                self.message = "Release the trigger, then apply it to write."
-            elif action == "settings":
-                values = {k: payload[k] for k in ("pen_finger", "trigger_mode", "mirror", "beta") if k in payload}
-                if "mirror" in values and not isinstance(values["mirror"], bool):
-                    raise ValueError("mirror must be a boolean")
-                candidate = replace(c, **values).validate()
-                if self.profile and candidate.pen_finger != "index":
-                    raise ValueError("Your personal profile tracks your index fingertip.")
-                self._save_settings(candidate)
-                self.tuning_report = {}
-                session.interrupt()
-                self.space_held = False
-                for key in values:
-                    setattr(c, key, getattr(candidate, key))
+                    if self.calibration.state in (CalState.RUNNING, CalState.STARTING_CAMERA, CalState.WAITING_FIRST_FRAME):
+                        self.calibration.pause()
+                        self.wizard = self.calibration.wizard
+                    self.space_held = False
+                    self._toggle_space_held = False
+                    session.pause()
+                    self.message = "Calibration paused. Camera preview stays live — click Resume Calibration."
+                else:
+                    self._interrupt_practice("paused")
+                    self.space_held = False
+                    self._toggle_space_held = False
+                    session.pause()
+                    self.message = "Paused. Resume, release the trigger, then apply it again."
+            elif action == "resume":
+                if self.calibrating and self.calibration.state == CalState.PAUSED:
+                    cam = self._ensure_camera_running_locked(mode="calibration")
+                    if cam["error"] is not None:
+                        err = cam["error"]
+                        self.calibration.fail(err["code"], err.get("detail"))
+                        self.enabled = self.camera_ready = self.calibrating = self.space_held = False
+                        session.pause()
+                        self.error = f"[{err['code']}] {err['hint']}"
+                        self.message = self.error
+                        raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
+                    if cam["reused"]:
+                        self.calibration.resume()
+                        self.wizard = self.calibration.wizard
+                        self.message = self.wizard.message
+                    else:
+                        self.calibration.begin_camera_reconnect()
+                        self.wizard = self.calibration.wizard
+                        self.message = "Reconnecting camera to resume calibration..."
+                else:
+                    if not self.enabled:
+                        raise ValueError("Start the camera first")
+                    if self.calibrating:
+                        raise ValueError("Finish or cancel calibration first")
+                    if self.free_session is not None and not self.practice.recording:
+                        raise ValueError("Retry this exercise or choose the next one.")
+                    if self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value:
+                        self.collect.complete_rest()
+                    session.resume()
+                    self.message = "Release the trigger, then apply it to write."
+            elif action in ("settings", "studio_settings"):
+                self._apply_customization_locked(payload)
                 if self.calibrating:
                     self.calibration.config = c
-                    self.calibration.retry()
-                    self.wizard = self.calibration.wizard
                 self.message = "Settings updated. Release the trigger before writing."
+            elif action == "cap_pick_color":
+                det = self.tracker.last_detection
+                frame = self.raw_frame
+                if det is None or frame is None:
+                    raise ValueError("CAP_PICK_FAILED: Live camera frame and visible hand are required to pick cap color.")
+                tip_idx = c.fingers.get(c.pen_finger, c.index_tip)
+                tip_xy = (float(det.landmarks[tip_idx, 0]), float(det.landmarks[tip_idx, 1]))
+                palm = float(np.linalg.norm(det.landmarks[c.middle_mcp, :2] - det.landmarks[c.wrist, :2]))
+                pick = calibrate_cap_color(frame, tip_xy, palm_scale=palm)
+                if pick.get("status") != "ok":
+                    raise ValueError(f"CAP_PICK_FAILED: {pick.get('reason', 'Unable to calibrate cap color.')}")
+                self.cap_color_target = pick
+                enable_cap = bool(payload.get("enable", True))
+                self._apply_customization_locked({"cap_mode": enable_cap})
+                self.message = f"Cap color calibrated ({pick['hex_preview']})."
+            elif action == "detect_pointing_finger":
+                res = infer_pointing_finger(self.tracker.last_detection)
+                if res.get("status") != "ok" or not res.get("finger"):
+                    raise ValueError(f"FINGER_DETECT_FAILED: {res.get('reason', 'Extend one fingertip clearly in view.')}")
+                self._apply_customization_locked({"pen_finger": res["finger"], "track_selected_finger": True})
+                self.message = f"Detected pointing finger: {res['finger']}."
+            elif action in ("apply_calibration", "save_calibration"):
+                return self._apply_calibration_locked()
             elif action in ("clear", "undo", "redo", "save"):
                 session.interrupt()
                 if action == "save":
@@ -1290,6 +1721,7 @@ class WebRuntime:
                 self.camera_ready = False
                 self.calibrating = False
                 self.space_held = False
+                self._toggle_space_held = False
                 self.epoch += 1
                 self._release_capture_locked()
                 err = self.calibration.error or error_payload(expired)
@@ -1303,6 +1735,7 @@ class WebRuntime:
                 self.gate_info,
                 tip_xy=self.tip_xy,
                 tracker_error=self.tracker_error,
+                finger_overlay=self.last_finger_overlay,
             )
 
     def _resolve_for_capture_start_locked(self) -> dict | None:
@@ -1321,6 +1754,62 @@ class WebRuntime:
             return self._open_holder
         return None
 
+    def _apply_calibration_locked(self) -> dict:
+        fp = self.current_fingerprint()
+        short_cal = self.calibration.build_short_calibration_record(fp, self.wall_clock())
+        params = short_cal["applied_parameters"]
+        candidate = replace(
+            self.config,
+            reach_box=tuple(params["reach_box"]),
+            min_cutoff=float(params["min_cutoff"]),
+            beta=float(params["beta"]),
+            d_cutoff=float(params["d_cutoff"]),
+        ).validate()
+        updated_fp = dict(fp, selected_by_user=bool((self.selected_camera or {}).get("selected_by_user")))
+        saved_to_profile = False
+        if self.profile and self.profile_settings is not None:
+            self._save_settings(
+                candidate,
+                short_calibration=short_cal,
+                camera_fingerprint=updated_fp,
+                palm_scale=float(short_cal.get("palm_scale", 0.0)),
+            )
+            saved_to_profile = True
+        self.config.reach_box = candidate.reach_box
+        self.config.min_cutoff = candidate.min_cutoff
+        self.config.beta = candidate.beta
+        self.config.d_cutoff = candidate.d_cutoff
+        self.session.config.reach_box = candidate.reach_box
+        self.session.config.min_cutoff = candidate.min_cutoff
+        self.session.config.beta = candidate.beta
+        self.session.config.d_cutoff = candidate.d_cutoff
+        self.calibration.config = candidate
+        self.tuning_report = {}
+        self.session.filter.reset()
+        self.calibrating = False
+        self.calibration.mark_applied(short_cal)
+        self.last_capture_fingerprint = updated_fp
+        self.error = None
+        self.message = (
+            "Optional calibration applied and saved to profile."
+            if saved_to_profile
+            else "Optional calibration applied for this session (create a profile anytime to save)."
+        )
+        if self.enabled:
+            self.session.resume()
+        return {
+            "ok": True,
+            "saved_to_profile": saved_to_profile,
+            "gate": self.gate_info,
+            "calibration": self.calibration.snapshot(
+                self.gate_info,
+                tip_xy=self.tip_xy,
+                tracker_error=self.tracker_error,
+                finger_overlay=self.last_finger_overlay,
+            ),
+            "profile": self.profile,
+        }
+
     def calibration_command(self, payload: dict) -> dict:
         action = payload.get("action")
         client = payload.get("client")
@@ -1335,30 +1824,62 @@ class WebRuntime:
                 self.owner = client
                 self.last_contact = self.clock()
             self._tick_calibration_watchdogs_locked()
-            if action == "begin":
+            if action == "pause":
+                res = self.calibration.pause()
+                self.calibrating = True
+                self.space_held = False
+                self._toggle_space_held = False
+                self.session.pause()
+                self.wizard = self.calibration.wizard
+                self.message = self.wizard.message
+                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
+            if action == "resume" or (action == "begin" and self.calibration.state == CalState.PAUSED):
+                cam = self._ensure_camera_running_locked(mode="calibration")
+                if cam["error"] is not None:
+                    err = cam["error"]
+                    self.calibration.fail(err["code"], err.get("detail"))
+                    self.enabled = self.camera_ready = self.calibrating = self.space_held = False
+                    self.session.pause()
+                    self.error = f"[{err['code']}] {err['hint']}"
+                    self.message = self.error
+                    result = {"ok": True, "state": CalState.FAILED.value}
+                elif cam["reused"]:
+                    res = self.calibration.resume()
+                    self.calibrating = True
+                    self.session.pause()
+                    self.wizard = self.calibration.wizard
+                    self.message = self.wizard.message
+                    return {**res, "reused_camera": True, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
+                else:
+                    res = self.calibration.begin_camera_reconnect()
+                    self.session.pause()
+                    self.wizard = self.calibration.wizard
+                    self.message = "Reconnecting camera to resume calibration..."
+                    holder_to_wait = cam["holder"]
+                    result = {**res, "reconnected_camera": True}
+            elif action == "begin":
                 res = self.calibration.begin()
                 if not res.get("idempotent"):
-                    err = self._resolve_for_capture_start_locked()
-                    if err is not None:
+                    cam = self._ensure_camera_running_locked(mode="calibration")
+                    if cam["error"] is not None:
+                        err = cam["error"]
                         self.calibration.fail(err["code"], err.get("detail"))
                         self.enabled = self.camera_ready = self.calibrating = self.space_held = False
                         self.session.pause()
                         self.error = f"[{err['code']}] {err['hint']}"
                         self.message = self.error
                         res = {"ok": True, "idempotent": False, "state": CalState.FAILED.value}
+                    elif cam["reused"]:
+                        self.calibration.on_first_frame(brightness=self._last_brightness)
+                        self.session.pause()
+                        self.wizard = self.calibration.wizard
+                        self.message = self.wizard.message
+                        res = {"ok": True, "idempotent": False, "state": self.calibration.state.value, "reused_camera": True}
                     else:
-                        self.epoch += 1
-                        self._clear_live_buffers_locked()
-                        self.enabled = True
-                        self.space_held = False
-                        self.calibrating = True
-                        self.error = None
-                        self.tracker_error = None
-                        self._start_mode = "calibration"
                         self.session.pause()
                         self.wizard = self.calibration.wizard
                         self.message = "Starting camera for calibration..."
-                        holder_to_wait = self._kick_capture_locked()
+                        holder_to_wait = cam["holder"]
                 result = {**res}
             elif action == "cancel":
                 res = self.calibration.cancel()
@@ -1366,84 +1887,64 @@ class WebRuntime:
                 self.enabled = False
                 self.calibrating = False
                 self.space_held = False
+                self._toggle_space_held = False
                 self._release_capture_locked()
                 self._clear_live_buffers_locked()
                 self.owner = None
                 self.session.pause()
                 self.error = None
                 self.message = "Calibration cancelled."
-                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
+                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
             elif action == "retry":
                 res = self.calibration.retry()
-                self._release_capture_locked()
-                self._clear_live_buffers_locked()
-                err = self._resolve_for_capture_start_locked()
-                if err is not None:
-                    self.calibration.fail(err["code"], err.get("detail"))
-                    self.enabled = self.camera_ready = self.calibrating = self.space_held = False
-                    self.session.pause()
-                    self.error = f"[{err['code']}] {err['hint']}"
-                    self.message = self.error
-                    res = {"ok": True, "state": CalState.FAILED.value}
-                else:
-                    self.epoch += 1
-                    self.enabled = True
+                already_live = bool(
+                    self.enabled
+                    and self.camera_ready
+                    and self.active_capture is not None
+                    and not getattr(self.active_capture, "released", False)
+                    and not getattr(self.active_capture, "error", None)
+                )
+                if already_live:
                     self.calibrating = True
-                    self.space_held = False
-                    self.error = None
-                    self.tracker_error = None
                     self._start_mode = "calibration"
+                    self.calibration.on_first_frame(brightness=self._last_brightness)
                     self.session.pause()
                     self.wizard = self.calibration.wizard
-                    self.message = "Retrying camera for calibration..."
-                    holder_to_wait = self._kick_capture_locked()
-                result = {**res}
+                    self.message = self.wizard.message
+                    result = {**res, "reused_camera": True}
+                else:
+                    self._release_capture_locked()
+                    self._clear_live_buffers_locked()
+                    cam = self._ensure_camera_running_locked(mode="calibration")
+                    if cam["error"] is not None:
+                        err = cam["error"]
+                        self.calibration.fail(err["code"], err.get("detail"))
+                        self.enabled = self.camera_ready = self.calibrating = self.space_held = False
+                        self.session.pause()
+                        self.error = f"[{err['code']}] {err['hint']}"
+                        self.message = self.error
+                        res = {"ok": True, "state": CalState.FAILED.value}
+                    else:
+                        self.session.pause()
+                        self.wizard = self.calibration.wizard
+                        self.message = "Retrying camera for calibration..."
+                        holder_to_wait = cam["holder"]
+                    result = {**res}
             elif action == "next":
                 res = self.calibration.next()
-                return {"ok": True, "result": res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
+                return {"ok": True, "result": res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
             elif action == "back":
                 res = self.calibration.back()
-                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)}
-            elif action == "apply":
-                if not self.profile:
-                    raise ValueError("GATE_LOCKED: An active profile is required before applying calibration.")
-                fp = self.current_fingerprint()
-                short_cal = self.calibration.build_short_calibration_record(fp, self.wall_clock())
-                params = short_cal["applied_parameters"]
-                candidate = replace(
-                    self.config,
-                    reach_box=tuple(params["reach_box"]),
-                    min_cutoff=float(params["min_cutoff"]),
-                    beta=float(params["beta"]),
-                    d_cutoff=float(params["d_cutoff"]),
-                ).validate()
-                updated_fp = dict(fp, selected_by_user=bool((self.selected_camera or {}).get("selected_by_user")))
-                self._save_settings(candidate, short_calibration=short_cal, camera_fingerprint=updated_fp)
-                self.config.reach_box = candidate.reach_box
-                self.config.min_cutoff = candidate.min_cutoff
-                self.session.config.reach_box = candidate.reach_box
-                self.session.config.min_cutoff = candidate.min_cutoff
-                self.tuning_report = {}
-                self.session.filter.reset()
-                self.calibrating = False
-                self.calibration.mark_applied(short_cal)
-                self.last_capture_fingerprint = fp
-                self.error = None
-                self.message = "Basic calibration applied. Writing board unlocked."
-                if self.enabled:
-                    self.session.resume()
-                return {
-                    "ok": True,
-                    "gate": self.gate_info,
-                    "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy),
-                }
+                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
+            elif action in ("apply", "apply_calibration", "save_calibration"):
+                return self._apply_calibration_locked()
             else:
                 raise ValueError(f"UNKNOWN_COMMAND: Unknown calibration action '{action}'")
         if holder_to_wait is not None:
             holder_to_wait["done"].wait(timeout=0.02)
             self.capture_wake.set()
         with self.lock:
-            result["calibration"] = self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy)
+            result["calibration"] = self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)
             return result
 
     def _encode_raw_preview(self, frame, config, epoch, seq, allow_fallback=False):
@@ -1540,9 +2041,19 @@ class WebRuntime:
                 "revision": self.preview_revision,
             }
             gate = self.gate_info
-            cal_state = self.calibration.snapshot(gate, tip_xy=self.tip_xy, tracker_error=self.tracker_error)
+            cal_state = self.calibration.snapshot(
+                gate,
+                tip_xy=self.tip_xy,
+                tracker_error=self.tracker_error,
+                finger_overlay=self.last_finger_overlay,
+            )
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
                         gate=gate,
+                        board_unlocked=True,
+                        can_open_board=True,
+                        camera_allowed=True,
+                        practice_allowed=True,
+                        calibration_required=False,
                         profiles=self.profiles, profile=self.profile,
                         practice=practice_state,
                         tuning=dict(busy=self.tuning_busy, message=self.tuning_report.get("message", ""),
@@ -1561,6 +2072,10 @@ class WebRuntime:
                         calibration=cal_state,
                         camera=self._camera_status_locked(),
                         cameras=list(self.available_cameras),
+                        finger_overlay=self.last_finger_overlay,
+                        pinch_ratio=round(self.last_pinch_ratio, 4) if self.last_pinch_ratio is not None else None,
+                        cap_color_target=self.cap_color_target,
+                        studio=self._pipeline_snapshot_locked(),
                         dataset=self.dataset_consent_state(),
                         collect=self.collect.state() if self.collect is not None else None,
                         collect_sessions=(
@@ -1722,6 +2237,7 @@ class WebRuntime:
                         self.fps = 1 / max(now - last_frame_clock, np.finfo(float).eps)
                     seen_first_frame = True
                     last_frame_clock = now
+                    self._last_brightness = brightness
                     if self.calibrating:
                         self.calibration.on_first_frame(brightness=brightness)
                         self.message = self.calibration.wizard.message
@@ -1821,8 +2337,9 @@ class WebRuntime:
                     self.reason = track.reason
                     if self.calibrating:
                         self.calibration.on_track(track, brightness=brightness)
-                        self.message = self.calibration.wizard.message
-                    self._observe_track(track, frame_age_ms=max(0.0, (now - timestamp) * 1000.0))
+                        if self.calibration.state in (CalState.RUNNING, CalState.PAUSED, CalState.COMPLETE):
+                            self.message = self.calibration.wizard.message
+                    self._observe_track(track, frame_age_ms=max(0.0, (now - timestamp) * 1000.0), raw_frame=frame)
         finally:
             if detector is not None:
                 detector.close()
@@ -1845,6 +2362,8 @@ ROUTE_GROUPS = {
         "/airwrite/wizard.js",
         "/wizard.css",
         "/airwrite/wizard.css",
+        "/studio_ui.js",
+        "/airwrite/studio_ui.js",
     },
     "B": {
         "/api/preview.jpg",
@@ -1868,7 +2387,9 @@ COMMAND_GROUPS = {
         "profile_rollback", "profile_delete_samples"
     },
     "B": {
-        "camera_start", "camera_stop", "stop", "pause"
+        "camera_start", "camera_stop", "stop", "pause",
+        "apply_calibration", "save_calibration",
+        "studio_settings", "cap_pick_color", "detect_pointing_finger"
     },
     "C": {
         "space", "clear", "undo", "redo", "save",
@@ -1878,6 +2399,7 @@ COMMAND_GROUPS = {
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
         "collect_start", "collect_resume", "collect_confirm", "collect_redo",
         "collect_discard", "collect_rest", "collect_rest_done", "collect_exit",
+        "collect_set_target", "collect_repeat_target", "collect_studio_options",
         "resume", "settings"
     }
 }
@@ -1970,6 +2492,9 @@ def make_server(runtime: WebRuntime, port: int):
             if route in ("/wizard.js", "/airwrite/wizard.js"):
                 js_file = Path(__file__).resolve().parent / "wizard.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route in ("/studio_ui.js", "/airwrite/studio_ui.js"):
+                js_file = Path(__file__).resolve().parent / "studio_ui.js"
+                return self.reply(200, js_file.read_bytes(), "application/javascript")
             if route in ("/wizard.css", "/airwrite/wizard.css"):
                 css_file = Path(__file__).resolve().parent / "wizard.css"
                 return self.reply(200, css_file.read_bytes(), "text/css")
@@ -2008,15 +2533,12 @@ def make_server(runtime: WebRuntime, port: int):
             if route == "/api/calibration/state":
                 return self.reply(200, runtime.calibration_state())
                 
-            # Group C: Board / Ink / Writing (Locked until READY)
+            # Group C: Board / Ink / Writing (Unlocked by default)
             if route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
                 gate = runtime.gate_info
-                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
-                    return self.reply(423, {"error": "Locked: calibration required", **gate})
                 if route == "/api/ink.png":
                     return self.reply(200, runtime.png(), "image/png")
-                else:
-                    return self.reply(200, {"ok": True, "state": gate["state"]})
+                return self.reply(200, {"ok": True, "state": gate["state"], "board_unlocked": True})
                     
             # Unknown routes default to LOCKED
             gate = runtime.gate_info
@@ -2038,7 +2560,7 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(403, {"error": "Only local application controls are accepted"})
             route = self.path.split("?", 1)[0]
             
-            # Group B POST route
+            # Group B POST route (Optional Calibration)
             if route == "/api/calibration/command":
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
@@ -2050,10 +2572,6 @@ def make_server(runtime: WebRuntime, port: int):
                 except (ValueError, TypeError, json.JSONDecodeError) as exc:
                     err = error_payload("INVALID_STATE", str(exc))
                     return self.reply(400, {"ok": False, **err, "error": str(exc)})
-                gate = runtime.gate_info
-                if getattr(runtime.config, "enforce_access_gate", True) and runtime.profile is None:
-                    err = error_payload("GATE_LOCKED")
-                    return self.reply(423, {"ok": False, **err, "error": err["hint"], **gate})
                 try:
                     res = runtime.calibration_command(payload)
                     return self.reply(200, res)
@@ -2069,12 +2587,10 @@ def make_server(runtime: WebRuntime, port: int):
                         runtime.error = f"[{err['code']}] {err['hint']}"
                     return self.reply(400, {"ok": False, **err, "error": detail or err["hint"]})
 
-            # Group C POST routes
+            # Group C POST routes (Unlocked by default)
             if route in ("/api/diagram", "/api/recognize"):
                 gate = runtime.gate_info
-                if gate["state"] not in ("READY", "FULL_CAL_DONE"):
-                    return self.reply(423, {"error": "Locked: calibration required", **gate})
-                return self.reply(200, {"ok": True, "state": gate["state"]})
+                return self.reply(200, {"ok": True, "state": gate["state"], "board_unlocked": True})
 
             if route != "/api/command":
                 gate = runtime.gate_info
@@ -2088,28 +2604,14 @@ def make_server(runtime: WebRuntime, port: int):
                 if not isinstance(payload, dict):
                     raise ValueError("A JSON object is required")
                 action = payload.get("action")
-                gate = runtime.gate_info
-                
-                # Check compatibility alias for 'start'
+
                 if action == "start":
-                    if gate["state"] in ("READY", "FULL_CAL_DONE"):
-                        runtime.command(payload)
-                    elif runtime.profile is not None:
-                        runtime.command(dict(payload, action="camera_start"))
-                    else:
-                        return self.reply(423, {"error": "Action 'start' requires active profile", **gate})
+                    runtime.command(payload)
                     return self.reply(200, {"ok": True})
 
-                if action in COMMAND_GROUPS["A"]:
-                    runtime.command(payload)
-                elif action in COMMAND_GROUPS["B"]:
-                    if runtime.profile is None:
-                        return self.reply(423, {"error": f"Action '{action}' requires active profile", **gate})
-                    runtime.command(payload)
-                elif action in COMMAND_GROUPS["C"]:
-                    if gate["state"] not in ("READY", "FULL_CAL_DONE"):
-                        return self.reply(423, {"error": f"Action '{action}' locked: calibration required", **gate})
-                    runtime.command(payload)
+                cmd_result = None
+                if action in COMMAND_GROUPS["A"] or action in COMMAND_GROUPS["B"] or action in COMMAND_GROUPS["C"]:
+                    cmd_result = runtime.command(payload)
                 else:
                     logger.warning("Unknown command action=%r", action)
                     err = error_payload("UNKNOWN_COMMAND", f"Unknown command '{action}'")
@@ -2117,7 +2619,7 @@ def make_server(runtime: WebRuntime, port: int):
                         runtime.error = f"[{err['code']}] {err['hint']}"
                     return self.reply(400, {"ok": False, **err, "error": f"Unknown command: {action}"})
                     
-                self.reply(200, {"ok": True})
+                self.reply(200, cmd_result if isinstance(cmd_result, dict) else {"ok": True})
             except ConsentRequiredError as exc:
                 err = error_payload("CONSENT_REQUIRED", str(exc))
                 self.reply(403, {"ok": False, **err, "error": str(exc)})

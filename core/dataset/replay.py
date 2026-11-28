@@ -32,13 +32,16 @@ def config_from_session(session: DatasetSession) -> Config:
     fc = dict(session.metadata.filter_config or {})
     known = set(Config.__dataclass_fields__.keys())
     kwargs: dict[str, Any] = {k: v for k, v in fc.items() if k in known}
-    for tuple_key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide"):
+    for tuple_key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors"):
         if tuple_key in kwargs and isinstance(kwargs[tuple_key], list):
             kwargs[tuple_key] = tuple(kwargs[tuple_key])
     if "trigger_mode" not in kwargs:
-        kwargs["trigger_mode"] = (
-            "pinch" if session.metadata.trigger_type == TriggerType.PINCH.value else "space"
-        )
+        if session.metadata.trigger_type == TriggerType.PINCH.value:
+            kwargs["trigger_mode"] = "pinch"
+        elif session.metadata.trigger_type == TriggerType.TOGGLE_SPACE.value:
+            kwargs["trigger_mode"] = "toggle_space"
+        else:
+            kwargs["trigger_mode"] = "space"
     if "preferred_handedness" not in kwargs:
         kwargs["preferred_handedness"] = session.metadata.hand
     return Config(**kwargs).validate()
@@ -48,7 +51,10 @@ def _pinch_ratio_from_landmarks(lm: np.ndarray, config: Config) -> float:
     scale = float(np.linalg.norm(lm[config.middle_mcp, :2] - lm[config.wrist, :2]))
     if scale <= np.finfo(float).eps:
         return math.inf
-    return float(np.linalg.norm(lm[config.thumb_tip, :2] - lm[config.index_tip, :2]) / scale)
+    pa, pb = getattr(config, "pinch_pair", ("thumb", "index"))
+    ia = config.fingers.get(pa, config.thumb_tip)
+    ib = config.fingers.get(pb, config.index_tip)
+    return float(np.linalg.norm(lm[ia, :2] - lm[ib, :2]) / scale)
 
 
 def derive_pen_state_with_controller(
@@ -71,7 +77,7 @@ def derive_pen_state_with_controller(
     for i in range(n):
         valid = bool(tracking_valid[i])
         sig = float(trigger_signal[i])
-        if trigger_type == TriggerType.HOLD_SPACE.value or cfg.trigger_mode == "space":
+        if trigger_type in (TriggerType.HOLD_SPACE.value, TriggerType.TOGGLE_SPACE.value) or cfg.trigger_mode in ("space", "toggle_space"):
             trigger = bool(math.isfinite(sig) and sig >= 0.5)
         else:
             trigger = pinch.update(sig) if (valid and math.isfinite(sig)) else pinch.active
@@ -93,8 +99,13 @@ def replay_filtered(
     """Reproduce the live HandTracker + InkSession filtering path from landmarks_raw."""
     session.normalize_and_validate()
     cfg = config.validate() if config is not None else config_from_session(session)
-    # HandTracker line 167 always emits landmark 8 (index_tip) in live index-only mode.
-    pen_idx = cfg.index_tip if landmark_index is None else int(landmark_index)
+    # Default follows track_selected_finger flag unless landmark_index explicitly overridden.
+    if landmark_index is not None:
+        pen_idx = int(landmark_index)
+    elif getattr(cfg, "track_selected_finger", False):
+        pen_idx = cfg.fingers.get(cfg.pen_finger, cfg.index_tip)
+    else:
+        pen_idx = cfg.index_tip
     if not 0 <= pen_idx < 21:
         raise ValueError(f"landmark_index must be in [0, 20], got {pen_idx}")
 
@@ -120,7 +131,7 @@ def replay_filtered(
         valid = bool(session.tracking_valid[i]) and bool(np.isfinite(pt).all())
         sig = float(session.trigger_signal[i])
 
-        if cfg.trigger_mode == "space":
+        if cfg.trigger_mode in ("space", "toggle_space"):
             trigger = bool(math.isfinite(sig) and sig >= 0.5)
         else:
             ratio = sig if math.isfinite(sig) else (_pinch_ratio_from_landmarks(lm, cfg) if valid else math.inf)

@@ -24,15 +24,18 @@ class InkSession:
         if event.start:
             self.canvas.start()
 
-    def update(self, track: TrackResult, space_held=False):
+    def update(self, track: TrackResult, space_held=False, *, point_override=None):
         if self.pen.state == State.PAUSED:
             return  # Ignore tracking AND triggers, including pinch hysteresis updates.
-        trigger = (space_held if self.config.trigger_mode == "space" else
-                   self.pinch.update(track.pinch_ratio) if track.valid else self.pinch.active)
+        if self.config.trigger_mode in ("space", "toggle_space"):
+            trigger = bool(space_held)
+        else:
+            trigger = self.pinch.update(track.pinch_ratio) if track.valid else self.pinch.active
         event = self.pen.update(track.valid, trigger)
         self.apply(event)
-        self.cursor = map_reach(track.point_xy, self.config) if track.valid else None
-        if event.append:
+        active_pt = point_override if (point_override is not None and track.valid) else track.point_xy
+        self.cursor = map_reach(active_pt, self.config) if (track.valid and active_pt is not None) else None
+        if event.append and self.cursor is not None:
             self.cursor = self.filter.update(self.cursor, track.timestamp)
             self.canvas.append(self.cursor)
         return event

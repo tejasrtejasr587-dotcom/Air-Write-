@@ -462,15 +462,13 @@ def test_group_b_commands_under_needs_short_cal_and_board_423(tmp_path):
         st, _, res = _http_json(f"{url}/api/calibration/command", {"action": "cancel", "client": "c1"})
         assert st == 200
 
-        # Group C board routes locked (423) with next_action
+        # Group C board routes are now UNLOCKED without calibration (200)
         for path in ("/api/ink.png", "/api/diagram"):
             st, _, body = _http_json(f"{url}{path}")
-            assert st == 423
-            assert body["state"] == "NEEDS_SHORT_CAL"
-            assert body["next_action"]["id"] == "start_calibration"
+            assert st == 200
 
         st, _, body = _http_json(f"{url}/api/recognize", {})
-        assert st == 423 and body["next_action"]["id"] == "start_calibration"
+        assert st == 200 and body["board_unlocked"] is True
 
         # Legacy Group C 'calibrate' removed
         assert "calibrate" not in COMMAND_GROUPS["C"]
@@ -580,14 +578,14 @@ def test_apply_creates_backup_writes_basic_unlocks_and_rollback(tmp_path):
                 runtime.last_contact = t
                 runtime.calibration.on_track(TrackResult(True, Reason.OK, corners[n % 4], 0.2, 0.5, t), brightness=110.0)
 
-        # Before Apply: gate still NEEDS_SHORT_CAL and /api/ink.png is 423
+        # Before Apply: board is still UNLOCKED (/api/ink.png is 200) and optional Apply persists BASIC cal
         st_n, _, res_n = _http_json(f"{url}/api/calibration/command", {"action": "next", "client": "c1"})
         assert st_n == 200, res_n
         _, _, cal = _http_json(f"{url}/api/calibration/state")
         assert cal["state"] == CalState.COMPLETE.value
 
         st_ink_before, _, _ = _http_json(f"{url}/api/ink.png")
-        assert st_ink_before == 423
+        assert st_ink_before == 200
 
         # Apply
         st_a, _, res_a = _http_json(f"{url}/api/calibration/command", {"action": "apply", "client": "c1"})

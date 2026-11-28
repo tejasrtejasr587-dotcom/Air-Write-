@@ -107,12 +107,43 @@ class PersonalProfile:
     keep_samples: bool = False
     fail_count_per_step: dict = field(default_factory=dict)
     dataset_writer_id: str | None = None
+    # Part 2 & Part 4 customization fields (numeric timing/threshold defaults UNVALIDATED)
+    mirror_state: bool = True
+    track_selected_finger: bool = False
+    overlay_mode: str = "FINGER_ONLY"
+    finger_color: str = "#38bdf8"
+    multi_finger_colors: tuple[str, ...] = ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899")
+    tip_radius: int = 10
+    bone_thickness: int = 3
+    trail_length: int = 16
+    non_active_opacity: float = 0.0
+    cap_mode: bool = False
+    cap_color_target: dict | None = None
+    cap_conf_threshold: float = 0.55
+    pinch_pair: tuple[str, str] = ("thumb", "index")
+    pinch_on: float = 0.28
+    pinch_off: float = 0.38
+    idle_timeout_s: float = 1.5
+    pre_roll_s: float = 0.25
+    block_length_s: float = 120.0
+    rest_s: float = 45.0
+    min_fps_gate: float = 15.0
+    min_visible_hand_pct: float = 90.0
+    guide_mode: str = "ghost"
+    stay_on_target: bool = False
+    variation_nudge: bool = False
+    palm_scale: float = 0.0
 
     def to_config(self) -> Config:
         """Build a Config from this profile, validated."""
         return Config(
             pen_finger=self.preferred_pen_finger,
+            track_selected_finger=self.track_selected_finger,
+            preferred_handedness=self.handedness if self.handedness in ("Left", "Right", "Auto") else None,
             trigger_mode=self.pen_trigger or self.trigger_mode,
+            pinch_pair=tuple(self.pinch_pair),
+            pinch_on=float(self.pinch_on),
+            pinch_off=float(self.pinch_off),
             reach_box=self.reach_box,
             mirror=True,
             coordinate_space="mirrored_capture",
@@ -121,6 +152,15 @@ class PersonalProfile:
             d_cutoff=self.d_cutoff,
             canvas_width=self.canvas_width,
             canvas_height=self.canvas_height,
+            overlay_mode=self.overlay_mode,
+            finger_color=self.finger_color,
+            multi_finger_colors=tuple(self.multi_finger_colors),
+            tip_radius=int(self.tip_radius),
+            bone_thickness=int(self.bone_thickness),
+            trail_length=int(self.trail_length),
+            non_active_opacity=float(self.non_active_opacity),
+            cap_mode=bool(self.cap_mode),
+            cap_conf_threshold=float(self.cap_conf_threshold),
         )
 
     def to_dict(self) -> dict:
@@ -218,6 +258,31 @@ class PersonalProfile:
             keep_samples=bool(data.get("keep_samples", False)),
             fail_count_per_step=dict(data.get("fail_count_per_step", {})),
             dataset_writer_id=data.get("dataset_writer_id"),
+            mirror_state=bool(data.get("mirror_state", True)),
+            track_selected_finger=bool(data.get("track_selected_finger", False)),
+            overlay_mode=str(data.get("overlay_mode", "FINGER_ONLY")),
+            finger_color=str(data.get("finger_color", "#38bdf8")),
+            multi_finger_colors=tuple(str(c) for c in data.get("multi_finger_colors", ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899"))),
+            tip_radius=int(data.get("tip_radius", 10)),
+            bone_thickness=int(data.get("bone_thickness", 3)),
+            trail_length=int(data.get("trail_length", 16)),
+            non_active_opacity=float(data.get("non_active_opacity", 0.0)),
+            cap_mode=bool(data.get("cap_mode", False)),
+            cap_color_target=data.get("cap_color_target"),
+            cap_conf_threshold=float(data.get("cap_conf_threshold", 0.55)),
+            pinch_pair=tuple(str(x) for x in data.get("pinch_pair", ("thumb", "index"))),
+            pinch_on=float(data.get("pinch_on", 0.28)),
+            pinch_off=float(data.get("pinch_off", 0.38)),
+            idle_timeout_s=float(data.get("idle_timeout_s", 1.5)),
+            pre_roll_s=float(data.get("pre_roll_s", 0.25)),
+            block_length_s=float(data.get("block_length_s", 120.0)),
+            rest_s=float(data.get("rest_s", 45.0)),
+            min_fps_gate=float(data.get("min_fps_gate", 15.0)),
+            min_visible_hand_pct=float(data.get("min_visible_hand_pct", 90.0)),
+            guide_mode=str(data.get("guide_mode", "ghost")),
+            stay_on_target=bool(data.get("stay_on_target", False)),
+            variation_nudge=bool(data.get("variation_nudge", False)),
+            palm_scale=float(data.get("palm_scale", 0.0)),
         )
 
     def save(self, path: str | Path) -> None:
@@ -244,6 +309,8 @@ class PersonalProfile:
             raise ValueError("Invalid One-Euro parameters")
         if self.gain_x <= 0 or self.gain_y <= 0:
             raise ValueError("Gains must be positive")
+        if not math.isfinite(float(self.palm_scale)) or float(self.palm_scale) < 0:
+            raise ValueError("palm_scale must be finite and nonnegative")
 
 
 @dataclass

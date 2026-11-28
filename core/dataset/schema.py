@@ -40,6 +40,7 @@ class ConsentRequiredError(PermissionError):
 
 class TriggerType(str, Enum):
     HOLD_SPACE = "HOLD_SPACE"
+    TOGGLE_SPACE = "TOGGLE_SPACE"
     PINCH = "PINCH"
 
 
@@ -314,6 +315,8 @@ class DatasetSample:
     visible_hand_pct: float | None = None
     data_origin: str = DataOrigin.REAL.value
     label_revisions: list[dict[str, Any]] = field(default_factory=list)
+    guide_mode: str = "none"
+    condition_tags: dict[str, Any] = field(default_factory=dict)
 
     def validate(self, num_frames: int | None = None) -> "DatasetSample":
         validate_safe_id(self.sample_id, "sample_id")
@@ -336,6 +339,7 @@ class DatasetSample:
             raise ValueError(f"Invalid sample data_origin: {self.data_origin!r}")
         ensure_finite_tree(self.letter_boundaries, "sample.letter_boundaries")
         ensure_finite_tree(self.label_revisions, "sample.label_revisions")
+        ensure_finite_tree(self.condition_tags, "sample.condition_tags")
         return self
 
     def to_dict(self) -> dict[str, Any]:
@@ -358,6 +362,8 @@ class DatasetSample:
             "visible_hand_pct": float(self.visible_hand_pct) if self.visible_hand_pct is not None else None,
             "data_origin": self.data_origin,
             "label_revisions": list(self.label_revisions),
+            "guide_mode": self.guide_mode,
+            "condition_tags": dict(self.condition_tags),
         }
 
     @classmethod
@@ -380,6 +386,8 @@ class DatasetSample:
             visible_hand_pct=float(data["visible_hand_pct"]) if data.get("visible_hand_pct") is not None else None,
             data_origin=str(data.get("data_origin", DataOrigin.REAL.value)),
             label_revisions=list(data.get("label_revisions", [])),
+            guide_mode=str(data.get("guide_mode", "none")),
+            condition_tags=dict(data.get("condition_tags") or {}),
         ).validate()
 
 
@@ -450,16 +458,20 @@ class DatasetSessionMetadata:
         validate_safe_id(self.session_id, "session_id")
         if not isinstance(self.protocol_id, str) or not self.protocol_id.strip():
             raise ValueError("protocol_id must be non-empty")
-        if self.hand not in ("Left", "Right"):
-            raise ValueError(f"hand must be 'Left' or 'Right', got {self.hand!r}")
+        if self.hand not in ("Left", "Right", "Auto"):
+            raise ValueError(f"hand must be 'Left', 'Right', or 'Auto', got {self.hand!r}")
         if not isinstance(self.mirror_state, bool):
             raise ValueError("mirror_state must be bool")
-        if self.trigger_type not in (TriggerType.HOLD_SPACE.value, TriggerType.PINCH.value):
+        if self.trigger_type not in (
+            TriggerType.HOLD_SPACE.value,
+            TriggerType.TOGGLE_SPACE.value,
+            TriggerType.PINCH.value,
+        ):
             raise ValueError(f"Invalid trigger_type: {self.trigger_type!r}")
         expected_quality = (
-            PenStateQuality.EXACT.value
-            if self.trigger_type == TriggerType.HOLD_SPACE.value
-            else PenStateQuality.DERIVED.value
+            PenStateQuality.DERIVED.value
+            if self.trigger_type == TriggerType.PINCH.value
+            else PenStateQuality.EXACT.value
         )
         if self.pen_state_quality not in (PenStateQuality.EXACT.value, PenStateQuality.DERIVED.value):
             raise ValueError(f"Invalid pen_state_quality: {self.pen_state_quality!r}")

@@ -48,10 +48,12 @@ def test_reproduce_camera_start_locked_and_calibration_state_missing(test_server
     with urlopen(req, timeout=3) as res:
         assert json.load(res)["ok"]
 
-    # Gate state is now NEEDS_SHORT_CAL
+    # Gate state is always UNLOCKED / READY without mandatory calibration
     with urlopen(f"{base_url}/api/state", timeout=3) as res:
         state = json.load(res)
-        assert state["gate"]["state"] == "NEEDS_SHORT_CAL"
+        assert state["board_unlocked"] is True
+        assert state["gate"]["state"] == "READY"
+        assert state["gate"]["board_unlocked"] is True
 
     # Assert (a): Camera/tracking start must NOT return HTTP 423
     start_payload = json.dumps({"action": "camera_start", "client": "c1"}).encode()
@@ -106,7 +108,7 @@ def test_route_classification_and_unknown_route_locked(test_server):
 
 def test_group_b_allowed_and_group_c_locked_under_needs_short_cal(test_server):
     runtime, base_url = test_server
-    # Create profile so gate is in NEEDS_SHORT_CAL
+    # Create uncalibrated profile; board & Group B/C routes are all UNLOCKED (HTTP 200)
     create_payload = json.dumps({"action": "profile_create", "client": "c1", "name": "CalUser"}).encode()
     req = Request(f"{base_url}/api/command", data=create_payload,
                   headers={"X-Airwrite": "1", "Content-Type": "application/json"})
@@ -117,7 +119,7 @@ def test_group_b_allowed_and_group_c_locked_under_needs_short_cal(test_server):
     with urlopen(f"{base_url}/api/calibration/state", timeout=3) as res:
         assert res.status == 200
 
-    # 2. Group B: POST /api/calibration/command returns 200 for valid begin, 400 UNKNOWN_COMMAND for bogus action
+    # 2. Group B: POST /api/calibration/command begin/cancel returns 200
     cal_cmd = json.dumps({"action": "begin", "client": "c1"}).encode()
     cal_req = Request(f"{base_url}/api/calibration/command", data=cal_cmd,
                       headers={"X-Airwrite": "1", "Content-Type": "application/json"})
@@ -129,41 +131,37 @@ def test_group_b_allowed_and_group_c_locked_under_needs_short_cal(test_server):
     with urlopen(cancel_req, timeout=3) as res:
         assert res.status == 200
 
-    # 3. Compatibility alias: 'start' acts as camera_start under NEEDS_SHORT_CAL (returns 200, not 423)
+    # 3. 'start' works directly on uncalibrated profile (returns 200)
     compat_cmd = json.dumps({"action": "start", "client": "c1"}).encode()
     compat_req = Request(f"{base_url}/api/command", data=compat_cmd,
                          headers={"X-Airwrite": "1", "Content-Type": "application/json"})
     with urlopen(compat_req, timeout=3) as res:
         assert res.status == 200
 
-    # 4. Group C: GET /api/ink.png returns 423 with state, missing_steps, reason
-    with pytest.raises(HTTPError) as exc_info:
-        urlopen(f"{base_url}/api/ink.png", timeout=3)
-    assert exc_info.value.code == 423
-    err_body = json.loads(exc_info.value.read())
-    assert err_body["state"] == "NEEDS_SHORT_CAL"
-    assert "missing_steps" in err_body
-    assert "reason" in err_body
+    # 4. Group C: GET /api/ink.png returns 200 without calibration
+    with urlopen(f"{base_url}/api/ink.png", timeout=3) as res:
+        assert res.status == 200
+        assert res.read().startswith(b"\x89PNG")
 
-    # 5. Group C: GET /api/diagram returns 423
-    with pytest.raises(HTTPError) as exc_info:
-        urlopen(f"{base_url}/api/diagram", timeout=3)
-    assert exc_info.value.code == 423
+    # 5. Group C: GET /api/diagram returns 200
+    with urlopen(f"{base_url}/api/diagram", timeout=3) as res:
+        assert res.status == 200
+        assert json.load(res)["board_unlocked"] is True
 
-    # 6. Group C: POST /api/recognize returns 423
+    # 6. Group C: POST /api/recognize returns 200
     rec_req = Request(f"{base_url}/api/recognize", data=b"{}",
                       headers={"X-Airwrite": "1", "Content-Type": "application/json"})
-    with pytest.raises(HTTPError) as exc_info:
-        urlopen(rec_req, timeout=3)
-    assert exc_info.value.code == 423
+    with urlopen(rec_req, timeout=3) as res:
+        assert res.status == 200
+        assert json.load(res)["board_unlocked"] is True
 
-    # 7. Group C: Board command 'clear' returns 423
+    # 7. Group C: Board command 'clear' returns 200 without calibration
     clear_cmd = json.dumps({"action": "clear", "client": "c1"}).encode()
     clear_req = Request(f"{base_url}/api/command", data=clear_cmd,
                         headers={"X-Airwrite": "1", "Content-Type": "application/json"})
-    with pytest.raises(HTTPError) as exc_info:
-        urlopen(clear_req, timeout=3)
-    assert exc_info.value.code == 423
+    with urlopen(clear_req, timeout=3) as res:
+        assert res.status == 200
+        assert json.load(res)["ok"] is True
 
 
 def test_hardened_zip_import_security(tmp_path):
@@ -252,26 +250,30 @@ def test_fingerprint_mismatch_marks_calibration_stale(tmp_path):
     runtime = WebRuntime(Config(), profile_library=lib)
     # Initially without running capture, matches config
     assert runtime.gate_info["state"] == "READY"
+    assert runtime.gate_info["board_unlocked"] is True
 
-    # When active capture device has different actual resolution
+    # When active capture device has different actual resolution, stale is advisory only
     runtime.active_capture = FakeActualCapture()
     gate = runtime.gate_info
-    assert gate["state"] == "NEEDS_SHORT_CAL"
+    assert gate["state"] == "READY"
+    assert gate["board_unlocked"] is True
     assert gate["stale"] is True
     assert "recalibration_fingerprint_mismatch" in gate["missing_steps"]
-    assert gate["next_action"]["id"] == "start_calibration"
+    assert gate["next_action"]["id"] == "open_board"
 
 
 def test_next_action_progression(test_server):
     runtime, base_url = test_server
-    # 1. Initial state: NO_PROFILE
+    # 1. Initial state without profile: board is already unlocked (optional setup only)
     with urlopen(f"{base_url}/api/gate", timeout=3) as res:
         gate = json.load(res)
-        assert gate["state"] == "NO_PROFILE"
-        assert gate["next_action"]["id"] == "create_profile"
-        assert "Create" in gate["next_action"]["label"]
+        assert gate["state"] == "READY"
+        assert gate["board_unlocked"] is True
+        assert gate["calibration_required"] is False
+        assert gate["next_action"]["id"] == "open_board"
+        assert "Whiteboard" in gate["next_action"]["label"]
 
-    # 2. After profile create: NEEDS_SHORT_CAL
+    # 2. After profile create: still unlocked and ready for board
     create_payload = json.dumps({"action": "profile_create", "client": "c1", "name": "ProgUser"}).encode()
     req = Request(f"{base_url}/api/command", data=create_payload,
                   headers={"X-Airwrite": "1", "Content-Type": "application/json"})
@@ -280,9 +282,10 @@ def test_next_action_progression(test_server):
 
     with urlopen(f"{base_url}/api/gate", timeout=3) as res:
         gate = json.load(res)
-        assert gate["state"] == "NEEDS_SHORT_CAL"
-        assert gate["next_action"]["id"] == "start_calibration"
-        assert "Calibration" in gate["next_action"]["label"]
+        assert gate["state"] == "READY"
+        assert gate["board_unlocked"] is True
+        assert gate["calibration_required"] is False
+        assert gate["next_action"]["id"] == "open_board"
 
 
 def test_no_false_disconnect_when_camera_disabled_after_profile_create(tmp_path):

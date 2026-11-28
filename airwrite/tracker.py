@@ -122,7 +122,8 @@ class HandTracker:
             confident = [d for d in usable if math.isfinite(d.confidence) and d.confidence >= c.confidence]
             if not confident:
                 return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
-            hand = next((d for d in confident if d.handedness == c.preferred_handedness), confident[0])
+            pref = None if c.preferred_handedness in (None, "Auto") else c.preferred_handedness
+            hand = next((d for d in confident if d.handedness == pref), confident[0])
         else:
             hand = min(usable, key=lambda d: np.linalg.norm(center(d) - self.centroid))
             # Use inter-frame dt, not time since last successful lock: invalid samples
@@ -162,12 +163,12 @@ class HandTracker:
             allowed = c.max_tip_jump_palm * max(1.0, dt * c.reference_fps)
             if np.linalg.norm(offset - self.tip_offset) > allowed:
                 return self.invalid(Reason.TIP_JUMP, timestamp, now)
-        ratio = float(np.linalg.norm(lm[c.thumb_tip] - lm[c.index_tip]) / scale)
-        # Index-only tracking: the writing coordinate is ALWAYS landmark 8.
-        # Pinch/gesture may control pen state but never changes the pen coordinate.
-        # All other landmarks are used only for detection, palm scale, anatomy
-        # checks and hand continuity; none may become a fallback pen source.
-        point = lm[c.index_tip]
+        pair_a, pair_b = getattr(c, "pinch_pair", ("thumb", "index"))
+        idx_a = c.fingers.get(pair_a, c.thumb_tip)
+        idx_b = c.fingers.get(pair_b, c.index_tip)
+        ratio = float(np.linalg.norm(lm[idx_a] - lm[idx_b]) / scale)
+        # Keep default landmark-8 behavior unless track_selected_finger is explicitly opted in.
+        point = tip if getattr(c, "track_selected_finger", False) else lm[c.index_tip]
         if np.any(point < 0) or np.any(point > 1):
             return self.invalid(Reason.NO_HAND, timestamp, now)
         self.centroid = center(hand).copy()

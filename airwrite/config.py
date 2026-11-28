@@ -31,9 +31,21 @@ class Config:
     min_tracking_confidence: float = 0.5
     preferred_handedness: str | None = None
     pen_finger: str = "index"
+    track_selected_finger: bool = False  # False keeps default landmark-8 invariant in legacy API; True in studio UI
     trigger_mode: str = "pinch"
+    pinch_pair: tuple[str, str] = ("thumb", "index")
     pinch_on: float = 0.28
     pinch_off: float = 0.38
+    # Visual Finger-Only Overlay & Cap Assist (numeric bounds UNVALIDATED)
+    overlay_mode: str = "FINGER_ONLY"
+    finger_color: str = "#38bdf8"
+    multi_finger_colors: tuple[str, ...] = ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899")
+    tip_radius: int = 10  # UNVALIDATED
+    bone_thickness: int = 3  # UNVALIDATED
+    trail_length: int = 16  # UNVALIDATED
+    non_active_opacity: float = 0.0
+    cap_mode: bool = False
+    cap_conf_threshold: float = 0.55  # UNVALIDATED
     settle_points: int = 2
     recovery_frames: int = 3
     reach_box: tuple[float, float, float, float] = (0.15, 0.15, 0.85, 0.85)
@@ -95,7 +107,7 @@ class Config:
     calibration_max_age_days: float = 30.0
     enforce_calibration_age: bool = True
     tracking_mode: str = "HAND"
-    enforce_access_gate: bool = True
+    enforce_access_gate: bool = False
     dataset_data_root: str = "data/dataset"
     dataset_config_file: str | None = None
 
@@ -106,8 +118,8 @@ class Config:
 
     @property
     def pinch_conflict(self) -> bool:
-        return (self.trigger_mode == "pinch" and
-                self.fingers[self.pen_finger] in (self.thumb_tip, self.index_tip))
+        pair = tuple(self.pinch_pair) if len(self.pinch_pair) == 2 else ("thumb", "index")
+        return self.trigger_mode == "pinch" and self.pen_finger in pair
 
     def validate(self) -> Config:
         for key, value in asdict(self).items():
@@ -116,10 +128,18 @@ class Config:
         x0, y0, x1, y1 = self.reach_box
         if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
             raise ValueError("reach_box must have ordered, nonzero corners in [0,1]")
-        if self.pen_finger not in self.fingers or self.trigger_mode not in ("space", "pinch"):
+        if self.pen_finger not in self.fingers or self.trigger_mode not in ("space", "toggle_space", "pinch"):
             raise ValueError("Invalid pen finger or trigger mode")
-        if self.preferred_handedness not in (None, "Left", "Right"):
-            raise ValueError("preferred_handedness must be Left, Right or null")
+        if len(self.pinch_pair) != 2 or any(p not in self.fingers for p in self.pinch_pair) or self.pinch_pair[0] == self.pinch_pair[1]:
+            raise ValueError("pinch_pair must name two distinct valid fingers")
+        if self.overlay_mode not in ("FINGER_ONLY", "TIP_ONLY", "MULTI_COLOR_FINGERS", "FULL_SKELETON"):
+            raise ValueError("Invalid overlay_mode")
+        if not 4 <= int(self.tip_radius) <= 24 or not 1 <= int(self.bone_thickness) <= 12 or not 0 <= int(self.trail_length) <= 60:
+            raise ValueError("Invalid overlay tip_radius, bone_thickness, or trail_length")
+        if not 0.0 <= float(self.non_active_opacity) <= 1.0 or not 0.0 < float(self.cap_conf_threshold) <= 1.0:
+            raise ValueError("Invalid non_active_opacity or cap_conf_threshold")
+        if self.preferred_handedness not in (None, "Auto", "Left", "Right"):
+            raise ValueError("preferred_handedness must be Left, Right, Auto or null")
         if not 0 < self.pinch_on < self.pinch_off:
             raise ValueError("pinch_on must be positive and below pinch_off")
         for key in ("min_cutoff", "d_cutoff", "stale_ms", "lock_release_ms", "max_jump",
@@ -179,7 +199,7 @@ class Config:
                 x0, y0, x1, y1 = values["reach_box"]
                 values["reach_box"] = (1 - x1, y0, 1 - x0, y1)
             values["mirror"] = True
-        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide"):
+        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors"):
             if key in values:
                 values[key] = tuple(values[key])
         return cls(**values).validate()

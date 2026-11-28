@@ -23,6 +23,9 @@ UNVALIDATED_FIELDS: tuple[str, ...] = (
     "min_fps_gate",
     "min_visible_hand_pct",
     "idle_timeout_s",
+    "pre_roll_s",
+    "pinch_on",
+    "pinch_off",
     "anchor_hold_seconds",
     "max_import_bytes",
     "max_import_files",
@@ -35,9 +38,15 @@ class DatasetConfig:
 
     schema_version: int = DATASET_SCHEMA_VERSION
     writers: int = 1  # single active writer default; storage schema supports many
-    trigger: str = TriggerType.HOLD_SPACE.value  # HOLD_SPACE (EXACT) or PINCH (DERIVED)
+    trigger: str = TriggerType.HOLD_SPACE.value  # HOLD_SPACE (EXACT), TOGGLE_SPACE (EXACT), or PINCH (DERIVED)
     hand: str | None = None  # None -> read from active PersonalProfile
     mirror_state: bool = True  # stored per session
+    pinch_pair: tuple[str, str] = ("thumb", "index")
+    pinch_on: float = 0.28  # UNVALIDATED default
+    pinch_off: float = 0.38  # UNVALIDATED default
+    guide_mode: str = "ghost"  # "none" | "baseline" | "ghost"
+    stay_on_target: bool = False
+    variation_nudge: bool = False
 
     # UNVALIDATED session pacing & quality gates
     block_length_s: float = 120.0  # UNVALIDATED default
@@ -45,6 +54,7 @@ class DatasetConfig:
     min_fps_gate: float = 15.0  # UNVALIDATED default
     min_visible_hand_pct: float = 90.0  # UNVALIDATED default
     idle_timeout_s: float = 1.5  # UNVALIDATED default
+    pre_roll_s: float = 0.25  # UNVALIDATED default
     countdown_enabled: bool = False  # No per-sample 3-2-1 countdown
     pinch_ready_cue: bool = True  # Single ready cue + auto-start when trigger == PINCH
     anchor_hold_seconds: float = 3.0  # UNVALIDATED default (calibration anchor)
@@ -70,16 +80,25 @@ class DatasetConfig:
             )
         if not isinstance(self.writers, int) or self.writers < 1:
             raise ValueError("writers must be an integer >= 1")
-        if self.trigger not in (TriggerType.HOLD_SPACE.value, TriggerType.PINCH.value):
-            raise ValueError(f"trigger must be 'HOLD_SPACE' or 'PINCH', got {self.trigger!r}")
-        if self.hand is not None and self.hand not in ("Left", "Right"):
-            raise ValueError(f"hand must be None, 'Left', or 'Right', got {self.hand!r}")
+        if self.trigger not in (TriggerType.HOLD_SPACE.value, TriggerType.TOGGLE_SPACE.value, TriggerType.PINCH.value):
+            raise ValueError(f"trigger must be 'HOLD_SPACE', 'TOGGLE_SPACE', or 'PINCH', got {self.trigger!r}")
+        if self.hand is not None and self.hand not in ("Left", "Right", "Auto"):
+            raise ValueError(f"hand must be None, 'Left', 'Right', or 'Auto', got {self.hand!r}")
         if not isinstance(self.mirror_state, bool):
             raise ValueError("mirror_state must be a bool")
+        valid_fingers = ("thumb", "index", "middle", "ring", "little")
+        if len(self.pinch_pair) != 2 or any(p not in valid_fingers for p in self.pinch_pair) or self.pinch_pair[0] == self.pinch_pair[1]:
+            raise ValueError("pinch_pair must name two distinct valid fingers")
+        if not (0.0 < float(self.pinch_on) < float(self.pinch_off)):
+            raise ValueError("pinch_on must be positive and below pinch_off")
+        if self.guide_mode not in ("none", "baseline", "ghost"):
+            raise ValueError(f"Invalid guide_mode: {self.guide_mode!r}")
         for key in ("block_length_s", "rest_s", "min_fps_gate", "idle_timeout_s", "anchor_hold_seconds"):
             val = getattr(self, key)
             if not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
                 raise ValueError(f"{key} must be a positive finite number")
+        if not isinstance(self.pre_roll_s, (int, float)) or not math.isfinite(self.pre_roll_s) or self.pre_roll_s < 0:
+            raise ValueError("pre_roll_s must be a non-negative finite number")
         if (not isinstance(self.min_visible_hand_pct, (int, float))
                 or not math.isfinite(self.min_visible_hand_pct)
                 or not (0.0 < self.min_visible_hand_pct <= 100.0)):
@@ -106,6 +125,7 @@ class DatasetConfig:
         data = asdict(self)
         data["allowed_extensions"] = list(self.allowed_extensions)
         data["forbidden_media_extensions"] = list(self.forbidden_media_extensions)
+        data["pinch_pair"] = list(self.pinch_pair)
         data["unvalidated_fields"] = list(UNVALIDATED_FIELDS)
         return data
 
@@ -125,7 +145,7 @@ class DatasetConfig:
             )
         filtered = dict(data)
         filtered.pop("unvalidated_fields", None)
-        for key in ("allowed_extensions", "forbidden_media_extensions"):
+        for key in ("allowed_extensions", "forbidden_media_extensions", "pinch_pair"):
             if key in filtered and isinstance(filtered[key], list):
                 filtered[key] = tuple(str(x) for x in filtered[key])
         known_fields = set(cls.__dataclass_fields__.keys())

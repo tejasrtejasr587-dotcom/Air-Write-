@@ -38,7 +38,7 @@ ERROR_HINTS: dict[str, str] = {
         "Hand tracker failed to initialize. Check MediaPipe installation and model file, then click Retry."
     ),
     "GATE_LOCKED": (
-        "Writing canvas routes are locked until an active profile completes and applies calibration."
+        "Writing canvas is unlocked with default setup; optional calibration can be saved to a profile anytime."
     ),
     "UNKNOWN_COMMAND": (
         "Unrecognized command sent to the local server. Reload the page or check client controls."

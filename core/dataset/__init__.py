@@ -30,6 +30,8 @@ from core.dataset.recorder import (
     DEFAULT_ANCHOR_CORNERS,
     DatasetRecorder,
     RecorderPhase,
+    VARIATION_NUDGE_GRID,
+    classify_target_text,
 )
 from core.dataset.replay import (
     ReplayResult,
@@ -115,11 +117,13 @@ __all__ = [
     "SplitLeakageError",
     "TriggerType",
     "UNVALIDATED_FIELDS",
+    "VARIATION_NUDGE_GRID",
     "WordListBundle",
     "assert_allowed_dataset_path",
     "audit_session_qc",
     "build_replay_payload",
     "build_session_plan",
+    "classify_target_text",
     "compute_dataset_card",
     "compute_dataset_dashboard",
     "compute_word_list_coverage",
