@@ -80,9 +80,11 @@ class Config:
     camera_name: str | None = None
     auto_select_camera: bool = False
     camera_explicit: bool = False
-    preview_width: int = 480
-    preview_max_width: int = 480  # UNVALIDATED default
-    preview_jpeg_quality: int = 62  # UNVALIDATED default
+    preview_width: int = 320
+    preview_max_width: int = 320  # UNVALIDATED default
+    preview_jpeg_quality: int = 60  # UNVALIDATED default
+    preview_max_hz: float = 15.0  # UNVALIDATED default
+    camera_backend: str = "CAP_MSMF"  # UNVALIDATED Windows default; MSMF measured 29.53 fps vs DSHOW 14.92 fps on laptop cam
     camera_open_timeout_s: float = 5.0  # UNVALIDATED default
     first_frame_timeout_s: float = 5.0  # UNVALIDATED default
     ui_poll_ms: int = 10
@@ -161,7 +163,7 @@ class Config:
                     "reference_fps", "pen_width", "dot_length_px", "capture_join_seconds",
                     "max_tip_jump_palm", "calibration_hold_seconds", "calibration_hold_radius",
                     "calibration_min_reach", "cutoff_stabilized", "cutoff_responsive",
-                    "camera_open_timeout_s", "first_frame_timeout_s"):
+                    "camera_open_timeout_s", "first_frame_timeout_s", "preview_max_hz"):
             if getattr(self, key) <= 0:
                 raise ValueError(f"{key} must be positive")
         for key in ("canvas_width", "canvas_height", "preview_width", "preview_max_width",

@@ -20,17 +20,39 @@
 @font-face{font-family:'Caveat';src:url('/assets/fonts/Caveat[wght].ttf') format('truetype');font-weight:100 900;font-display:block}
 @font-face{font-family:'Lato';src:url('/assets/fonts/Lato-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:block}
 @font-face{font-family:'Open Sans';src:url('/assets/fonts/OpenSans[wdth,wght].ttf') format('truetype');font-weight:300 800;font-display:block}
+.top-cta-group{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.collect-hero-btn{background:#124559;border-color:#124559;color:#fff;padding:10px 18px;font-weight:650;box-shadow:0 2px 6px rgba(18,69,89,.18)}
+.collect-hero-btn:hover{background:#0e3646}
+.studio-quickbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px 18px;background:var(--paper);border:1px solid var(--line);border-radius:13px;margin-bottom:16px}
+.studio-quickbar-left,.studio-quickbar-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cam-pill{border-radius:999px;padding:8px 15px;font-size:12px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
+.cam-pill.live{background:#e2eee5;border-color:#8eb89b;color:#1f4c3e}
+.cam-pill.starting,.cam-pill.stopping{background:#fef3c7;border-color:#f59e0b;color:#92400e}
+.cam-pill.error{background:#faefeb;border-color:#f2d2ca;color:#9e4536}
+.studio-consent-bar{background:#f7faf7;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.studio-grid{display:grid;grid-template-columns:290px minmax(0,1fr) 310px;gap:18px;align-items:start}
+.studio-presets{display:grid;grid-template-columns:1fr;gap:8px;margin:10px 0 14px}
+.preset-btn{text-align:left;padding:10px 12px;border-radius:9px;background:white;border:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+.preset-btn.selected{border-color:#124559;background:#eef6f9;box-shadow:0 0 0 1px #124559}
+.preset-btn strong{font-size:13px;color:var(--ink)}
+.preset-btn small{font-size:11px;color:var(--muted);font-weight:400}
+.studio-center-card{padding:18px;display:flex;flex-direction:column;gap:12px}
+.collect-prompt-stage{background:#f3f6f2;border:1px solid #dbe4da;border-radius:11px;padding:14px;display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:16px;align-items:center}
+.collect-live-canvas{width:100%;height:auto;background:white;border:1px solid var(--line);border-radius:8px;display:block}
+.collect-summary-item{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:white;font-size:11px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+@media(max-width:1180px){.studio-grid{grid-template-columns:1fr}.collect-prompt-stage{grid-template-columns:1fr}}
 </style>
 <link rel="stylesheet" href="/wizard.css">
 </head>
 <body>
 <header><div class="brand"><div class="mark" aria-hidden="true">a</div><strong>airwrite</strong><small>LOCAL STUDIO</small></div><div class="local"><span class="dot"></span><span id="connection">Connecting to localhost</span></div></header>
 <main class="shell">
-<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><button id="start" class="primary">Start camera</button></div>
-<nav class="stage-stepper" aria-label="Workflow stages" style="display:flex;gap:10px;margin:0 0 20px;">
+<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><div class="top-cta-group"><button id="topCollectBtn" type="button" class="collect-hero-btn">Collect Dataset</button><button id="start" class="primary">Start camera</button></div></div>
+<nav class="stage-stepper" aria-label="Workflow stages" style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 20px;">
   <button id="stepProfileBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">1. Profile</button>
   <button id="stepCalibBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">2. Optional Calibration</button>
   <button id="stepBoardBtn" type="button" class="stage-btn active" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--green);background:var(--green);color:white;font-weight:600;">3. Board</button>
+  <button id="stepCollectBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">4. Collect Dataset</button>
 </nav>
 
 <div id="stageProfile" hidden>
@@ -157,74 +179,6 @@
 <div id="basicCalBanner" class="cal-basic-banner">Using default setup — optional calibration available anytime in 2. Optional Calibration.</div>
 <div class="workspace">
 <div class="writing-column">
-<section class="panel practice-panel" id="collectSection" aria-labelledby="collectHeading">
-  <div class="practice-top">
-    <div>
-      <h2 id="collectHeading">Collect dataset <span id="collectStatusTag" class="tag" style="margin-left:8px">Inactive</span></h2>
-      <p class="supporting">Record landmark-only PILOT/CORE sessions with anchor hold, quality flags, and block rests.</p>
-    </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap">
-      <button id="collectStartBtn" class="primary" disabled>Collect data</button>
-      <button id="collectResumeBtn" class="quiet" disabled>Resume session</button>
-      <button id="collectExitBtn" class="quiet" hidden>Exit collection</button>
-    </div>
-  </div>
-  <div id="collectSetupRow" style="display:grid;grid-template-columns:repeat(6,minmax(85px,1fr));gap:10px;margin:12px 0;">
-    <div class="field" style="margin:0"><label for="collectProtocol">PROTOCOL</label><select id="collectProtocol"><option value="PILOT">PILOT (~30m)</option><option value="CORE">CORE (~35m)</option></select></div>
-    <div class="field" style="margin:0"><label for="collectTrigger">TRIGGER</label><select id="collectTrigger"><option value="HOLD_SPACE">HOLD_SPACE (EXACT)</option><option value="TOGGLE_SPACE">TOGGLE_SPACE (EXACT)</option><option value="PINCH">PINCH (DERIVED)</option></select></div>
-    <div class="field" style="margin:0"><label for="collectGuideMode">GUIDE</label><select id="collectGuideMode"><option value="ghost" selected>Faint Ghost Target</option><option value="baseline">Baseline Only</option><option value="none">None</option></select></div>
-    <div class="field" style="margin:0"><label for="collectDistance">DISTANCE</label><select id="collectDistance"><option value="normal">Normal</option><option value="close">Close</option><option value="far">Far</option></select></div>
-    <div class="field" style="margin:0"><label for="collectLighting">LIGHTING</label><select id="collectLighting"><option value="normal">Normal</option><option value="bright">Bright</option><option value="dim">Dim</option></select></div>
-    <div class="field" style="margin:0"><label for="collectSeed">SEED</label><input id="collectSeed" type="number" value="0" min="0" step="1"></div>
-  </div>
-  <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:6px 0;">
-    <label class="check"><input id="collectStayOnTargetCheck" type="checkbox"> Stay on Target (Repeat same freely)</label>
-    <label class="check"><input id="collectVariationNudgeCheck" type="checkbox"> Variation Nudge (cycle speed/size tags)</label>
-  </div>
-  <p id="collectEmpty" class="practice-empty">Accept dataset consent in Profile and start the live camera before collecting data.</p>
-  <div id="collectBody" hidden>
-    <div style="margin:8px 0;">
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px"><span id="collectProgressText">Sample 0 / 0</span><span id="collectTargetCountBadge" class="tag">Target: 0</span><span id="collectConditionText"></span></div>
-      <div style="height:8px;background:var(--wash);border:1px solid var(--line);border-radius:4px;overflow:hidden"><div id="collectProgressBar" style="height:100%;width:0%;background:var(--green);transition:width .2s"></div></div>
-    </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0;">
-      <input id="collectCustomTargetInput" type="text" placeholder="Custom target (e.g. a, hello, 7)" maxlength="80" style="width:185px;border:1px solid var(--line);border-radius:6px;padding:6px 8px;">
-      <input id="collectTargetRepsInput" type="number" min="1" max="100" placeholder="Reps (∞)" style="width:82px;border:1px solid var(--line);border-radius:6px;padding:6px 8px;">
-      <button id="collectSetTargetBtn" type="button">Set Target</button>
-      <button id="collectRepeatTargetBtn" type="button">+ Another Sample of This</button>
-    </div>
-    <div id="collectRestBanner" hidden style="padding:10px 14px;background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;margin:10px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-      <span id="collectRestCountdown" style="font-weight:600;color:#92400e;">Rest break: 45s</span>
-      <button id="collectRestDoneBtn" type="button" class="primary">Resume Block</button>
-    </div>
-    <div class="practice-body">
-      <div class="practice-reference">
-        <svg id="collectTargetSvg" viewBox="0 0 960 640" role="img" aria-label="Dataset target guide" hidden></svg>
-        <div id="collectTargetText" class="practice-target-text">—</div>
-        <div id="collectTargetHint" class="practice-target-name"></div>
-      </div>
-      <div>
-        <div class="metrics" style="margin:0 0 10px 0;padding-top:0;border-top:none;grid-template-columns:repeat(4,1fr);">
-          <div><div class="metric-label">Visible hand</div><div class="metric-value"><b id="collectVisPct">—</b><span>%</span></div></div>
-          <div><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
-          <div><div class="metric-label">Jitter</div><div class="metric-value"><b id="collectJitterPx">—</b><span>px</span></div></div>
-          <div><div class="metric-label">FPS</div><div class="metric-value"><b id="collectFps">—</b></div></div>
-        </div>
-        <p id="collectFlagAlert" class="practice-state" role="status" aria-live="polite"></p>
-        <div class="practice-actions">
-          <button id="collectConfirmBtn" class="primary" disabled>Keep / Confirm</button>
-          <button id="collectRedoBtn" disabled>Redo (R)</button>
-          <button id="collectDiscardBtn" class="quiet danger" disabled>Discard (D)</button>
-          <button id="collectRestBtn" class="quiet" disabled>Take Break</button>
-        </div>
-      </div>
-    </div>
-    <div style="margin-top:10px;">
-      <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px;">Recorded Samples Filmstrip (landmark-only vector previews)</div>
-      <div id="collectFilmstrip" style="display:flex;gap:8px;overflow-x:auto;padding:4px 0;"></div>
-    </div>
-  </div>
-</section>
 <details class="panel" style="margin-bottom:16px;padding:12px 18px;" id="advancedSettings">
 <summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--muted);margin-bottom:12px;">Settings → Studio Hand, Finger Color &amp; Trigger Customization (UNVALIDATED timing defaults)</summary>
 <section class="panel" id="studioCustomPanel" style="border:none;padding:0;margin-bottom:14px;">
@@ -309,13 +263,176 @@
 </aside>
 </div>
 </div>
+
+<div id="stageCollect" hidden>
+  <section class="studio-quickbar" aria-label="Collect Dataset quick controls">
+    <div class="studio-quickbar-left">
+      <button id="collectCamToggleBtn" type="button" class="cam-pill">Turn Camera ON</button>
+      <span id="collectCamStatusBadge" class="tag">Camera OFF</span>
+      <button id="collectBackBoardBtn" type="button" class="quiet" style="font-size:12px;padding:6px 10px;">← Board</button>
+    </div>
+    <div class="studio-quickbar-right">
+      <label style="font-size:11px;color:var(--muted);">Trigger <select id="collectQuickTrigger" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="HOLD_SPACE">Hold Space</option><option value="TOGGLE_SPACE">Toggle Space</option><option value="PINCH">Pinch</option></select></label>
+      <label style="font-size:11px;color:var(--muted);">Hand <select id="collectQuickHand" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto</option></select></label>
+      <label style="font-size:11px;color:var(--muted);">Guide <select id="collectQuickGuideMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="ghost">Ghost Target</option><option value="baseline">Baseline</option><option value="none">None</option></select></label>
+      <label class="check" style="font-size:11px;"><input id="collectQuickFingerOnly" type="checkbox" checked> Finger-Only</label>
+      <label class="check" style="font-size:11px;"><input id="collectQuickMirror" type="checkbox" checked> Mirror</label>
+    </div>
+  </section>
+
+  <section id="collectConsentCard" class="studio-consent-bar" aria-label="Local dataset privacy and consent">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong style="font-size:12px;">Local Privacy:</strong>
+      <span id="collectConsentBadge" class="tag">Consent Required</span>
+      <span class="supporting">Writer <code id="collectWriterBadge">—</code> · Landmarks, events &amp; metadata only (zero frames saved)</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div id="collectQuickProfileWrap" style="display:flex;align-items:center;gap:6px;" hidden>
+        <input id="collectQuickProfileName" type="text" placeholder="Quick profile name" maxlength="60" style="border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12px;width:155px;">
+        <button id="collectQuickProfileBtn" type="button" style="font-size:12px;padding:5px 10px;">Create Profile</button>
+      </div>
+      <div id="collectQuickConsentWrap" style="display:flex;align-items:center;gap:8px;" hidden>
+        <label class="check" style="font-size:12px;"><input id="collectConsentCheck" type="checkbox"> Save local landmark-only consent</label>
+        <button id="collectConsentAcceptBtn" type="button" class="primary" style="font-size:12px;padding:5px 11px;">Accept &amp; Unlock</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="studio-grid" id="collectSection" aria-labelledby="collectHeading">
+    <aside class="panel" style="padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+        <h2 id="collectHeading" style="font-size:15px;margin:0;">What to Record</h2>
+        <span id="collectStatusTag" class="tag">Inactive</span>
+      </div>
+      <p class="supporting" style="margin-bottom:10px;">Choose a preset. No 3-2-1 countdown; recording unlocks with zero mandatory calibration.</p>
+
+      <div class="studio-presets" role="group" aria-label="Recording presets">
+        <button id="presetRepeatBtn" type="button" class="preset-btn selected" data-preset="repeat_infinity"><strong>Repeat One Target (∞)</strong><small>One letter or word repeatedly until Next or Stop</small></button>
+        <button id="presetPilotBtn" type="button" class="preset-btn" data-preset="quick_pilot"><strong>Quick Pilot</strong><small>Balanced letters &amp; lifted words baseline session</small></button>
+        <button id="presetCoreBtn" type="button" class="preset-btn" data-preset="full_core"><strong>Full Core Session</strong><small>Complete multi-block CORE dataset protocol</small></button>
+        <button id="presetCustomBtn" type="button" class="preset-btn" data-preset="custom_list"><strong>Custom List</strong><small>Comma-separated letters, digits, or words</small></button>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button id="collectStartBtn" type="button" class="primary" style="flex:1;" disabled>Start Session</button>
+        <button id="collectResumeBtn" type="button" class="quiet" disabled>Resume</button>
+        <button id="collectExitBtn" type="button" class="quiet" hidden>Finish &amp; Exit</button>
+      </div>
+
+      <div style="margin:10px 0;">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px;"><span id="collectProgressText">Sample 0 / 0</span><span id="collectTargetCountBadge" class="tag">Attempt #0</span></div>
+        <div style="height:8px;background:var(--wash);border:1px solid var(--line);border-radius:4px;overflow:hidden;"><div id="collectProgressBar" style="height:100%;width:0%;background:var(--green);transition:width .2s;"></div></div>
+      </div>
+
+      <div id="collectRestBanner" hidden style="padding:10px 12px;background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;margin:10px 0;display:flex;flex-direction:column;gap:8px;">
+        <span id="collectRestCountdown" style="font-weight:600;color:#92400e;font-size:12px;">Rest break: 45s</span>
+        <button id="collectRestDoneBtn" type="button" class="primary" style="font-size:12px;padding:6px 10px;">Resume Block</button>
+      </div>
+
+      <details id="collectSetupDetails" style="border-top:1px solid var(--line);padding-top:10px;margin-top:8px;">
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--muted);">Protocol &amp; Condition Options</summary>
+        <div id="collectSetupRow" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+          <div class="field" style="margin:0"><label for="collectProtocol">PROTOCOL</label><select id="collectProtocol"><option value="PILOT">PILOT (~30m)</option><option value="CORE">CORE (~35m)</option></select></div>
+          <div class="field" style="margin:0"><label for="collectTrigger">TRIGGER</label><select id="collectTrigger"><option value="HOLD_SPACE">HOLD_SPACE</option><option value="TOGGLE_SPACE">TOGGLE_SPACE</option><option value="PINCH">PINCH</option></select></div>
+          <div class="field" style="margin:0"><label for="collectGuideMode">GUIDE</label><select id="collectGuideMode"><option value="ghost" selected>Ghost Target</option><option value="baseline">Baseline</option><option value="none">None</option></select></div>
+          <div class="field" style="margin:0"><label for="collectDistance">DISTANCE</label><select id="collectDistance"><option value="normal">Normal</option><option value="close">Close</option><option value="far">Far</option></select></div>
+          <div class="field" style="margin:0"><label for="collectLighting">LIGHTING</label><select id="collectLighting"><option value="normal">Normal</option><option value="bright">Bright</option><option value="dim">Dim</option></select></div>
+          <div class="field" style="margin:0"><label for="collectSeed">SEED</label><input id="collectSeed" type="number" value="0" min="0" step="1"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+          <label class="check" style="font-size:11px;"><input id="collectStayOnTargetCheck" type="checkbox" checked> Stay on Target (Repeat same)</label>
+          <label class="check" style="font-size:11px;"><input id="collectVariationNudgeCheck" type="checkbox"> Variation Nudge (speed/size tags)</label>
+        </div>
+      </details>
+    </aside>
+
+    <section class="panel studio-center-card" aria-label="Active recording stage">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <input id="collectCustomTargetInput" type="text" value="a" placeholder="Target or comma list (e.g. a, hello, 7)" maxlength="240" style="flex:1;min-width:170px;border:1px solid var(--line);border-radius:6px;padding:7px 9px;">
+        <input id="collectTargetRepsInput" type="number" min="1" max="100" placeholder="Reps (∞)" style="width:88px;border:1px solid var(--line);border-radius:6px;padding:7px 9px;">
+        <button id="collectSetTargetBtn" type="button">Apply Target</button>
+        <button id="collectRepeatTargetBtn" type="button" class="quiet">+ Repeat</button>
+      </div>
+
+      <p id="collectEmpty" class="practice-empty" style="margin:8px 0;">Accept local consent above and turn the camera ON to begin collecting landmark-only samples.</p>
+
+      <div id="collectBody" hidden>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:6px;" id="collectConditionText"></div>
+        <div class="collect-prompt-stage">
+          <div class="practice-reference" style="min-height:150px;">
+            <svg id="collectTargetSvg" viewBox="0 0 960 640" role="img" aria-label="Dataset target guide" hidden></svg>
+            <div id="collectTargetText" class="practice-target-text">—</div>
+            <div id="collectTargetHint" class="practice-target-name"></div>
+          </div>
+          <div>
+            <canvas id="collectStrokeCanvas" class="collect-live-canvas" width="480" height="320" aria-label="Live landmark-only collect stroke canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="metrics" style="margin:10px 0;padding-top:10px;grid-template-columns:repeat(4,1fr);">
+          <div><div class="metric-label">Visible hand</div><div class="metric-value"><b id="collectVisPct">—</b><span>%</span></div></div>
+          <div><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
+          <div><div class="metric-label">Jitter</div><div class="metric-value"><b id="collectJitterPx">—</b><span>px</span></div></div>
+          <div><div class="metric-label">FPS</div><div class="metric-value"><b id="collectFps">—</b></div></div>
+        </div>
+
+        <p id="collectFlagAlert" class="practice-state" role="status" aria-live="polite" style="margin:0 0 10px 0;"></p>
+
+        <div class="practice-actions">
+          <button id="collectConfirmBtn" type="button" class="primary" disabled>Keep / Confirm (↵)</button>
+          <button id="collectRedoBtn" type="button" disabled>Redo (R)</button>
+          <button id="collectDiscardBtn" type="button" class="quiet danger" disabled>Discard (D)</button>
+          <button id="collectNextTargetBtn" type="button" disabled>Next Target (N)</button>
+          <button id="collectPauseBtn" type="button" class="quiet" disabled>Pause (P)</button>
+          <button id="collectRestBtn" type="button" class="quiet" disabled>Take Break</button>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px;">Recent Vector Filmstrip (landmark-only · zero images)</div>
+          <div id="collectFilmstrip" style="display:flex;gap:8px;overflow-x:auto;padding:4px 0;"></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <strong style="font-size:13px;">Live Camera Preview</strong>
+          <button id="collectPreviewToggleBtn" type="button" class="quiet" style="font-size:11px;padding:4px 9px;" aria-expanded="false">Show Preview</button>
+        </div>
+        <div id="collectPreviewBox" class="preview" style="margin:0;" hidden>
+          <img id="collectPreview" class="preview-img" alt="Collect studio live preview" hidden>
+          <canvas id="collectOverlay" class="preview-overlay" width="320" height="240"></canvas>
+        </div>
+        <p class="supporting" style="margin-top:8px;">Collapsed by default to keep CPU headroom dedicated to smooth 30 fps tracking.</p>
+      </section>
+
+      <section class="panel" style="padding:14px;">
+        <strong style="font-size:13px;display:block;margin-bottom:6px;">Storage &amp; Session Stats</strong>
+        <p id="collectStatsSummary" class="supporting">No active collection session yet.</p>
+      </section>
+
+      <section class="panel" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:13px;">Summary &amp; Replay</strong>
+          <button id="collectSummaryToggleBtn" type="button" class="quiet" style="font-size:11px;padding:4px 9px;" aria-expanded="false">Open Drawer</button>
+        </div>
+        <div id="collectSummaryDrawer" hidden style="margin-top:10px;max-height:260px;overflow-y:auto;">
+          <div id="collectSessionsList"></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+
 <div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
-<div class="keys" id="shortcutBar"><span data-stages="board"><kbd>Space</kbd>Hold/Toggle trigger</span><span data-stages="board"><kbd>Enter</kbd>Next word / confirm</span><span data-stages="board"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard sample</span><span data-stages="board"><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span data-stages="board"><kbd>P</kbd>Pause</span><span data-stages="board"><kbd>F</kbd>Change finger</span><span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift C</kbd>Calibrate</span><span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel calibration</span><span data-stages="board"><kbd>Ctrl Z</kbd>Undo</span></div>
+<div class="keys" id="shortcutBar"><span data-stages="board,collect"><kbd>Space</kbd>Hold/Toggle trigger</span><span data-stages="board,collect"><kbd>Enter</kbd>Next word / confirm</span><span data-stages="board,collect"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard sample</span><span data-stages="collect"><kbd>N</kbd>Next target</span><span data-stages="board"><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span data-stages="board,collect"><kbd>P</kbd>Pause</span><span data-stages="board"><kbd>F</kbd>Change finger</span><span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift C</kbd>Calibrate</span><span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel calibration</span><span data-stages="board"><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
 <script src="/typography.js"></script>
 <script src="/wizard.js"></script>
 <script src="/studio_ui.js"></script>
+<script src="/collect_studio_ui.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -337,9 +454,10 @@ function setStage(stage){
  if($('stageProfile'))$('stageProfile').hidden=(stage!=='profile');
  if($('stageCalibration'))$('stageCalibration').hidden=(stage!=='calibration');
  if($('stageBoard'))$('stageBoard').hidden=(stage!=='board');
+ if($('stageCollect'))$('stageCollect').hidden=(stage!=='collect');
  if($('start'))$('start').hidden=(stage==='calibration');
- const map={profile:'stepProfileBtn',calibration:'stepCalibBtn',board:'stepBoardBtn'};
- ['stepProfileBtn','stepCalibBtn','stepBoardBtn'].forEach(id=>{
+ const map={profile:'stepProfileBtn',calibration:'stepCalibBtn',board:'stepBoardBtn',collect:'stepCollectBtn'};
+ ['stepProfileBtn','stepCalibBtn','stepBoardBtn','stepCollectBtn'].forEach(id=>{
   const btn=$(id);
   if(btn){
    const active=(id===map[stage]);
@@ -349,10 +467,15 @@ function setStage(stage){
    btn.style.borderColor=active?'var(--green)':'var(--line)';
   }
  });
+ if($('topCollectBtn')){
+  $('topCollectBtn').style.outline=(stage==='collect')?'2px solid #96b6a2':'none';
+ }
  updateShortcutBar(stage);
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
-let profileBusy=false, practiceBusy=false, connected=false, profileListKey='', targetKey='', consentProfileKey='', stateRequest=0, lastRenderedRequest=0;
+let profileBusy=false, practiceBusy=false, camToggleBusy=false, selectedPresetId='repeat_infinity', collectPreviewExpanded=false, collectSummaryExpanded=false;
+let stateInFlight=false, stateAbort=null, pendingCanvasState=null, canvasRafId=0, collectSessionsKey='';
+let connected=false, profileListKey='', targetKey='', consentProfileKey='', stateRequest=0, lastRenderedRequest=0;
 function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
 function notice(text,error=false){setText('message',text);$('message').classList.toggle('error',error);if(error)errorUntil=Date.now()+5000}
 function command(action,extra={}){
@@ -687,24 +810,64 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
  }
 }
 
-function renderInk(s){
- const surface=$('ink');
- if(s.ink!==null) cachedStrokes=s.ink;
- const mode=s.view_mode||'INK';
+function drawCollectStrokeCanvas(s){
+ const cv=$('collectStrokeCanvas');
+ if(!cv||!s)return;
+ const cw=s.width||960, ch=s.height||640;
+ if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+ const ctx=cv.getContext('2d');
+ ctx.fillStyle='#ffffff';
+ ctx.fillRect(0,0,cw,ch);
+ const strokes=s.ink!==null?s.ink:cachedStrokes;
+ if(Array.isArray(strokes)){
+  for(const st of strokes)mark(ctx,st,s.ink_color||'#285f4e');
+ }
+ if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
+ const tip=s.finger_overlay?.tip_xy;
+ if(s.cursor){
+  ctx.beginPath();ctx.arc(...s.cursor,7,0,Math.PI*2);
+  ctx.strokeStyle=s.finger_overlay?.color||'#124559';ctx.lineWidth=2;ctx.stroke();
+ }else if(Array.isArray(tip)&&tip.length>=2){
+  ctx.beginPath();ctx.arc(tip[0]*cw,tip[1]*ch,6,0,Math.PI*2);
+  ctx.strokeStyle=s.finger_overlay?.color||'#38bdf8';ctx.lineWidth=2;ctx.stroke();
+ }
+}
 
- inkLayer.width=surface.width=s.width;
- inkLayer.height=surface.height=s.height;
+function flushCanvasRender(){
+ canvasRafId=0;
+ const s=pendingCanvasState;
+ if(!s)return;
+ pendingCanvasState=null;
+ if(s.ink!==null)cachedStrokes=s.ink;
+ if(s.ink!==null)inkRevision=s.ink_revision;
+ if(currentStage==='collect'){
+  drawCollectStrokeCanvas(s);
+  return;
+ }
+ const surface=$('ink');
+ const mode=s.view_mode||'INK';
+ if(inkLayer.width!==s.width||inkLayer.height!==s.height){inkLayer.width=s.width;inkLayer.height=s.height;}
+ if(surface.width!==s.width||surface.height!==s.height){surface.width=s.width;surface.height=s.height;}
  const ictx=inkLayer.getContext('2d');
  renderCanvasContent(ictx, s, mode, false);
-
- if(s.ink!==null) inkRevision=s.ink_revision;
-
  const ctx=surface.getContext('2d');
  ctx.drawImage(inkLayer,0,0);
  if(s.active) mark(ctx,s.active,s.ink_color);
  if(s.cursor){
   ctx.beginPath();ctx.arc(...s.cursor,6,0,Math.PI*2);
   ctx.strokeStyle='#a07752';ctx.lineWidth=1;ctx.stroke();
+ }
+}
+
+function renderInk(s){
+ if(!s)return;
+ if(s.ink!==null)cachedStrokes=s.ink;
+ if(s.ink!==null)inkRevision=s.ink_revision;
+ pendingCanvasState=s;
+ if(!canvasRafId && typeof requestAnimationFrame==='function'){
+  canvasRafId=requestAnimationFrame(flushCanvasRender);
+ }else if(typeof requestAnimationFrame!=='function'){
+  flushCanvasRender();
  }
 }
 
@@ -778,11 +941,23 @@ $('ink').addEventListener('click', (e) => {
  }
  hideWordEditor();
 });
+function currentPreviewVisible(){
+ if(window.AirwriteCollectStudio){
+  return window.AirwriteCollectStudio.isPreviewVisible({
+   stage:currentStage,
+   boardPreviewVisible:true,
+   collectPreviewExpanded:collectPreviewExpanded,
+  });
+ }
+ return currentStage!=='collect'||collectPreviewExpanded;
+}
 function updatePreview(s){
- const img=$('preview');
- const ready=s.preview?.status==='READY'&&s.enabled;
- img.hidden=!ready;
- const ov=$('boardOverlay');
+ const wantCollect=(currentStage==='collect'&&collectPreviewExpanded);
+ const img=wantCollect?$('collectPreview'):$('preview');
+ const ov=wantCollect?$('collectOverlay'):$('boardOverlay');
+ const ready=s.preview?.status==='READY'&&s.enabled&&currentPreviewVisible();
+ if($('preview'))$('preview').hidden=!(s.preview?.status==='READY'&&s.enabled&&currentStage==='board');
+ if($('collectPreview'))$('collectPreview').hidden=!(s.preview?.status==='READY'&&s.enabled&&wantCollect);
  if(ov){
   if(window.AirwriteStudioUI){
    const reach=s.calibration?.overlay?.reach_box;
@@ -795,12 +970,31 @@ function updatePreview(s){
    }
   }
  }
- if(!ready||previewBusy||performance.now()-lastPreview<125)return;
+ if(!img||!ready||previewBusy||performance.now()-lastPreview<100)return;
  previewBusy=true;lastPreview=performance.now();
  img.onload=img.onerror=()=>{previewBusy=false};
  img.src='/api/preview.jpg?r='+(s.preview?.revision||0)+'&t='+Date.now();
 }
-async function readState(){const request=++stateRequest;const response=await fetch('/api/state?revision='+encodeURIComponent(inkRevision)+'&client='+encodeURIComponent(client),{cache:'no-store'});if(!response.ok)throw new Error('Local server unavailable');const s=await response.json();if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s)}return s}
+async function readState(forceRefresh=false){
+ if(stateInFlight && !forceRefresh)return state;
+ stateInFlight=true;
+ const request=++stateRequest;
+ if(stateAbort){try{stateAbort.abort();}catch(_e){}}
+ const controller=typeof AbortController!=='undefined'?new AbortController():null;
+ stateAbort=controller;
+ const pv=currentPreviewVisible()?'1':'0';
+ const url='/api/state?revision='+encodeURIComponent(inkRevision)+'&client='+encodeURIComponent(client)+'&preview_visible='+pv;
+ try{
+  const response=await fetch(url,{cache:'no-store',signal:controller?controller.signal:undefined});
+  if(!response.ok)throw new Error('Local server unavailable');
+  const s=await response.json();
+  if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s);}
+  return s;
+ }finally{
+  stateInFlight=false;
+  if(stateAbort===controller)stateAbort=null;
+ }
+}
 async function profileCommand(action,extra){
  if(!profileEditable())return;
  profileBusy=true;updateProfileControls();
@@ -808,9 +1002,9 @@ async function profileCommand(action,extra){
   await command(action,extra);
   if(action==='profile_create'){
    $('profileName').value='';
-   setStage('board');
+   if(currentStage!=='collect')setStage('board');
   }
-  await readState();
+  await readState(true);
  }
  catch(error){notice(error.message,true)}
  finally{profileBusy=false;updateProfileControls()}
@@ -1024,12 +1218,102 @@ async function replayCollectSample(col,item){
   notice(`Replaying sample #${item.seq_num} ("${item.target_text}") on Dataset Replay QC canvas.`);
  }catch(err){notice('Replay error: '+(err.message||err),true);}
 }
+function renderCollectSummaryDrawer(sessions){
+ const list=$('collectSessionsList');
+ if(!list)return;
+ const key=JSON.stringify((sessions||[]).map(x=>[x.session_id,x.num_samples,x.num_frames,x.duration_s]));
+ if(key===collectSessionsKey)return;
+ collectSessionsKey=key;
+ if(!sessions||!sessions.length){
+  list.innerHTML='<p class="supporting">No saved sessions yet for this writer.</p>';
+  return;
+ }
+ list.replaceChildren();
+ const frag=document.createDocumentFragment();
+ for(const row of [...sessions].reverse().slice(0,25)){
+  const div=document.createElement('div');
+  div.className='collect-summary-item';
+  const left=document.createElement('span');
+  left.textContent=`${row.session_id} (${row.protocol_id||'PILOT'}) · ${row.num_samples||0} samples · ${(Number(row.duration_s)||0).toFixed(1)}s`;
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.className='quiet';
+  btn.style.fontSize='10px';
+  btn.style.padding='3px 7px';
+  btn.textContent='Inspect QC';
+  btn.onclick=()=>{setStage('profile');refreshQcDashboard(true).catch(()=>{});};
+  div.append(left,btn);
+  frag.appendChild(div);
+ }
+ list.appendChild(frag);
+}
 function renderCollect(s){
- const col=s.collect, active=!!col, st=s.studio||{};
- const consented=!!s.dataset?.recording_allowed;
+ const col=s.collect, active=!!col, st=s.studio||{}, ds=s.dataset||{};
+ const consented=!!ds.recording_allowed;
  const live=ownCamera()&&!!s.camera_ready&&!s.calibrating;
- const blockedReason=!s.profile?'Select a profile first':!consented?'CONSENT_REQUIRED: accept consent in Profile first':!live?'Start your camera to collect data':s.practice?'Exit practice before collecting data':'';
+ const blockedReason=!s.profile?'Create or choose a profile above':!consented?'Accept local landmark-only consent above':!live?'Turn the camera ON above to record':s.practice?'Exit guided practice first':'';
  const sessions=Array.isArray(s.collect_sessions)?s.collect_sessions:[];
+
+ if($('stepCollectBtn'))$('stepCollectBtn').disabled=false;
+ if($('topCollectBtn'))$('topCollectBtn').disabled=false;
+
+ const badgeInfo=window.AirwriteCollectStudio
+  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,s.fps,s.enabled,s.camera_ready)
+  :{state:s.enabled?(s.camera_ready?'LIVE':'STARTING'):'OFF',text:s.enabled?'Camera LIVE':'Camera OFF',isLive:!!s.camera_ready,isBusy:false,isError:false};
+ const camBtn=$('collectCamToggleBtn'), camBadge=$('collectCamStatusBadge');
+ if(camBtn&&!camToggleBusy){
+  camBtn.disabled=!connected||!!s.tuning?.busy;
+  camBtn.textContent=s.enabled?'Turn Camera OFF':'Turn Camera ON';
+  camBtn.className='cam-pill '+(s.enabled?'live':'');
+ }
+ if(camBadge){
+  camBadge.textContent=badgeInfo.text;
+  camBadge.className='tag';
+  camBadge.style.background=badgeInfo.isLive?'#e2eee5':badgeInfo.isError?'#faefeb':badgeInfo.isBusy?'#fef3c7':'';
+  camBadge.style.color=badgeInfo.isLive?'#1f4c3e':badgeInfo.isError?'#9e4536':badgeInfo.isBusy?'#92400e':'';
+ }
+
+ if($('collectQuickTrigger')&&document.activeElement!==$('collectQuickTrigger'))$('collectQuickTrigger').value=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
+$('collectQuickTrigger').disabled=!!state?.collect;
+if($('collectTrigger')&&document.activeElement!==$('collectTrigger'))$('collectTrigger').value=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
+$('collectTrigger').disabled=!!state?.collect;
+ if($('collectQuickHand')&&document.activeElement!==$('collectQuickHand'))$('collectQuickHand').value=st.hand||'Right';
+ if($('collectQuickGuideMode')&&document.activeElement!==$('collectQuickGuideMode'))$('collectQuickGuideMode').value=(col?col.guide_mode:st.guide_mode)||'ghost';
+ if($('collectQuickFingerOnly'))$('collectQuickFingerOnly').checked=(st.overlay_mode||'FINGER_ONLY')!=='FULL_SKELETON';
+ if($('collectQuickMirror')){$('collectQuickMirror').checked=!!s.mirror;$('collectQuickMirror').disabled=!!state?.collect;$('collectQuickMirror').title='Mirroring is invariant - capture mirroring is mandatory.';}
+
+ setText('collectWriterBadge',ds.writer_id||'—');
+ const cBadge=$('collectConsentBadge');
+ if(cBadge){
+  if(!s.profile){cBadge.textContent='No Profile';cBadge.style.background='#faefeb';cBadge.style.color='#9e4536';}
+  else if(consented){cBadge.textContent='Consent Ready';cBadge.style.background='#e2eee5';cBadge.style.color='#1f4c3e';}
+  else{cBadge.textContent='Consent Needed';cBadge.style.background='#fef3c7';cBadge.style.color='#92400e';}
+ }
+ if($('collectQuickProfileWrap'))$('collectQuickProfileWrap').hidden=!!s.profile;
+ if($('collectQuickConsentWrap'))$('collectQuickConsentWrap').hidden=!s.profile||consented;
+ if($('collectConsentAcceptBtn'))$('collectConsentAcceptBtn').disabled=!connected||!s.profile||!$('collectConsentCheck').checked||s.enabled;
+
+ [['presetRepeatBtn','repeat_infinity'],['presetPilotBtn','quick_pilot'],['presetCoreBtn','full_core'],['presetCustomBtn','custom_list']].forEach(([bid,pid])=>{
+  const btn=$(bid);
+  if(btn){btn.classList.toggle('selected',selectedPresetId===pid);btn.disabled=active;}
+ });
+
+ if($('collectPreviewBox'))$('collectPreviewBox').hidden=!collectPreviewExpanded;
+ if($('collectPreviewToggleBtn')){
+  $('collectPreviewToggleBtn').textContent=collectPreviewExpanded?'Hide Preview':'Show Preview';
+  $('collectPreviewToggleBtn').setAttribute('aria-expanded',String(collectPreviewExpanded));
+ }
+ if($('collectSummaryDrawer'))$('collectSummaryDrawer').hidden=!collectSummaryExpanded;
+ if($('collectSummaryToggleBtn')){
+  $('collectSummaryToggleBtn').textContent=collectSummaryExpanded?'Hide Drawer':'Open Drawer';
+  $('collectSummaryToggleBtn').setAttribute('aria-expanded',String(collectSummaryExpanded));
+ }
+ renderCollectSummaryDrawer(sessions);
+ if(window.AirwriteCollectStudio){
+  const stats=window.AirwriteCollectStudio.summarizeCollectStats(col,sessions);
+  setText('collectStatsSummary',stats.summaryLine);
+ }
+
  $('collectStartBtn').hidden=active;
  $('collectResumeBtn').hidden=active;
  $('collectExitBtn').hidden=!active;
@@ -1044,8 +1328,11 @@ function renderCollect(s){
   $('collectVariationNudgeCheck').checked=!!st.variation_nudge;
   collectFilmstripKey='';
   if($('collectFilmstrip').children.length)$('collectFilmstrip').replaceChildren();
-  setText('collectStatusTag',blockedReason?(!consented&&s.profile?'CONSENT_REQUIRED':'Blocked'):'Ready');
-  setText('collectEmpty',blockedReason?`Collect data blocked: ${blockedReason}`:'Ready to record PILOT or CORE dataset sessions (anchor first, no per-sample 3-2-1 countdown).');
+  setText('collectStatusTag',blockedReason?(!consented&&s.profile?'CONSENT_REQUIRED':'Waiting'):'Ready');
+  setText('collectEmpty',blockedReason?`Ready check: ${blockedReason}.`:'Choose a preset on the left (Repeat Target ∞, Quick Pilot, Full Core, or Custom List) and click Start Session.');
+  setText('collectTargetCountBadge','Attempt #0');
+  setText('collectProgressText','Sample 0 / 0');
+  $('collectProgressBar').style.width='0%';
   return;
  }
  $('collectStayOnTargetCheck').checked=!!col.stay_on_target;
@@ -1054,7 +1341,7 @@ function renderCollect(s){
  setText('collectStatusTag',col.phase);
  setText('collectProgressText',`Sample ${Math.min(col.prompt_index+1,col.total_prompts)}/${col.total_prompts} · Saved ${col.saved_samples} · Block ${col.block_id} (${col.block_elapsed_s.toFixed(0)}/${col.block_length_s.toFixed(0)}s) · Since rest ${col.seconds_since_rest.toFixed(1)}s`);
  const repsStr=col.target_reps?`/${col.target_reps}`:' (∞)';
- setText('collectTargetCountBadge',`Target: ${col.current_target_count||0}${col.stay_on_target?repsStr:''}`);
+ setText('collectTargetCountBadge',`Attempt #${(col.current_target_count||0)+1}${col.stay_on_target?repsStr:''}`);
  setText('collectProgressBar','');
  $('collectProgressBar').style.width=(col.progress_pct||0)+'%';
  const p=col.prompt||{};
@@ -1076,7 +1363,7 @@ function renderCollect(s){
   $('collectTargetSvg').hidden=true;
  }else if(col.phase==='COMPLETED'){
   setText('collectTargetText','SESSION COMPLETE');
-  setText('collectTargetHint',`Recorded ${col.saved_samples} samples cleanly via storage layer.`);
+  setText('collectTargetHint',`Recorded ${col.saved_samples} samples cleanly via v2 compact storage.`);
   $('collectTargetSvg').hidden=true;
  }else{
   setText('collectTargetText',p.target_text||'—');
@@ -1093,6 +1380,9 @@ function renderCollect(s){
  $('collectConfirmBtn').disabled=!(col.phase==='RECORDING'||rev.active);
  $('collectRedoBtn').disabled=!(col.phase==='RECORDING'||rev.active||col.saved_samples>0);
  $('collectDiscardBtn').disabled=!(col.phase==='RECORDING'||rev.active);
+ $('collectNextTargetBtn').disabled=!connected||resting||col.phase==='COMPLETED'||col.phase==='ANCHOR_HOLD'||col.phase==='ANCHOR_CORNERS';
+ $('collectPauseBtn').disabled=!connected||!s.enabled;
+ $('collectPauseBtn').textContent=s.state==='PAUSED'?'Resume (P)':'Pause (P)';
  $('collectRestBtn').disabled=!(col.phase==='PROMPT_READY'||col.phase==='RECORDING');
  $('collectSetTargetBtn').disabled=!connected||resting;
  $('collectRepeatTargetBtn').disabled=!connected||resting||col.phase==='COMPLETED';
@@ -1102,15 +1392,15 @@ function renderCollect(s){
   collectFilmstripKey=stripKey;
   window.AirwriteStudioUI.renderFilmstripCards($('collectFilmstrip'),strip,{
    onReplay:(item)=>replayCollectSample(col,item),
-   onRedo:(item)=>command('collect_redo',{sample_id:item.sample_id}).then(()=>readState()),
-   onDiscard:(item)=>command('collect_discard',{sample_id:item.sample_id}).then(()=>readState()),
+   onRedo:(item)=>command('collect_redo',{sample_id:item.sample_id}).then(()=>readState(true)),
+   onDiscard:(item)=>command('collect_discard',{sample_id:item.sample_id}).then(()=>readState(true)),
   });
  }
 }
 async function refresh(){
  let delay=50;
- try{const s=await readState();delay=s.poll_ms}
- catch(error){connected=false;$('connection').textContent='Local server disconnected';notice('Connection lost. Open run_localhost_web.bat and keep its window open. This page reconnects automatically.',true);held=false;updateProfileControls();if(state)renderPractice(state);delay=1000}
+ try{const s=await readState();delay=s?.poll_ms||50;}
+ catch(error){if(error?.name!=='AbortError'){connected=false;$('connection').textContent='Local server disconnected';notice('Connection lost. Open run_localhost_web.bat and keep its window open. This page reconnects automatically.',true);held=false;updateProfileControls();if(state)renderPractice(state);delay=1000}}
  setTimeout(refresh,delay);
 }
 async function heartbeat(){if(connected&&(state?.owner===client||state?.enabled))await safeCommand('heartbeat');setTimeout(heartbeat,heartbeatMs)}
@@ -1147,23 +1437,42 @@ function calibrate(){
   wizardUI.controller.sendAction(act);
  }
 }
-$('start').onclick=async()=>{
+async function toggleCameraFast(stayInCollect=false){
+ if(camToggleBusy)return;
+ camToggleBusy=true;
  held=false;resetCorners();
- if(state?.enabled){
-  await safeCommand('stop');
- }else{
-  setStage('board');
-  await safeCommand('start');
+ const stopping=!!state?.enabled;
+ if($('start'))$('start').textContent=stopping?'Stopping…':'Starting…';
+ if($('collectCamToggleBtn'))$('collectCamToggleBtn').textContent=stopping?'Stopping…':'Starting…';
+ try{
+  if(stopping){
+   await safeCommand('stop');
+  }else{
+   if(!stayInCollect)setStage('board');
+   await safeCommand('start');
+  }
+  await readState(true);
+ }finally{
+  camToggleBusy=false;
+  if(state){
+   $('start').textContent=state.enabled?'Stop camera':'Start camera';
+   renderCollect(state);
+  }
  }
-};
+}
+$('start').onclick=()=>toggleCameraFast(currentStage==='collect');
+$('topCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
 $('stepProfileBtn').onclick=()=>setStage('profile');
 $('stepCalibBtn').onclick=()=>setStage('calibration');
-$('stepBoardBtn').onclick=()=>setStage('board');
+$('stepBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
+$('stepCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+$('collectBackBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
+$('collectCamToggleBtn').onclick=()=>toggleCameraFast(true);
 setStage('board');
 $('pause').onclick=pause;$('calibrate').onclick=calibrate;
 for(const action of ['undo','redo','clear'])$(action).onclick=()=>safeCommand(action);
 let measurement=null;
-$('measure').onclick=()=>{if(!state?.camera_ready||measurement)return;const start=performance.now(),first=state.frame_count;measurement={ages:[],polls:0,stale:0,writing:0,interrupted:false};$('measure').disabled=true;setText('measurement','Write normally for 10 seconds…');setTimeout(async()=>{try{const s=await readState();const m=measurement;m.ages.sort((a,b)=>a-b);const at=q=>m.ages[Math.floor((m.ages.length-1)*q)];setText('measurement',m.interrupted||!m.ages.length?'Camera interrupted. Start a new measurement.':`${((s.frame_count-first)*1000/(performance.now()-start)).toFixed(1)} tracking fps · frame age ${at(.5)} ms median / ${at(.95)} ms p95 · ${m.stale}/${m.polls} stale polls · ${m.writing} writing polls`)}catch{setText('measurement','Measurement interrupted: no server connection.')}finally{measurement=null;$('measure').disabled=!state?.camera_ready}},10000)};
+$('measure').onclick=()=>{if(!state?.camera_ready||measurement)return;const start=performance.now(),first=state.frame_count;measurement={ages:[],polls:0,stale:0,writing:0,interrupted:false};$('measure').disabled=true;setText('measurement','Write normally for 10 seconds…');setTimeout(async()=>{try{const s=await readState(true);const m=measurement;m.ages.sort((a,b)=>a-b);const at=q=>m.ages[Math.floor((m.ages.length-1)*q)];setText('measurement',m.interrupted||!m.ages.length?'Camera interrupted. Start a new measurement.':`${((s.frame_count-first)*1000/(performance.now()-start)).toFixed(1)} tracking fps · frame age ${at(.5)} ms median / ${at(.95)} ms p95 · ${m.stale}/${m.polls} stale polls · ${m.writing} writing polls`)}catch{setText('measurement','Measurement interrupted: no server connection.')}finally{measurement=null;$('measure').disabled=!state?.camera_ready}},10000)};
 $('save').onclick=()=>save(false);
 for(const m of ['Ink','Font','Compare','Overlay']){
  const btn=$('view'+m);
@@ -1182,7 +1491,7 @@ $('handFingerIndexBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'i
 $('handFingerMiddleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'middle',track_selected_finger:true});
 $('handFingerRingBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'ring',track_selected_finger:true});
 $('handFingerLittleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'little',track_selected_finger:true});
-$('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState());
+$('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState(true));
 $('overlayModeSelect').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('overlayModeSelect').value});
 $('fingerColorPicker').onchange=()=>safeCommand('studio_settings',{finger_color:$('fingerColorPicker').value});
 $('tipRadiusRange').onchange=()=>safeCommand('studio_settings',{tip_radius:Number($('tipRadiusRange').value)});
@@ -1190,9 +1499,9 @@ $('boneThicknessRange').onchange=()=>safeCommand('studio_settings',{bone_thickne
 $('trailLengthRange').onchange=()=>safeCommand('studio_settings',{trail_length:Number($('trailLengthRange').value)});
 $('nonActiveOpacityRange').onchange=()=>safeCommand('studio_settings',{non_active_opacity:Number($('nonActiveOpacityRange').value)/100});
 $('capModeToggle').onchange=()=>safeCommand('studio_settings',{cap_mode:$('capModeToggle').checked});
-$('capPickColorBtn').onclick=()=>command('cap_pick_color',{enable:true}).then(()=>readState());
+$('capPickColorBtn').onclick=()=>command('cap_pick_color',{enable:true}).then(()=>readState(true));
 $('pinchPairSelect').onchange=()=>safeCommand('studio_settings',{pinch_pair:$('pinchPairSelect').value});
-$('studioApplyTimingBtn').onclick=()=>command('studio_settings',{pinch_on:Number($('pinchOnInput').value),pinch_off:Number($('pinchOffInput').value),idle_timeout_s:Number($('studioIdleTimeoutInput').value),pre_roll_s:Number($('studioPreRollInput').value),block_length_s:Number($('studioBlockLenInput').value),rest_s:Number($('studioRestSInput').value),min_fps_gate:Number($('studioMinFpsInput').value),min_visible_hand_pct:Number($('studioMinVisInput').value)}).then(()=>readState());
+$('studioApplyTimingBtn').onclick=()=>command('studio_settings',{pinch_on:Number($('pinchOnInput').value),pinch_off:Number($('pinchOffInput').value),idle_timeout_s:Number($('studioIdleTimeoutInput').value),pre_roll_s:Number($('studioPreRollInput').value),block_length_s:Number($('studioBlockLenInput').value),rest_s:Number($('studioRestSInput').value),min_fps_gate:Number($('studioMinFpsInput').value),min_visible_hand_pct:Number($('studioMinVisInput').value)}).then(()=>readState(true));
 $('profileName').oninput=updateProfileControls;
 $('profileForm').onsubmit=event=>{event.preventDefault();const name=$('profileName').value.trim();if(name)profileCommand('profile_create',{name})};
 $('profileSelect').onchange=()=>{const id=$('profileSelect').value;if(id&&id!==state?.profile?.id)profileCommand('profile_select',{id})};
@@ -1205,9 +1514,69 @@ $('consentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{accep
 $('datasetDeleteMyDataBtn').onclick=()=>{const wid=state?.dataset?.writer_id||'this writer';if(confirm(`Delete ALL dataset files (consent, sessions, index entries) for pseudonymous ID ${wid}?`))profileCommand('dataset_delete_my_data',{})};
 for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
 for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
+
+$('collectQuickProfileBtn').onclick=()=>{
+ const name=$('collectQuickProfileName').value.trim();
+ if(!name){notice('Enter a profile name first.',true);return;}
+ profileCommand('profile_create',{name});
+ $('collectQuickProfileName').value='';
+};
+$('collectConsentCheck').onchange=()=>{if(state)renderCollect(state);};
+$('collectConsentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{
+ accepted:$('collectConsentCheck').checked,
+ consent_version:state?.dataset?.consent_version||'1.0',
+ self_reported:{handedness_self_report:$('collectQuickHand').value==='Auto'?'':$('collectQuickHand').value||''},
+});
+$('collectQuickTrigger').onchange=()=>{
+ const v=$('collectQuickTrigger').value;
+ $('collectTrigger').value=v;
+ held=false;
+ safeCommand('studio_settings',{trigger_mode:v});
+};
+$('collectQuickHand').onchange=()=>safeCommand('studio_settings',{preferred_handedness:$('collectQuickHand').value});
+$('collectQuickMirror').onchange=()=>safeCommand('studio_settings',{mirror:$('collectQuickMirror').checked});
+$('collectQuickFingerOnly').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('collectQuickFingerOnly').checked?'FINGER_ONLY':'FULL_SKELETON'});
+$('collectQuickGuideMode').onchange=()=>{
+ const gm=$('collectQuickGuideMode').value;
+ $('collectGuideMode').value=gm;
+ if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true));
+ else safeCommand('studio_settings',{guide_mode:gm});
+};
+$('collectPreviewToggleBtn').onclick=()=>{
+ collectPreviewExpanded=!collectPreviewExpanded;
+ if(state)renderCollect(state);
+ readState(true).catch(()=>{});
+};
+$('collectSummaryToggleBtn').onclick=()=>{
+ collectSummaryExpanded=!collectSummaryExpanded;
+ if(state)renderCollect(state);
+};
+function selectStudioPreset(presetId){
+ selectedPresetId=presetId;
+ if(presetId==='repeat_infinity'){
+  $('collectProtocol').value='PILOT';
+  $('collectStayOnTargetCheck').checked=true;
+  if(!$('collectCustomTargetInput').value.trim())$('collectCustomTargetInput').value='a';
+ }else if(presetId==='quick_pilot'){
+  $('collectProtocol').value='PILOT';
+  $('collectStayOnTargetCheck').checked=false;
+ }else if(presetId==='full_core'){
+  $('collectProtocol').value='CORE';
+  $('collectStayOnTargetCheck').checked=false;
+ }else if(presetId==='custom_list'){
+  $('collectProtocol').value='PILOT';
+  $('collectStayOnTargetCheck').checked=false;
+ }
+ if(state)renderCollect(state);
+}
+$('presetRepeatBtn').onclick=()=>selectStudioPreset('repeat_infinity');
+$('presetPilotBtn').onclick=()=>selectStudioPreset('quick_pilot');
+$('presetCoreBtn').onclick=()=>selectStudioPreset('full_core');
+$('presetCustomBtn').onclick=()=>selectStudioPreset('custom_list');
+
 $('collectStartBtn').onclick=()=>{
  const repsRaw=$('collectTargetRepsInput').value.trim();
- command('collect_start',{
+ const formState={
   protocol_id:$('collectProtocol').value,
   trigger:$('collectTrigger').value,
   guide_mode:$('collectGuideMode').value,
@@ -1218,29 +1587,36 @@ $('collectStartBtn').onclick=()=>{
   variation_nudge:$('collectVariationNudgeCheck').checked,
   target_reps:repsRaw?Number(repsRaw):null,
   custom_target:$('collectCustomTargetInput').value.trim()||null,
- }).then(()=>readState());
+  custom_list:$('collectCustomTargetInput').value.trim(),
+ };
+ const payload=window.AirwriteCollectStudio
+  ?window.AirwriteCollectStudio.resolveCollectStartPayload(selectedPresetId,formState)
+  :formState;
+ command('collect_start',payload).then(()=>readState(true));
 };
-$('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>readState());
-$('collectExitBtn').onclick=()=>command('collect_exit',{}).then(()=>readState());
-$('collectConfirmBtn').onclick=()=>command('collect_confirm',{}).then(()=>readState());
-$('collectRedoBtn').onclick=()=>command('collect_redo',{}).then(()=>readState());
-$('collectDiscardBtn').onclick=()=>command('collect_discard',{}).then(()=>readState());
-$('collectRestBtn').onclick=()=>command('collect_rest',{}).then(()=>readState());
-$('collectRestDoneBtn').onclick=()=>command('collect_rest_done',{}).then(()=>readState());
+$('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>readState(true));
+$('collectExitBtn').onclick=()=>command('collect_exit',{}).then(()=>readState(true));
+$('collectConfirmBtn').onclick=()=>command('collect_confirm',{}).then(()=>readState(true));
+$('collectRedoBtn').onclick=()=>command('collect_redo',{}).then(()=>readState(true));
+$('collectDiscardBtn').onclick=()=>command('collect_discard',{}).then(()=>readState(true));
+$('collectNextTargetBtn').onclick=()=>command('collect_next_target',{}).then(()=>readState(true));
+$('collectPauseBtn').onclick=pause;
+$('collectRestBtn').onclick=()=>command('collect_rest',{}).then(()=>readState(true));
+$('collectRestDoneBtn').onclick=()=>command('collect_rest_done',{}).then(()=>readState(true));
 $('collectStayOnTargetCheck').onchange=()=>{
  const on=$('collectStayOnTargetCheck').checked;
  const repsRaw=$('collectTargetRepsInput').value.trim();
- if(state?.collect)command('collect_studio_options',{stay_on_target:on,target_reps:repsRaw?Number(repsRaw):''}).then(()=>readState());
+ if(state?.collect)command('collect_studio_options',{stay_on_target:on,target_reps:repsRaw?Number(repsRaw):''}).then(()=>readState(true));
  else safeCommand('studio_settings',{stay_on_target:on});
 };
 $('collectVariationNudgeCheck').onchange=()=>{
  const on=$('collectVariationNudgeCheck').checked;
- if(state?.collect)command('collect_studio_options',{variation_nudge:on}).then(()=>readState());
+ if(state?.collect)command('collect_studio_options',{variation_nudge:on}).then(()=>readState(true));
  else safeCommand('studio_settings',{variation_nudge:on});
 };
 $('collectGuideMode').onchange=()=>{
  const gm=$('collectGuideMode').value;
- if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState());
+ if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true));
  else safeCommand('studio_settings',{guide_mode:gm});
 };
 $('collectSetTargetBtn').onclick=()=>{
@@ -1252,9 +1628,9 @@ $('collectSetTargetBtn').onclick=()=>{
   target_reps:repsRaw?Number(repsRaw):null,
   stay_on_target:$('collectStayOnTargetCheck').checked,
   guide_mode:$('collectGuideMode').value,
- }).then(()=>readState());
+ }).then(()=>readState(true));
 };
-$('collectRepeatTargetBtn').onclick=()=>command('collect_repeat_target',{count:1}).then(()=>readState());
+$('collectRepeatTargetBtn').onclick=()=>command('collect_repeat_target',{count:1}).then(()=>readState(true));
 // Mouse clicks should not leave Start/Stop focused, where the next Space would
 // activate that button. Keyboard navigation retains its normal focus behavior.
 document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});
@@ -1278,17 +1654,36 @@ document.addEventListener('keydown',event=>{
   return;
  }
  if(event.repeat)return;
- if(event.key==='Enter'){event.preventDefault();safeCommand('word_complete');return}
+ if(currentStage==='collect'&&state?.collect&&window.AirwriteCollectStudio){
+  const act=window.AirwriteCollectStudio.collectKeyboardAction(event.key,{
+   inCollectStage:true,
+   isEditable:false,
+   hasModifiers:event.ctrlKey||event.metaKey||event.altKey,
+   collectActive:!!state.collect,
+   canConfirm:!$('collectConfirmBtn').disabled,
+   canRedo:!$('collectRedoBtn').disabled,
+   canDiscard:!$('collectDiscardBtn').disabled,
+   canNextTarget:!$('collectNextTargetBtn').disabled,
+  });
+  if(act){
+   event.preventDefault();
+   if(act==='pause_toggle'){pause();}
+   else{command(act,{}).then(()=>readState(true));}
+   return;
+  }
+ }
+ if(event.key==='Enter'){if(currentStage==='collect'&&state?.collect){event.preventDefault();command('collect_next_target',{}).then(()=>readState(true));return;}event.preventDefault();safeCommand('word_complete');return}
  if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
  if(event.ctrlKey||event.metaKey||event.altKey)return;
  if(event.isComposing||event.keyCode===229)return;
  if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice){if(event.shiftKey){if(state?.profile)calibrate();}else if(currentStage==='board'){safeCommand('clear');}}}
- else if(key==='s'){event.preventDefault();save()}
- else if(key==='r'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectRedoBtn').disabled)command('collect_redo',{}).then(()=>readState());}
- else if(key==='d'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectDiscardBtn').disabled)command('collect_discard',{}).then(()=>readState());}
- else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
+ else if(key==='s'){if(currentStage==='collect'&&state?.collect){event.preventDefault()}else{event.preventDefault();save()}}
+ else if(key==='r'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectRedoBtn').disabled)command('collect_redo',{}).then(()=>readState(true));}
+ else if(key==='d'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectDiscardBtn').disabled)command('collect_discard',{}).then(()=>readState(true));}
+ else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}\n  else if(key==='f'&&currentStage==='collect'&&state?.collect){event.preventDefault();safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
  else if(key==='t'&&state&&!state.practice){
-  if(window.AirwriteTypography&&!window.AirwriteTypography.shouldHandleHotkeyT(event,document.activeElement))return;
+  if(currentStage==='collect'&&state?.collect){event.preventDefault();return;}
+    if(window.AirwriteTypography&&!window.AirwriteTypography.shouldHandleHotkeyT(event,document.activeElement))return;
   const modes=['INK','FONT','COMPARE','OVERLAY'];
   const cur=(state.view_mode||'INK').toUpperCase();
   const next=modes[(modes.indexOf(cur)+1)%modes.length];

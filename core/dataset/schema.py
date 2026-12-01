@@ -16,7 +16,8 @@ import numpy as np
 
 from airwrite.tracker import Reason
 
-DATASET_SCHEMA_VERSION = 1
+DATASET_SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2)
 
 FORBIDDEN_MEDIA_EXTENSIONS: frozenset[str] = frozenset({
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tiff", ".tif",
@@ -102,9 +103,9 @@ def assert_valid_schema_version(obj: dict[str, Any], context: str = "dataset") -
     ver = obj.get("schema_version")
     if isinstance(ver, bool) or not isinstance(ver, int):
         raise SchemaVersionError(f"{context} missing integer schema_version: {ver!r}")
-    if ver != DATASET_SCHEMA_VERSION:
+    if ver not in SUPPORTED_SCHEMA_VERSIONS:
         raise SchemaVersionError(
-            f"Unsupported {context} schema_version {ver}; supported version is {DATASET_SCHEMA_VERSION}"
+            f"Unsupported {context} schema_version {ver}; supported versions are {SUPPORTED_SCHEMA_VERSIONS}"
         )
     return ver
 
@@ -446,13 +447,15 @@ class DatasetSessionMetadata:
     has_cap: bool = False
     filter_config: dict[str, Any] = field(default_factory=dict)
     created_at: float = 0.0
-    schema_version: int = DATASET_SCHEMA_VERSION
+    # Compatibility default keeps manual float32/float64 DatasetSession construction exact;
+    # DatasetRecorder and compact v2 pipelines write DATASET_SCHEMA_VERSION (2).
+    schema_version: int = 1
 
     def validate(self) -> "DatasetSessionMetadata":
-        if isinstance(self.schema_version, bool) or self.schema_version != DATASET_SCHEMA_VERSION:
+        if isinstance(self.schema_version, bool) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise SchemaVersionError(
                 f"Unsupported session schema_version {self.schema_version!r} "
-                f"(expected {DATASET_SCHEMA_VERSION})"
+                f"(supported {SUPPORTED_SCHEMA_VERSIONS})"
             )
         validate_safe_id(self.writer_id, "writer_id")
         validate_safe_id(self.session_id, "session_id")
@@ -666,6 +669,9 @@ class DatasetSession:
 
     def to_npz_dict(self) -> dict[str, np.ndarray]:
         self.normalize_and_validate()
+        if int(self.metadata.schema_version) >= 2:
+            from core.dataset.codec import encode_session_v2
+            return encode_session_v2(self)
         arrays: dict[str, np.ndarray] = {
             "t": self.t,
             "frame_age_ms": self.frame_age_ms,
@@ -705,6 +711,35 @@ class DatasetSession:
         if not isinstance(manifest, dict):
             raise ValueError("Session manifest must be a JSON object")
         meta = DatasetSessionMetadata.from_dict(manifest)
+        events = [DatasetEvent.from_dict(e) for e in manifest.get("events", [])]
+        samples = [DatasetSample.from_dict(s) for s in manifest.get("samples", [])]
+        anchor_raw = manifest.get("calibration_anchor")
+        anchor = CalibrationAnchorSegment.from_dict(anchor_raw) if anchor_raw else None
+
+        if "v2_codec_version" in arrays or "v2_landmarks_bp" in arrays:
+            from core.dataset.codec import decode_session_v2
+            dec = decode_session_v2(arrays)
+            return cls(
+                metadata=meta,
+                t=dec["t"],
+                frame_age_ms=dec["frame_age_ms"],
+                measured_fps=dec["measured_fps"],
+                seconds_since_rest=dec["seconds_since_rest"],
+                landmarks_raw=dec["landmarks_raw"],
+                handedness=dec["handedness"],
+                confidence=dec["confidence"],
+                tracking_valid=dec["tracking_valid"],
+                invalid_reason=dec["invalid_reason"],
+                trigger_signal=dec["trigger_signal"],
+                pen_state=dec["pen_state"],
+                events=events,
+                samples=samples,
+                calibration_anchor=anchor,
+                world_landmarks=dec.get("world_landmarks"),
+                cap_xy=dec.get("cap_xy"),
+                cap_conf=dec.get("cap_conf"),
+            ).normalize_and_validate()
+
         required = (
             "t", "frame_age_ms", "measured_fps", "seconds_since_rest",
             "landmarks_raw", "handedness", "confidence", "tracking_valid",
@@ -713,10 +748,6 @@ class DatasetSession:
         missing = [k for k in required if k not in arrays]
         if missing:
             raise ValueError(f"Session NPZ missing required arrays: {missing}")
-        events = [DatasetEvent.from_dict(e) for e in manifest.get("events", [])]
-        samples = [DatasetSample.from_dict(s) for s in manifest.get("samples", [])]
-        anchor_raw = manifest.get("calibration_anchor")
-        anchor = CalibrationAnchorSegment.from_dict(anchor_raw) if anchor_raw else None
         return cls(
             metadata=meta,
             t=arrays["t"],

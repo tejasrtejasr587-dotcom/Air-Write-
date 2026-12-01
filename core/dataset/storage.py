@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
+import threading
 import time
 from typing import Any
 from uuid import uuid4
@@ -21,6 +23,7 @@ import zipfile
 
 import numpy as np
 
+from core.dataset.codec import extract_npz_summary
 from core.dataset.config import DatasetConfig, load_dataset_config
 from core.dataset.privacy import ConsentRecord, SelfReportedFields, get_consent_text
 from core.dataset.schema import (
@@ -56,13 +59,31 @@ def _sha256_file(path: Path) -> tuple[str, int]:
     return h.hexdigest(), size
 
 
+def _replace_with_retry(src: Path, dst: Path, *, attempts: int = 8, delay_s: float = 0.02) -> None:
+    """Atomic replace with short retry backoff for Windows Defender / indexer file locks."""
+    for idx in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if idx == attempts - 1:
+                raise
+            time.sleep(delay_s)
+
+
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     assert_allowed_dataset_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{uuid4().hex}{path.suffix}.tmp")
     try:
-        tmp.write_bytes(payload)
-        tmp.replace(path)
+        with tmp.open("wb") as f:
+            f.write(payload)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        _replace_with_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -80,8 +101,13 @@ def _atomic_write_npz(path: Path, arrays: dict[str, np.ndarray]) -> tuple[str, i
     try:
         with tmp.open("wb") as f:
             np.savez_compressed(f, **arrays)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
         digest, size = _sha256_file(tmp)
-        tmp.replace(path)
+        _replace_with_retry(tmp, path)
         return digest, size
     finally:
         tmp.unlink(missing_ok=True)
@@ -115,6 +141,10 @@ class DatasetStorage:
         self.writers_dir = self.root / "writers"
         self.manifest_path = self.root / "manifest.json"
         self.index_path = self.root / "index.jsonl"
+        self._meta_lock = threading.Lock()
+        self._cached_index_rows: list[dict[str, Any]] | None = None
+        self._cached_index_sig: tuple[int, int] | None = None
+        self._root_manifest_cache: dict[str, Any] | None = None
 
     def _writer_dir(self, writer_id: str) -> Path:
         wid = validate_safe_id(writer_id, "writer_id")
@@ -161,8 +191,8 @@ class DatasetStorage:
             timestamp=float(timestamp if timestamp is not None else time.time()),
             self_reported=sr,
         ).validate()
-        _atomic_write_json(self.consent_path(writer_id), record.to_dict())
-        self._rebuild_root_metadata()
+        consent_bytes = _atomic_write_json(self.consent_path(writer_id), record.to_dict())
+        self._upsert_root_consent(writer_id, record, consent_bytes)
         return record
 
     def load_consent(self, writer_id: str) -> ConsentRecord | None:
@@ -205,8 +235,25 @@ class DatasetStorage:
             npz_sha256=npz_sha256,
             npz_size=npz_size,
         )
-        _atomic_write_json(man_path, manifest_payload)
-        self._rebuild_root_metadata()
+        manifest_bytes = _atomic_write_json(man_path, manifest_payload)
+        man_sha = _sha256_bytes(manifest_bytes)
+        man_size = len(manifest_bytes)
+        duration_s = float(session.t[-1] - session.t[0]) if session.t.size >= 2 else 0.0
+        valid_frames = int(np.count_nonzero(session.tracking_valid))
+        num_frames = int(session.num_frames)
+        self._upsert_root_session(
+            wid=wid,
+            sid=sid,
+            sdir=sdir,
+            man=manifest_payload,
+            npz_sha256=npz_sha256,
+            npz_size=npz_size,
+            man_sha256=man_sha,
+            man_size=man_size,
+            num_frames=num_frames,
+            valid_frames=valid_frames,
+            duration_s=duration_s,
+        )
         return sdir
 
     def revise_sample_label(
@@ -280,6 +327,9 @@ class DatasetStorage:
         revs.append(rev_entry)
 
         # Keep original old.target_text untouched so the original label is never lost.
+        # Preserve guide_mode and condition_tags from the old sample
+        guide_mode_old = old.guide_mode if hasattr(old, 'guide_mode') else None
+        condition_tags_old = dict(old.condition_tags) if hasattr(old, 'condition_tags') else {}
         updated = DatasetSample(
             sample_id=old.sample_id,
             target_text=old.target_text,
@@ -298,6 +348,8 @@ class DatasetStorage:
             visible_hand_pct=old.visible_hand_pct,
             data_origin=old.data_origin,
             label_revisions=revs,
+            guide_mode=guide_mode_old,
+            condition_tags=condition_tags_old,
         )
         sess.samples[target_idx] = updated
         self.save_session(sess)
@@ -363,8 +415,178 @@ class DatasetStorage:
         assert_valid_schema_version(data, "dataset manifest")
         return data
 
+    @staticmethod
+    def _make_session_rows(
+        *,
+        root: Path,
+        wid: str,
+        sid: str,
+        man_path: Path,
+        npz_path: Path,
+        man: dict[str, Any],
+        npz_sha256: str,
+        npz_size: int,
+        man_sha256: str,
+        man_size: int,
+        num_frames: int,
+        valid_frames: int,
+        duration_s: float,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        samples = man.get("samples", [])
+        fps_flagged = sum(1 for s in samples if s.get("fps_flag"))
+        man_ver = int(man.get("schema_version", DATASET_SCHEMA_VERSION))
+        manifest_entry = {
+            "schema_version": man_ver,
+            "writer_id": wid,
+            "session_id": sid,
+            "protocol_id": man.get("protocol_id"),
+            "data_origin": man.get("data_origin", "REAL"),
+            "npz_relpath": npz_path.relative_to(root).as_posix(),
+            "npz_sha256": npz_sha256,
+            "npz_size": int(npz_size),
+            "manifest_relpath": man_path.relative_to(root).as_posix(),
+            "manifest_sha256": man_sha256,
+            "manifest_size": int(man_size),
+            "num_frames": int(num_frames),
+            "num_samples": len(samples),
+        }
+        index_row = {
+            "schema_version": man_ver,
+            "writer_id": wid,
+            "session_id": sid,
+            "protocol_id": man.get("protocol_id"),
+            "data_origin": man.get("data_origin", "REAL"),
+            "hand": man.get("hand"),
+            "mirror_state": man.get("mirror_state"),
+            "trigger_type": man.get("trigger_type"),
+            "pen_state_quality": man.get("pen_state_quality"),
+            "distance_tag": man.get("distance_tag"),
+            "lighting_tag": man.get("lighting_tag"),
+            "num_frames": int(num_frames),
+            "valid_frames": int(valid_frames),
+            "duration_s": round(float(duration_s), 6),
+            "num_samples": len(samples),
+            "fps_flagged_samples": fps_flagged,
+            "blocks": man.get("blocks", []),
+            "created_at": man.get("created_at", 0.0),
+            "manifest_relpath": man_path.relative_to(root).as_posix(),
+            "npz_relpath": npz_path.relative_to(root).as_posix(),
+            "npz_sha256": npz_sha256,
+            "manifest_sha256": man_sha256,
+        }
+        return manifest_entry, index_row
+
+    def _write_root_metadata_locked(self, root_manifest: dict[str, Any], index_rows: list[dict[str, Any]]) -> None:
+        _atomic_write_json(self.manifest_path, root_manifest)
+        jsonl_text = "\n".join(json.dumps(row, ensure_ascii=False, allow_nan=False) for row in index_rows)
+        if jsonl_text:
+            jsonl_text += "\n"
+        _atomic_write_bytes(self.index_path, jsonl_text.encode("utf-8"))
+        self._root_manifest_cache = root_manifest
+        self._cached_index_rows = [dict(r) for r in index_rows]
+        if self.index_path.is_file():
+            st = self.index_path.stat()
+            self._cached_index_sig = (int(st.st_mtime_ns), int(st.st_size))
+        else:
+            self._cached_index_sig = None
+
+    def _upsert_root_consent(self, writer_id: str, record: ConsentRecord, consent_bytes: bytes) -> None:
+        wid = validate_safe_id(writer_id, "writer_id")
+        cpath = self.consent_path(wid)
+        c_info = {
+            "writer_id": wid,
+            "consent_relpath": cpath.relative_to(self.root).as_posix(),
+            "consent_sha256": _sha256_bytes(consent_bytes),
+            "consent_size": len(consent_bytes),
+            "consent_version": record.consent_version,
+            "accepted": bool(record.accepted) and not bool(record.revoked),
+        }
+        with self._meta_lock:
+            if not self.manifest_path.is_file() or not self.index_path.is_file():
+                self._rebuild_root_metadata_locked()
+                return
+            try:
+                root_man = self._read_root_manifest()
+                rows = self._read_index_rows_from_disk_locked()
+            except Exception:
+                self._rebuild_root_metadata_locked()
+                return
+            writers = [w for w in root_man.get("writers", []) if w.get("writer_id") != wid]
+            writers.append(c_info)
+            writers.sort(key=lambda w: str(w.get("writer_id", "")))
+            root_man["schema_version"] = DATASET_SCHEMA_VERSION
+            root_man["config_hash"] = self.config.config_hash()
+            root_man["updated_at"] = float(time.time())
+            root_man["writers"] = writers
+            self._write_root_metadata_locked(root_man, rows)
+
+    def _upsert_root_session(
+        self,
+        *,
+        wid: str,
+        sid: str,
+        sdir: Path,
+        man: dict[str, Any],
+        npz_sha256: str,
+        npz_size: int,
+        man_sha256: str,
+        man_size: int,
+        num_frames: int,
+        valid_frames: int,
+        duration_s: float,
+    ) -> None:
+        man_path = sdir / "manifest.json"
+        npz_path = sdir / "session.npz"
+        man_entry, idx_row = self._make_session_rows(
+            root=self.root,
+            wid=wid,
+            sid=sid,
+            man_path=man_path,
+            npz_path=npz_path,
+            man=man,
+            npz_sha256=npz_sha256,
+            npz_size=npz_size,
+            man_sha256=man_sha256,
+            man_size=man_size,
+            num_frames=num_frames,
+            valid_frames=valid_frames,
+            duration_s=duration_s,
+        )
+        with self._meta_lock:
+            if not self.manifest_path.is_file() or not self.index_path.is_file():
+                self._rebuild_root_metadata_locked()
+                return
+            try:
+                root_man = self._read_root_manifest()
+                rows = self._read_index_rows_from_disk_locked()
+            except Exception:
+                self._rebuild_root_metadata_locked()
+                return
+            sessions = [
+                s for s in root_man.get("sessions", [])
+                if not (s.get("writer_id") == wid and s.get("session_id") == sid)
+            ]
+            sessions.append(man_entry)
+            sessions.sort(key=lambda s: (str(s.get("writer_id", "")), str(s.get("session_id", ""))))
+            new_rows = [
+                r for r in rows
+                if not (r.get("writer_id") == wid and r.get("session_id") == sid)
+            ]
+            new_rows.append(idx_row)
+            new_rows.sort(key=lambda r: (str(r.get("writer_id", "")), str(r.get("session_id", ""))))
+
+            root_man["schema_version"] = DATASET_SCHEMA_VERSION
+            root_man["config_hash"] = self.config.config_hash()
+            root_man["updated_at"] = float(time.time())
+            root_man["sessions"] = sessions
+            self._write_root_metadata_locked(root_man, new_rows)
+
     def _rebuild_root_metadata(self) -> None:
         """Deterministically rebuild root manifest.json and index.jsonl from writer dirs."""
+        with self._meta_lock:
+            self._rebuild_root_metadata_locked()
+
+    def _rebuild_root_metadata_locked(self) -> None:
         session_entries: list[dict[str, Any]] = []
         index_rows: list[dict[str, Any]] = []
         writer_entries: dict[str, dict[str, Any]] = {}
@@ -403,54 +625,25 @@ class DatasetStorage:
                     sid = str(man["session_id"])
 
                     with np.load(npz_path, allow_pickle=False) as z:
-                        t_arr = z["t"]
-                        valid_arr = z["tracking_valid"]
-                        duration_s = float(t_arr[-1] - t_arr[0]) if t_arr.size >= 2 else 0.0
-                        valid_frames = int(np.count_nonzero(valid_arr))
-                        num_frames = int(t_arr.shape[0])
+                        num_frames, valid_frames, duration_s = extract_npz_summary(z)
 
-                    samples = man.get("samples", [])
-                    fps_flagged = sum(1 for s in samples if s.get("fps_flag"))
-
-                    session_entries.append({
-                        "schema_version": DATASET_SCHEMA_VERSION,
-                        "writer_id": wid,
-                        "session_id": sid,
-                        "protocol_id": man.get("protocol_id"),
-                        "data_origin": man.get("data_origin", "REAL"),
-                        "npz_relpath": npz_path.relative_to(self.root).as_posix(),
-                        "npz_sha256": npz_sha,
-                        "npz_size": npz_size,
-                        "manifest_relpath": man_path.relative_to(self.root).as_posix(),
-                        "manifest_sha256": man_sha,
-                        "manifest_size": man_size,
-                        "num_frames": num_frames,
-                        "num_samples": len(samples),
-                    })
-                    index_rows.append({
-                        "schema_version": DATASET_SCHEMA_VERSION,
-                        "writer_id": wid,
-                        "session_id": sid,
-                        "protocol_id": man.get("protocol_id"),
-                        "data_origin": man.get("data_origin", "REAL"),
-                        "hand": man.get("hand"),
-                        "mirror_state": man.get("mirror_state"),
-                        "trigger_type": man.get("trigger_type"),
-                        "pen_state_quality": man.get("pen_state_quality"),
-                        "distance_tag": man.get("distance_tag"),
-                        "lighting_tag": man.get("lighting_tag"),
-                        "num_frames": num_frames,
-                        "valid_frames": valid_frames,
-                        "duration_s": round(duration_s, 6),
-                        "num_samples": len(samples),
-                        "fps_flagged_samples": fps_flagged,
-                        "blocks": man.get("blocks", []),
-                        "created_at": man.get("created_at", 0.0),
-                        "manifest_relpath": man_path.relative_to(self.root).as_posix(),
-                        "npz_relpath": npz_path.relative_to(self.root).as_posix(),
-                        "npz_sha256": npz_sha,
-                        "manifest_sha256": man_sha,
-                    })
+                    m_entry, i_row = self._make_session_rows(
+                        root=self.root,
+                        wid=wid,
+                        sid=sid,
+                        man_path=man_path,
+                        npz_path=npz_path,
+                        man=man,
+                        npz_sha256=npz_sha,
+                        npz_size=npz_size,
+                        man_sha256=man_sha,
+                        man_size=man_size,
+                        num_frames=num_frames,
+                        valid_frames=valid_frames,
+                        duration_s=duration_s,
+                    )
+                    session_entries.append(m_entry)
+                    index_rows.append(i_row)
 
         root_manifest = {
             "schema_version": DATASET_SCHEMA_VERSION,
@@ -459,15 +652,17 @@ class DatasetStorage:
             "writers": list(writer_entries.values()),
             "sessions": session_entries,
         }
-        _atomic_write_json(self.manifest_path, root_manifest)
-        jsonl_text = "\n".join(json.dumps(row, ensure_ascii=False, allow_nan=False) for row in index_rows)
-        if jsonl_text:
-            jsonl_text += "\n"
-        _atomic_write_bytes(self.index_path, jsonl_text.encode("utf-8"))
+        self._write_root_metadata_locked(root_manifest, index_rows)
 
-    def list_sessions(self, writer_id: str | None = None, include_synthetic: bool = True) -> list[dict[str, Any]]:
+    def _read_index_rows_from_disk_locked(self) -> list[dict[str, Any]]:
         if not self.index_path.is_file():
+            self._cached_index_rows = []
+            self._cached_index_sig = None
             return []
+        st = self.index_path.stat()
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+        if self._cached_index_rows is not None and self._cached_index_sig == sig:
+            return [dict(r) for r in self._cached_index_rows]
         rows: list[dict[str, Any]] = []
         for line in self.index_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -475,12 +670,22 @@ class DatasetStorage:
                 continue
             row = json.loads(line)
             assert_valid_schema_version(row, "index row")
+            rows.append(row)
+        self._cached_index_rows = [dict(r) for r in rows]
+        self._cached_index_sig = sig
+        return rows
+
+    def list_sessions(self, writer_id: str | None = None, include_synthetic: bool = True) -> list[dict[str, Any]]:
+        with self._meta_lock:
+            rows = self._read_index_rows_from_disk_locked()
+        out: list[dict[str, Any]] = []
+        for row in rows:
             if writer_id is not None and row.get("writer_id") != writer_id:
                 continue
             if not include_synthetic and row.get("data_origin") == "SYNTHETIC":
                 continue
-            rows.append(row)
-        return rows
+            out.append(row)
+        return out
 
     def list_writers(self) -> list[str]:
         if not self.writers_dir.is_dir():

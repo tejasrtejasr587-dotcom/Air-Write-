@@ -13,7 +13,12 @@ import math
 from pathlib import Path
 from typing import Any
 
-from core.dataset.schema import DATASET_SCHEMA_VERSION, SchemaVersionError, TriggerType
+from core.dataset.schema import (
+    DATASET_SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
+    SchemaVersionError,
+    TriggerType,
+)
 
 
 # Fields whose numeric defaults have NOT yet been empirically validated on real sessions.
@@ -54,7 +59,7 @@ class DatasetConfig:
     min_fps_gate: float = 15.0  # UNVALIDATED default
     min_visible_hand_pct: float = 90.0  # UNVALIDATED default
     idle_timeout_s: float = 1.5  # UNVALIDATED default
-    pre_roll_s: float = 0.25  # UNVALIDATED default
+    pre_roll_s: float = 0.5  # UNVALIDATED default (circular RAM pre-roll buffer)
     countdown_enabled: bool = False  # No per-sample 3-2-1 countdown
     pinch_ready_cue: bool = True  # Single ready cue + auto-start when trigger == PINCH
     anchor_hold_seconds: float = 3.0  # UNVALIDATED default (calibration anchor)
@@ -73,10 +78,10 @@ class DatasetConfig:
     max_import_files: int = 500  # UNVALIDATED file count guard
 
     def validate(self) -> "DatasetConfig":
-        if not isinstance(self.schema_version, int) or self.schema_version != DATASET_SCHEMA_VERSION:
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise SchemaVersionError(
                 f"Unsupported dataset config schema_version: {self.schema_version!r} "
-                f"(expected {DATASET_SCHEMA_VERSION})"
+                f"(supported {SUPPORTED_SCHEMA_VERSIONS})"
             )
         if not isinstance(self.writers, int) or self.writers < 1:
             raise ValueError("writers must be an integer >= 1")
@@ -139,9 +144,9 @@ class DatasetConfig:
         if not isinstance(data, dict):
             raise ValueError("Dataset config JSON must be an object")
         ver = data.get("schema_version")
-        if not isinstance(ver, int) or ver != DATASET_SCHEMA_VERSION:
+        if isinstance(ver, bool) or not isinstance(ver, int) or ver not in SUPPORTED_SCHEMA_VERSIONS:
             raise SchemaVersionError(
-                f"Unsupported dataset config schema_version: {ver!r} (expected {DATASET_SCHEMA_VERSION})"
+                f"Unsupported dataset config schema_version: {ver!r} (supported {SUPPORTED_SCHEMA_VERSIONS})"
             )
         filtered = dict(data)
         filtered.pop("unvalidated_fields", None)

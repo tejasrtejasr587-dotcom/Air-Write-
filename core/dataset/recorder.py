@@ -23,6 +23,7 @@ from core.dataset.schema import (
     CalibrationAnchorSegment,
     CameraFingerprint,
     ConsentMetadata,
+    DATASET_SCHEMA_VERSION,
     DataOrigin,
     DatasetEvent,
     DatasetSample,
@@ -43,6 +44,126 @@ DEFAULT_ANCHOR_CORNERS: tuple[tuple[float, float], ...] = (
     (0.80, 0.80),
     (0.20, 0.80),
 )
+
+
+class PreRollRingBuffer:
+    """Pre-allocated circular RAM buffer holding up to capacity idle frames cleanly."""
+
+    def __init__(self, capacity: int = 64):
+        cap = max(8, int(capacity))
+        self.capacity = cap
+        self._head = 0
+        self._count = 0
+        self.dropped_frames = 0
+        self.t = np.zeros(cap, dtype=np.float64)
+        self.frame_age_ms = np.zeros(cap, dtype=np.float32)
+        self.measured_fps = np.zeros(cap, dtype=np.float32)
+        self.seconds_since_rest = np.zeros(cap, dtype=np.float32)
+        self.landmarks_raw = np.full((cap, 21, 3), np.nan, dtype=np.float32)
+        self.world_landmarks = np.full((cap, 21, 3), np.nan, dtype=np.float32)
+        self.has_world = np.zeros(cap, dtype=np.bool_)
+        self.cap_xy = np.full((cap, 2), np.nan, dtype=np.float32)
+        self.cap_conf = np.zeros(cap, dtype=np.float32)
+        self.has_cap = np.zeros(cap, dtype=np.bool_)
+        self.handedness: list[str] = [""] * cap
+        self.confidence = np.zeros(cap, dtype=np.float32)
+        self.tracking_valid = np.zeros(cap, dtype=np.bool_)
+        self.invalid_reason: list[str] = [""] * cap
+        self.trigger_signal = np.zeros(cap, dtype=np.float32)
+        self.pen_state: list[str] = ["TRANSIT"] * cap
+
+    @property
+    def count(self) -> int:
+        return self._count
+
+    def clear(self, *, count_as_dropped: bool = False) -> None:
+        if count_as_dropped:
+            self.dropped_frames += self._count
+        self._head = 0
+        self._count = 0
+
+    def push(
+        self,
+        *,
+        t: float,
+        frame_age_ms: float,
+        measured_fps: float,
+        seconds_since_rest: float,
+        landmarks_raw: np.ndarray,
+        world_landmarks: np.ndarray,
+        has_world: bool,
+        cap_xy: tuple[float, float] | None,
+        cap_conf: float,
+        handedness: str,
+        confidence: float,
+        tracking_valid: bool,
+        invalid_reason: str,
+        trigger_signal: float,
+        pen_state: str,
+    ) -> None:
+        if self._count < self.capacity:
+            idx = (self._head + self._count) % self.capacity
+            self._count += 1
+        else:
+            idx = self._head
+            self._head = (self._head + 1) % self.capacity
+            self.dropped_frames += 1
+        self.t[idx] = float(t)
+        self.frame_age_ms[idx] = float(frame_age_ms)
+        self.measured_fps[idx] = float(measured_fps)
+        self.seconds_since_rest[idx] = float(seconds_since_rest)
+        self.landmarks_raw[idx] = landmarks_raw
+        self.world_landmarks[idx] = world_landmarks
+        self.has_world[idx] = bool(has_world)
+        if cap_xy is not None and math.isfinite(float(cap_xy[0])) and math.isfinite(float(cap_xy[1])):
+            self.cap_xy[idx, 0] = float(cap_xy[0])
+            self.cap_xy[idx, 1] = float(cap_xy[1])
+            self.cap_conf[idx] = float(cap_conf) if math.isfinite(float(cap_conf)) else 0.0
+            self.has_cap[idx] = True
+        else:
+            self.cap_xy[idx, 0] = math.nan
+            self.cap_xy[idx, 1] = math.nan
+            self.cap_conf[idx] = 0.0
+            self.has_cap[idx] = False
+        self.handedness[idx] = handedness
+        self.confidence[idx] = float(confidence)
+        self.tracking_valid[idx] = bool(tracking_valid)
+        self.invalid_reason[idx] = invalid_reason
+        self.trigger_signal[idx] = float(trigger_signal)
+        self.pen_state[idx] = pen_state
+
+    def drain_since(self, min_t: float) -> list[dict[str, Any]]:
+        """Drain buffered frames with t >= min_t in chronological order and clear ring."""
+        out: list[dict[str, Any]] = []
+        skipped = 0
+        for offset in range(self._count):
+            idx = (self._head + offset) % self.capacity
+            ts = float(self.t[idx])
+            if ts < float(min_t):
+                skipped += 1
+                continue
+            has_c = bool(self.has_cap[idx])
+            out.append({
+                "t": ts,
+                "frame_age_ms": float(self.frame_age_ms[idx]),
+                "measured_fps": float(self.measured_fps[idx]),
+                "seconds_since_rest": float(self.seconds_since_rest[idx]),
+                "landmarks_raw": self.landmarks_raw[idx].copy(),
+                "world_landmarks": self.world_landmarks[idx].copy(),
+                "has_world": bool(self.has_world[idx]),
+                "cap_xy": (float(self.cap_xy[idx, 0]), float(self.cap_xy[idx, 1])) if has_c else None,
+                "cap_conf": float(self.cap_conf[idx]) if has_c else 0.0,
+                "handedness": self.handedness[idx],
+                "confidence": float(self.confidence[idx]),
+                "tracking_valid": bool(self.tracking_valid[idx]),
+                "invalid_reason": self.invalid_reason[idx],
+                "trigger_signal": float(self.trigger_signal[idx]),
+                "pen_state": self.pen_state[idx],
+            })
+        self.dropped_frames += skipped
+        self._head = 0
+        self._count = 0
+        return out
 
 VARIATION_NUDGE_GRID: tuple[tuple[str, str], ...] = (
     ("normal", "normal"),
@@ -264,11 +385,17 @@ class DatasetRecorder:
         self._prev_space_held = False
         self._last_sample_flagged = False
         self._last_sample_reasons: list[str] = []
+        ring_cap = max(32, int(math.ceil(max(0.5, float(self.config.pre_roll_s)) * 60.0)) + 8)
+        self._preroll_ring = PreRollRingBuffer(capacity=ring_cap)
+        self._last_observed_t: float | None = None
 
-        # Metrics & non-blocking background persistence worker
+        # Metrics & bounded non-blocking background persistence worker
         self.max_observe_ms = 0.0
+        self.save_generation = 0
+        self.writer_queue_coalesced = 0
         self._save_error: BaseException | None = None
-        self._save_queue: queue.Queue[DatasetSession | None] = queue.Queue()
+        self._save_queue: queue.Queue[DatasetSession | None] = queue.Queue(maxsize=4)
+        self._queue_lock = threading.Lock()
         self._writer_thread: threading.Thread | None = None
         self._closed = False
 
@@ -317,6 +444,8 @@ class DatasetRecorder:
             variation_nudge=bool(rstate.get("variation_nudge", storage.config.variation_nudge)),
             anchor_hold_seconds=float(rstate.get("anchor_hold_seconds", storage.config.anchor_hold_seconds)),
             consent_version=meta.consent.version,
+            custom_target=str(rstate.get("custom_target", "")),
+            custom_targets=list(rstate.get("custom_targets", [])),
         ).validate()
         plan = build_session_plan(
             meta.protocol_id,
@@ -668,6 +797,97 @@ class DatasetRecorder:
             self._schedule_save_locked()
         return self.state()
 
+    def set_custom_targets(
+        self,
+        targets: list[str] | tuple[str, ...],
+        *,
+        reps: int | None = None,
+        stay_on_target: bool | None = None,
+        guide_mode: str | None = None,
+        replace_queue: bool = True,
+    ) -> dict[str, Any]:
+        """Queue a user-defined list of target strings as sequential prompts."""
+        cleaned = [str(t or "").strip() for t in targets if str(t or "").strip()]
+        if not cleaned:
+            raise ValueError("Custom target list must contain at least one non-empty item.")
+        with self._lock:
+            if stay_on_target is not None:
+                self.stay_on_target = bool(stay_on_target)
+            if reps is not None:
+                r = int(reps)
+                if not 1 <= r <= 100:
+                    raise ValueError("reps must be in [1, 100]")
+                self.target_reps = r
+            if guide_mode is not None:
+                gm = str(guide_mode).strip().lower()
+                if gm not in ("none", "baseline", "ghost"):
+                    raise ValueError(f"Invalid guide_mode {guide_mode!r}")
+                self.guide_mode = gm
+
+            new_prompts: list[ProtocolPrompt] = []
+            for idx, txt in enumerate(cleaned):
+                if len(txt) > 80:
+                    txt = txt[:80]
+                ltype = classify_target_text(txt)
+                guides = (
+                    tuple(tuple(tuple(pt) for pt in ex.points) for ex in LETTER_EXERCISES.get(txt.lower(), ()))
+                    if len(txt) == 1 else ()
+                )
+                new_prompts.append(ProtocolPrompt(
+                    prompt_id=f"CUSTOM_LIST:{idx + 1}:{txt}",
+                    task_id="CUSTOM",
+                    target_text=txt,
+                    label_type=ltype,
+                    repetition=1,
+                    style="custom",
+                    instruction=f"Write {txt!r}. Repeat freely or click Confirm / Enter when done.",
+                    guide_strokes=guides,
+                    distance_tag=self.distance_tag,
+                    lighting_tag=self.lighting_tag,
+                ))
+            if replace_queue:
+                self._prompts = new_prompts
+                self._prompt_index = 0
+            else:
+                self._prompts[self._prompt_index:self._prompt_index] = new_prompts
+            if self._phase in (RecorderPhase.RECORDING, RecorderPhase.COMPLETED):
+                self._sample_start_frame = None
+                self._sample_id = None
+                self._saw_ink_in_sample = False
+                self._idle_since_t = None
+                self._phase = RecorderPhase.PROMPT_READY
+            first_txt = cleaned[0][:80]
+            self._current_target_count = sum(
+                1 for s in self._samples if s.target_text == first_txt and not s.discarded
+            )
+            self._schedule_save_locked()
+        return self.state()
+
+    def next_target(self) -> dict[str, Any]:
+        """Advance cleanly to the next queued prompt target (skipping remaining stay-on-target reps)."""
+        with self._lock:
+            t = self._prev_t if self._prev_t is not None else float(self.clock())
+            if self._phase == RecorderPhase.COMPLETED:
+                return self.state()
+            self._sample_start_frame = None
+            self._sample_id = None
+            self._saw_ink_in_sample = False
+            self._idle_since_t = None
+            self._toggle_space_ink = False
+            self._last_sample_flagged = False
+            self._last_sample_reasons = []
+            self._current_target_count = 0
+            self._prompt_index += 1
+            if self._prompt_index >= len(self._prompts):
+                self._close_current_block_locked(t, end_frame=len(self._t))
+                self._phase = RecorderPhase.COMPLETED
+            elif self._rest_due:
+                self._start_rest_locked(t, len(self._t))
+            else:
+                self._phase = RecorderPhase.PROMPT_READY
+            self._schedule_save_locked()
+        return self.state()
+
     def repeat_current_target(self, count: int = 1) -> dict[str, Any]:
         """Queue '+ Another Sample of This' for the active/last prompt on demand."""
         add_n = max(1, min(50, int(count)))
@@ -746,9 +966,15 @@ class DatasetRecorder:
                 ready_cue = "Hold Space to draw (ends on release + idle)"
             var_speed, var_size = self._active_variation_tags_locked(prompt)
             tgt_text = prompt.target_text if prompt is not None else None
+            live_sec_since_rest = (
+                max(0.0, aligned_now - self._rest_anchor_t)
+                if self._rest_anchor_t is not None
+                else (self._seconds_since_rest[-1] if self._seconds_since_rest else 0.0)
+            )
             return {
                 "active": self._phase != RecorderPhase.COMPLETED,
                 "phase": self._phase.value,
+                "schema_version": DATASET_SCHEMA_VERSION,
                 "writer_id": self.writer_id,
                 "session_id": self.session_id,
                 "protocol_id": self.plan.protocol_id,
@@ -784,7 +1010,7 @@ class DatasetRecorder:
                 "break_reminder": bool(self._rest_due or block_elapsed >= self.config.block_length_s),
                 "rest_remaining_s": round(rest_remaining, 2),
                 "rest_s": self.config.rest_s,
-                "seconds_since_rest": round(self._seconds_since_rest[-1], 3) if self._seconds_since_rest else 0.0,
+                "seconds_since_rest": round(live_sec_since_rest, 3),
                 "anchor": {
                     "done": self._calibration_anchor is not None,
                     "hold_elapsed_s": round(anchor_hold_elapsed, 2),
@@ -804,8 +1030,64 @@ class DatasetRecorder:
                     "offer_redo": self._phase == RecorderPhase.REVIEW_FLAGGED,
                 },
                 "total_frames": len(self._t),
+                "preroll_buffered_frames": self._preroll_ring.count,
+                "idle_frames_dropped": self._preroll_ring.dropped_frames,
+                "writer_queue_depth": self._save_queue.qsize(),
+                "writer_queue_coalesced": self.writer_queue_coalesced,
+                "save_generation": self.save_generation,
                 "max_observe_ms": round(self.max_observe_ms, 3),
             }
+
+    def _commit_frame_locked(
+        self,
+        *,
+        t: float,
+        frame_age_ms: float,
+        measured_fps: float,
+        seconds_since_rest: float,
+        landmarks_raw: np.ndarray,
+        world_landmarks: np.ndarray,
+        has_world: bool,
+        cap_xy: tuple[float, float] | None,
+        cap_conf: float,
+        handedness: str,
+        confidence: float,
+        tracking_valid: bool,
+        invalid_reason: str,
+        trigger_signal: float,
+        pen_state: str,
+    ) -> int:
+        idx = len(self._t)
+        self._t.append(float(t))
+        self._frame_age_ms.append(float(frame_age_ms))
+        self._measured_fps.append(float(measured_fps))
+        self._seconds_since_rest.append(float(seconds_since_rest))
+        self._landmarks_raw.append(landmarks_raw)
+        self._world_landmarks.append(world_landmarks)
+        if has_world:
+            self._saw_world_landmarks = True
+        if cap_xy is not None and math.isfinite(float(cap_xy[0])) and math.isfinite(float(cap_xy[1])):
+            self._cap_xy.append((float(cap_xy[0]), float(cap_xy[1])))
+            self._cap_conf.append(float(cap_conf) if math.isfinite(float(cap_conf)) else 0.0)
+            self._saw_cap = True
+        else:
+            self._cap_xy.append((math.nan, math.nan))
+            self._cap_conf.append(0.0)
+        self._handedness.append(handedness)
+        self._confidence.append(float(confidence))
+        self._tracking_valid.append(bool(tracking_valid))
+        self._invalid_reason.append(invalid_reason)
+        self._trigger_signal.append(float(trigger_signal))
+        self._pen_state.append(pen_state)
+        return idx
+
+    def _flush_preroll_to_active_locked(self, current_t: float) -> int:
+        pre_start = len(self._t)
+        min_t = float(current_t) - float(self.config.pre_roll_s)
+        entries = self._preroll_ring.drain_since(min_t)
+        for item in entries:
+            self._commit_frame_locked(**item)
+        return pre_start
 
     # -- Frame Observation (strictly O(1) in-memory; never touches disk) -------
     def observe_frame(
@@ -819,11 +1101,12 @@ class DatasetRecorder:
         cap_xy: tuple[float, float] | None = None,
         cap_conf: float | None = None,
         toggle_active_override: bool | None = None,
-    ) -> dict[str, Any]:
+        return_state: bool = True,
+    ) -> dict[str, Any] | None:
         t0_perf = time.perf_counter()
         with self._lock:
             if self._phase == RecorderPhase.COMPLETED:
-                return self.state()
+                return self.state() if return_state else None
 
             t = self._aligned_t(track.timestamp)
             if self._rest_anchor_t is None:
@@ -831,7 +1114,6 @@ class DatasetRecorder:
             if self._block_start_t is None and self._phase not in (RecorderPhase.ANCHOR_HOLD, RecorderPhase.ANCHOR_CORNERS):
                 self._block_start_t = t
 
-            frame_idx = len(self._t)
             valid = bool(track.valid)
 
             lm = np.full((21, 3), np.nan, dtype=np.float32)
@@ -851,7 +1133,6 @@ class DatasetRecorder:
                     if warr.shape == (21, 3):
                         wl = warr
                         has_world_row = True
-                        self._saw_world_landmarks = True
                 hand_str = str(detection.handedness or "")
                 conf = float(detection.confidence) if math.isfinite(detection.confidence) else 0.0
             elif valid and track.point_xy is not None:
@@ -864,10 +1145,13 @@ class DatasetRecorder:
 
             if measured_fps is not None and math.isfinite(measured_fps) and measured_fps > 0:
                 fps_val = float(measured_fps)
+            elif self._last_observed_t is not None and (t - self._last_observed_t) > 0:
+                fps_val = float(1.0 / (t - self._last_observed_t))
             elif len(self._t) > 0 and (t - self._t[-1]) > 0:
                 fps_val = float(1.0 / (t - self._t[-1]))
             else:
                 fps_val = float(self.app_config.reference_fps)
+            self._last_observed_t = t
 
             if self.trigger_type == TriggerType.HOLD_SPACE.value:
                 trig_sig = 1.0 if space_held else 0.0
@@ -889,31 +1173,14 @@ class DatasetRecorder:
             pen_lbl = PenStateLabel.INK.value if is_ink else PenStateLabel.TRANSIT.value
 
             # Advance REST countdown cleanly BEFORE computing seconds_since_rest so reset takes effect immediately
+            just_finished_rest = False
             if self._phase == RecorderPhase.REST:
                 if self._rest_started_t is not None and (t - self._rest_started_t) >= self.config.rest_s:
-                    self._finish_rest_locked(t, next_block_frame=frame_idx)
+                    self._finish_rest_locked(t, next_block_frame=len(self._t))
+                    just_finished_rest = True
+                    self._preroll_ring.clear(count_as_dropped=True)
 
             sec_since_rest = max(0.0, t - self._rest_anchor_t)
-
-            self._t.append(t)
-            self._frame_age_ms.append(float(frame_age_ms))
-            self._measured_fps.append(fps_val)
-            self._seconds_since_rest.append(float(sec_since_rest))
-            self._landmarks_raw.append(lm)
-            self._world_landmarks.append(wl)
-            if cap_xy is not None and math.isfinite(float(cap_xy[0])) and math.isfinite(float(cap_xy[1])):
-                self._cap_xy.append((float(cap_xy[0]), float(cap_xy[1])))
-                self._cap_conf.append(float(cap_conf) if (cap_conf is not None and math.isfinite(float(cap_conf))) else 0.0)
-                self._saw_cap = True
-            else:
-                self._cap_xy.append((math.nan, math.nan))
-                self._cap_conf.append(0.0)
-            self._handedness.append(hand_str)
-            self._confidence.append(conf)
-            self._tracking_valid.append(valid)
-            self._invalid_reason.append(track.reason.value)
-            self._trigger_signal.append(trig_sig)
-            self._pen_state.append(pen_lbl)
 
             # Check block timer
             if (
@@ -923,25 +1190,66 @@ class DatasetRecorder:
             ):
                 self._rest_due = True
 
-            # Phase state machine progression
+            cap_pair = (float(cap_xy[0]), float(cap_xy[1])) if cap_xy is not None else None
+            cap_conf_val = float(cap_conf) if (cap_conf is not None and math.isfinite(float(cap_conf))) else 0.0
+            row_kwargs = dict(
+                t=t,
+                frame_age_ms=float(frame_age_ms),
+                measured_fps=fps_val,
+                seconds_since_rest=float(sec_since_rest),
+                landmarks_raw=lm,
+                world_landmarks=wl,
+                has_world=has_world_row,
+                cap_xy=cap_pair,
+                cap_conf=cap_conf_val,
+                handedness=hand_str,
+                confidence=conf,
+                tracking_valid=valid,
+                invalid_reason=track.reason.value,
+                trigger_signal=trig_sig,
+                pen_state=pen_lbl,
+            )
+
+            # Phase state machine + active-segment gating (never bloat idle/rest to disk)
             if self._phase == RecorderPhase.ANCHOR_HOLD:
+                frame_idx = self._commit_frame_locked(**row_kwargs)
                 self._step_anchor_hold_locked(frame_idx, t, valid, track.point_xy)
             elif self._phase == RecorderPhase.ANCHOR_CORNERS:
+                frame_idx = self._commit_frame_locked(**row_kwargs)
                 self._step_anchor_corners_locked(frame_idx, t, valid, track.point_xy)
+            elif self._phase == RecorderPhase.RECORDING:
+                frame_idx = self._commit_frame_locked(**row_kwargs)
+                self._step_recording_locked(frame_idx, t, valid, space_held, is_ink)
             elif self._phase == RecorderPhase.PROMPT_READY:
                 if self._rest_due:
-                    self._start_rest_locked(t, frame_idx)
+                    self._commit_frame_locked(**row_kwargs)
+                    self._preroll_ring.clear(count_as_dropped=True)
+                    self._start_rest_locked(t, len(self._t))
+                elif just_finished_rest:
+                    frame_idx = self._commit_frame_locked(**row_kwargs)
+                    if self._should_auto_start_sample_locked(valid, space_held, is_ink):
+                        self._start_sample_locked(
+                            frame_idx, t, space_held=space_held, is_ink=is_ink, pre_start_frame=frame_idx
+                        )
                 elif self._should_auto_start_sample_locked(valid, space_held, is_ink):
-                    self._start_sample_locked(frame_idx, t, space_held=space_held, is_ink=is_ink)
-            elif self._phase == RecorderPhase.RECORDING:
-                self._step_recording_locked(frame_idx, t, valid, space_held, is_ink)
+                    pre_start = self._flush_preroll_to_active_locked(t)
+                    frame_idx = self._commit_frame_locked(**row_kwargs)
+                    self._start_sample_locked(
+                        frame_idx, t, space_held=space_held, is_ink=is_ink, pre_start_frame=pre_start
+                    )
+                else:
+                    self._preroll_ring.push(**row_kwargs)
+            elif just_finished_rest:
+                self._commit_frame_locked(**row_kwargs)
+            else:
+                self._preroll_ring.push(**row_kwargs)
 
             self._prev_space_held = bool(space_held)
 
         elapsed_ms = (time.perf_counter() - t0_perf) * 1000.0
         if elapsed_ms > self.max_observe_ms:
             self.max_observe_ms = elapsed_ms
-        return self.state()
+        return self.state() if return_state else None
 
     def _step_anchor_hold_locked(self, frame_idx: int, t: float, valid: bool, point_xy: tuple[float, float] | None) -> None:
         if not valid or point_xy is None:
@@ -1003,19 +1311,30 @@ class DatasetRecorder:
             return bool(is_ink and space_held and not self._prev_space_held)
         return bool(valid and self.config.pinch_ready_cue)
 
-    def _start_sample_locked(self, frame_idx: int, t: float, *, space_held: bool, is_ink: bool = False) -> None:
+    def _start_sample_locked(
+        self,
+        frame_idx: int,
+        t: float,
+        *,
+        space_held: bool,
+        is_ink: bool = False,
+        pre_start_frame: int | None = None,
+    ) -> None:
         prompt = self.current_prompt
         if prompt is None:
             return
         self._sample_counter += 1
         self._sample_id = f"smp_{self._sample_counter:04d}"
-        fps_est = self._measured_fps[-1] if self._measured_fps else self.app_config.reference_fps
-        lead_frames = max(0, int(round(self.config.pre_roll_s * max(1.0, fps_est))))
         min_allowed = max(
             self._calibration_anchor.end_frame if self._calibration_anchor else 0,
             self._samples[-1].end_frame if self._samples else 0,
         )
-        self._sample_start_frame = max(min_allowed, frame_idx - lead_frames)
+        if pre_start_frame is not None:
+            self._sample_start_frame = max(min_allowed, int(pre_start_frame))
+        else:
+            fps_est = self._measured_fps[-1] if self._measured_fps else self.app_config.reference_fps
+            lead_frames = max(0, int(round(self.config.pre_roll_s * max(1.0, fps_est))))
+            self._sample_start_frame = max(min_allowed, frame_idx - lead_frames)
         if self.trigger_type == TriggerType.HOLD_SPACE.value:
             self._saw_ink_in_sample = bool(space_held)
         elif self.trigger_type == TriggerType.TOGGLE_SPACE.value:
@@ -1429,11 +1748,15 @@ class DatasetRecorder:
                 "stay_on_target": self.stay_on_target,
                 "target_reps": self.target_reps,
                 "variation_nudge": self.variation_nudge,
+                "idle_frames_dropped": self._preroll_ring.dropped_frames,
+                "custom_target": self.custom_target if hasattr(self, 'custom_target') else "",
+                "custom_targets": self.custom_targets if hasattr(self, 'custom_targets') else [],
             }
             if self.pipeline_snapshot is not None:
                 fc["pipeline_snapshot"] = dict(self.pipeline_snapshot)
 
             meta = DatasetSessionMetadata(
+                schema_version=DATASET_SCHEMA_VERSION,
                 writer_id=self.writer_id,
                 session_id=self.session_id,
                 protocol_id=self.plan.protocol_id,
@@ -1502,17 +1825,23 @@ class DatasetRecorder:
                     return
                 # Coalesce multiple queued snapshots: always save latest snapshot cleanly
                 latest = item
-                while True:
-                    try:
-                        nxt = self._save_queue.get_nowait()
-                        self._save_queue.task_done()
-                        if nxt is None:
-                            self.storage.save_session(latest)
-                            return
-                        latest = nxt
-                    except queue.Empty:
-                        break
+                saw_sentinel = False
+                with self._queue_lock:
+                    while True:
+                        try:
+                            nxt = self._save_queue.get_nowait()
+                            self._save_queue.task_done()
+                            if nxt is None:
+                                saw_sentinel = True
+                                break
+                            self.writer_queue_coalesced += 1
+                            latest = nxt
+                        except queue.Empty:
+                            break
                 self.storage.save_session(latest)
+                self.save_generation += 1
+                if saw_sentinel:
+                    return
             except BaseException as exc:
                 self._save_error = exc
             finally:
@@ -1523,9 +1852,21 @@ class DatasetRecorder:
             return
         snap = self.build_session_snapshot()
         if self.async_save and self._writer_thread is not None and self._writer_thread.is_alive():
-            self._save_queue.put(snap)
+            with self._queue_lock:
+                while self._save_queue.full():
+                    try:
+                        dropped = self._save_queue.get_nowait()
+                        self._save_queue.task_done()
+                        if dropped is None:
+                            self._save_queue.put_nowait(None)
+                            return
+                        self.writer_queue_coalesced += 1
+                    except queue.Empty:
+                        break
+                self._save_queue.put_nowait(snap)
         else:
             self.storage.save_session(snap)
+            self.save_generation += 1
 
     def flush(self, timeout: float = 10.0) -> None:
         """Persist latest state and wait for background writer queue to finish."""
@@ -1544,6 +1885,7 @@ class DatasetRecorder:
                 raise err
         else:
             self.storage.save_session(snap)
+            self.save_generation += 1
 
     def close(self) -> None:
         """Flush final snapshot and cleanly stop background persistence thread."""

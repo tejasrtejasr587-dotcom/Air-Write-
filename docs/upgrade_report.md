@@ -685,4 +685,59 @@ scripts/analyze_motion.py on real data, measured values with confidence interval
   - Added in [tests/test_step6b1_pose.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_step6b1_pose.py) (**+197 parameterized cases** across 5 test functions: `test_accepted_eraser_together_invariant_rotation_scale_hand_mirror`, `test_pose_variants_together_spread_either_and_config_block`, `test_rejected_distractor_poses`, `test_mirrored_unmirrored_handedness_and_z_invariance`, `test_invalid_landmarks_return_explicit_false_never_raise`).
   - **Step 6B-1 Final Total:** **386 pytest + 17 Node = 403 passed, 0 failed**.
 
+---
+
+## 16. Smooth Camera Lifecycle, Performance Audit & Collect Dataset Studio
+
+### Scope & Environment
+- **Hardware / OS:** Windows 10/11, Intel Core i3 CPU, 8 GB RAM, no discrete GPU.
+- **Preserved Constraints:** Zero calibration locks; `core/transit/*` (`step-9a` / `step-9b`) untouched (`git diff -- core/transit` empty); `0` existing tests modified; pre-existing untracked `try_list.py` preserved untouched.
+- **Uncommitted Status:** Changes remain uncommitted and untagged awaiting live interactive webcam verification.
+
+### Phase 0 Codebase & Bottleneck Audit Table
+| Concern | Real Path | Key Functions / Symbols | Root Cause & Implemented Fix |
+| :--- | :--- | :--- | :--- |
+| Camera lifecycle & release | [core/camera_lifecycle.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/camera_lifecycle.py) | `CameraState`, `CachedCameraTarget`, `preferred_windows_backends`, `CameraLifecycleManager` | Synchronous capture teardown & camera enumeration blocked HTTP Camera ON/OFF (`606.39 ms` OFF on slow capture, `147.26 ms` auto-select enumeration). Added async `OFF -> STARTING -> LIVE -> STOPPING -> ERROR` state machine, monotonic `source_generation`, cached target reuse, and async reaper thread. |
+| Capture & MediaPipe warm reuse | [airwrite/tracker.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/tracker.py) | `TimestampGate.reset_capture`, `MediaPipeDetector.reset_gate`, `LatestFrameCapture`, `TrackingWorker` | Defaulted capture to `CAP_DSHOW` (`14.92 fps` on laptop camera vs `CAP_MSMF` `29.53 fps`), lacked `CAP_PROP_BUFFERSIZE = 1` and `frame_event` wake, and rebuilt MediaPipe `HandLandmarker` on camera restart. Added `TimestampGate.reset_capture()`, warm `reset_gate()`, `frame_event`, `CAP_PROP_BUFFERSIZE = 1`, and Windows backend preference when `backend` is specified (preserving default `CAP_DSHOW` when called with no `backend=`). |
+| Preview & backend defaults | [airwrite/config.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/config.py) | `preview_width`, `preview_max_width`, `preview_jpeg_quality`, `preview_max_hz`, `camera_backend` | Set `preview_width = 320`, `preview_max_width = 320`, `preview_jpeg_quality = 60`, added validated positive finite `preview_max_hz = 15.0` and `camera_backend = "CAP_MSMF"`. |
+| HTTP control & `/api/state` | [airwrite/web.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/web.py) | `serve`, `_collect_command`, `_observe_track`, `_cached_writer_consent_and_sessions_locked`, `provider_available_cached` | `_collect_command` previously incremented `self.epoch += 1` (restarting the webcam on target/sample switch); `/api/state` polled disk & provider status synchronously and encoded JPEGs even when preview was collapsed. Removed `_collect_command` epoch bump, cached consent/sessions & provider availability, added `preview_visible=0\|1`, subsampled brightness (`frame[::16, ::16, ::3]`), `inference_wake` event, optional `prewarm_detector=True`, `return_state=False` in `_observe_track`, `collect_next_target`, `custom_targets` in `collect_start`, and `/collect_studio_ui.js` route. |
+| Collect Studio JS UI | [airwrite/collect_studio_ui.js](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/collect_studio_ui.js), [airwrite/web.html](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/airwrite/web.html) | `#topCollectBtn`, `#stepCollectBtn`, `#stageCollect`, `#collectPreviewBox`, `#collectSummaryDrawer`, `readState` | Added top-level unlocked **Collect Dataset** CTA, 3-zone `#stageCollect` after `#stageBoard` (preserving `#stageCalibration` + `#stageBoard` adjacency), 4 presets (`Repeat One Target (∞)`, `Quick Pilot`, `Full Core Session`, `Custom List`), camera lifecycle badge, `preview_visible` toggle, keyboard shortcuts (`Enter`/`R`/`D`/`N`/`P`), `requestAnimationFrame` canvas coalescing (`surface.width !== s.width`), single-in-flight `AbortController` `readState`, and quick profile/consent controls. |
+| Compact dataset codec v2 | [core/dataset/codec.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/codec.py) | `encode_landmarks_v2`, `decode_landmarks_v2`, `encode_timestamps_v2`, `decode_timestamps_v2`, `encode_session_v2`, `decode_session_v2`, `extract_npz_summary`, `compute_landmark_velocity` | Replaced uncompressed per-frame arrays with 10-entry packed NPZ (`int16` `scale=10000.0`, modular `uint16` temporal delta + ZigZag + byte-plane splitting, `t0_monotonic` `float64` + `dt_us` `uint32`, packed flags/vocab/scalars) and vectorized `compute_landmark_velocity` with `0.0` masking across invalid frames & segment breaks. |
+| Schema, storage & async recorder | [core/dataset/schema.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/schema.py), [config.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/config.py), [privacy.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/privacy.py), [storage.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/storage.py), [recorder.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/recorder.py), [__init__.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/core/dataset/__init__.py) | `DATASET_SCHEMA_VERSION`, `SUPPORTED_SCHEMA_VERSIONS`, `PreRollRingBuffer`, `DatasetRecorder.observe_frame`, `_upsert_root_consent`, `_upsert_root_session`, `_replace_with_retry`, `list_sessions`, `dataset_consent_state` | Bumped `DATASET_SCHEMA_VERSION = 2` with `SUPPORTED_SCHEMA_VERSIONS = (1, 2)` backward compatibility (`DatasetSessionMetadata.schema_version = 1` default; `DatasetRecorder` writes v2). Added `0.5 s` `PreRollRingBuffer` + active-segment gating (dropping dead idle frames while preserving `REST_START`/`REST_END`), bounded coalescing writer `queue.Queue(maxsize=4)`, `flush` + `os.fsync` + Win32 `_replace_with_retry`, and O(1) incremental manifest/index updates with cached `list_sessions()`. |
+
+### Measured Hardware & Benchmark Results
+- **Real Laptop Camera Probe (`HP TrueVision HD Camera`):**
+  - `CAP_MSMF`: **29.53 fps** vs `CAP_DSHOW`: **14.92 fps**.
+  - Live interactive human webcam Collect Studio run: **`NOT MEASURED (awaiting live webcam test)`**.
+- **Warm MediaPipe `HandLandmarker` Reuse Check:**
+  - `init_ms = 3649.03`, `first_ms = 96.86`, `warm_after_reset_ms = 37.07` (monotonic across reverse `100.0 -> 10.0` capture restart).
+  - Baseline cold `MediaPipeDetector` reference: init `2688.62 ms`, first `74.47 ms`, warm `18.05 ms`.
+- **Synthetic BEFORE vs AFTER Benchmark Table** ([bench_before.py](file:///C:/Users/tejas/.gemini/antigravity/brain/c345844d-b071-4bf0-97db-b8972eb25173/scratch/bench_before.py) vs [bench_after.py](file:///C:/Users/tejas/.gemini/antigravity/brain/c345844d-b071-4bf0-97db-b8972eb25173/scratch/bench_after.py)):
+
+| Metric | BEFORE | AFTER | Notes / Measured Evidence |
+| :--- | :--- | :--- | :--- |
+| Camera ON HTTP latency | `7.31 ms` (`auto_select=False`) / `147.26 ms` (`auto_select=True` enum) | **`4.14 ms`** (`auto_select=True`) | `enum_skipped_on_camera_start = true` |
+| Camera OFF HTTP latency (`SlowFakeCapture(0.30s)`) | `606.39 ms` | **`16.59 ms`** | **36.6x faster** via async capture reaper |
+| `/api/state` HTTP latency & size | `14.84 ms` (`11367 B`) | median **`2.29 ms`**, p95 `26.16 ms` (`12219 B`) | In-process `snapshot()` median `0.14 ms`, max `12.69 ms`; zero disk reads on steady-state poll |
+| `observe_frame` p95 / max | `0.553 ms` / `2.032 ms` | **`0.026 ms`** / `1.092 ms` | `return_state=False` on hot live tracking path + active-segment gating |
+| NPZ size (164-frame fixture) | `4274 B` (`26.06 B/frame`) | **`2911 B`** (`17.75 B/frame`) | `110` dead idle frames dropped via `PreRollRingBuffer` + active gating |
+| NPZ size (300-frame moving 21-landmark fixture) | `125,397 B` | **`31,272 B`** | **4.01x smaller** with `max_coord_err <= 5.1e-5` |
+
+### `UNVALIDATED` Defaults
+- `preview_width = 320`, `preview_max_width = 320`, `preview_jpeg_quality = 60`, `preview_max_hz = 15.0`
+- `camera_backend = "CAP_MSMF"`
+- `pre_roll_s = 0.5`
+- Bounded writer queue `queue.Queue(maxsize=4)`
+
+### Verification & Reconciled Test Counts
+- **New Automated Tests Added:**
+  - [tests/test_smooth_camera_and_dataset_studio.py](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_smooth_camera_and_dataset_studio.py) (**+4 pytest cases**)
+  - [tests/test_collect_studio_ui.js](file:///c:/Users/tejas/Downloads/AirWrite-single-line/Air-Write--main/tests/test_collect_studio_ui.js) (**+6 Node cases**)
+- **Commands & Reconciled Counts:**
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m pytest --ignore=tests/airwrite/test_step9b_edge_trim.py -v` (`BypassSandbox: true`; excludes frozen Step 9B WIP `TrimReason` test): **386 -> 390 passed, 0 failed**.
+  - `node --test tests/test_wizard.js tests/test_typography.js tests/test_studio_ui.js tests/test_collect_studio_ui.js`: **17 -> 23 passed, 0 failed**.
+  - **Combined Automated Suite:** **413 passed, 0 failed** (`0` existing tests modified).
+  - `C:\Users\tejas\AppData\Local\Programs\Python\Python311\python.exe -m airwrite --help`: exits `0`.
+
+
 

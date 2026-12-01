@@ -7,7 +7,12 @@ import math
 from typing import Any
 from uuid import uuid4
 
-from core.dataset.schema import DATASET_SCHEMA_VERSION, assert_valid_schema_version, validate_safe_id
+from core.dataset.schema import (
+    DATASET_SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
+    assert_valid_schema_version,
+    validate_safe_id,
+)
 
 CONSENT_TEXTS: dict[str, str] = {
     "1.0": (
@@ -93,7 +98,7 @@ class ConsentRecord:
     schema_version: int = DATASET_SCHEMA_VERSION
 
     def validate(self) -> "ConsentRecord":
-        if self.schema_version != DATASET_SCHEMA_VERSION:
+        if isinstance(self.schema_version, bool) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise ValueError(f"Unsupported consent schema_version: {self.schema_version!r}")
         validate_safe_id(self.writer_id, "writer_id")
         if not isinstance(self.consent_version, str) or not self.consent_version.strip():

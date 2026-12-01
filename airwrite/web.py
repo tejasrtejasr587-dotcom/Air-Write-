@@ -34,6 +34,11 @@ from core.camera_devices import (
     resolve_camera,
     selector_from_fingerprint,
 )
+from core.camera_lifecycle import (
+    CachedCameraTarget,
+    CameraLifecycleManager,
+    CameraState,
+)
 from core.calibration_wizard import CalState, CalibrationStateMachine
 from core.finger_overlay import (
     FingerStyleConfig,
@@ -89,10 +94,11 @@ class WebRuntime:
     def __init__(self, config: Config, clock=time.monotonic, wall_clock=time.time,
                  detector_factory=MediaPipeDetector, capture_factory=LatestFrameCapture,
                  profile_library=None, camera_enumerator=None,
-                 dataset_root=None, dataset_config=None):
+                 dataset_root=None, dataset_config=None, prewarm_detector: bool = False):
         self.config, self.clock, self.wall_clock = config, clock, wall_clock
         self.detector_factory, self.capture_factory = detector_factory, capture_factory
         self.camera_enumerator = camera_enumerator
+        self.prewarm_detector = bool(prewarm_detector)
         if dataset_config is not None:
             self.dataset_config = dataset_config.validate()
         else:
@@ -143,6 +149,19 @@ class WebRuntime:
         self._open_holder = None
         self._open_epoch = -1
         self.capture_wake = threading.Event()
+        self.inference_wake = threading.Event()
+        self.preview_requested = True
+        self._queued_release_caps: set[int] = set()
+        self.camera_lifecycle = CameraLifecycleManager(
+            preferred_backend=str(getattr(config, "camera_backend", "CAP_MSMF") or "CAP_MSMF")
+        )
+        self._dataset_cache_lock = threading.Lock()
+        self._cached_consent_writer: str | None = None
+        self._cached_consent_record: Any = None
+        self._cached_sessions_writer: str | None = None
+        self._cached_sessions: list[dict] = []
+        self._dataset_cache_dirty = True
+        self._last_recorder_save_seq = -1
         self.base_config = replace(config)
         self.library = profile_library if profile_library is not None else ProfileLibrary()
         self.profiles = self.library.list_profiles()
@@ -174,12 +193,24 @@ class WebRuntime:
         default_provider, reason = self.registry.get_default()
         self.provider = default_provider
         self.provider_unavailable_reason = reason
+        if self.provider is not None:
+            try:
+                self.provider_available_cached = tuple(self.provider.available())
+            except Exception:
+                self.provider_available_cached = (False, self.provider_unavailable_reason)
+        else:
+            self.provider_available_cached = (False, self.provider_unavailable_reason)
 
         if self.provider is not None:
             self.scheduler = RecognitionScheduler(self.provider, on_result=self._on_recognition_result, clock=self.clock)
         else:
             self.scheduler = None
         self.session.canvas.scheduler = self.scheduler
+
+    def _check_cannot_change_trigger(self) -> None:
+        """Reject live trigger_mode changes when collect session is active."""
+        if self.collect is not None:
+            raise ValueError("Cannot change trigger mode while Collect Data session is active.")
 
         try:
             active = self.library.active
@@ -259,6 +290,17 @@ class WebRuntime:
             matched_by=res.matched_by,
             selected_by_user=bool((active_sel or {}).get("selected_by_user")),
         )
+        self.camera_lifecycle.update_last_working(
+            CachedCameraTarget(
+                index=res.index,
+                backend=str(getattr(self.config, "camera_backend", "CAP_MSMF") or "CAP_MSMF"),
+                device_id=res.device.device_id,
+                instance_key=res.device.instance_key,
+                name=res.device.name,
+                is_virtual=bool(res.device.is_virtual),
+                selected_by_user=bool((active_sel or {}).get("selected_by_user")),
+            )
+        )
         if active_sel is not None:
             self.camera_selector = res.device.to_selector(selected_by_user=bool(active_sel.get("selected_by_user")))
         self.calibration.config = self.config
@@ -282,6 +324,7 @@ class WebRuntime:
 
     def _camera_status_locked(self) -> dict:
         sel = self.selected_camera
+        lc = self.camera_lifecycle.snapshot()
         return {
             "index": self.config.camera,
             "device_id": sel.get("device_id") if sel else self.config.camera_device_id,
@@ -292,6 +335,10 @@ class WebRuntime:
             "missing": bool(sel.get("missing")) if sel else False,
             "selected_by_user": bool(sel.get("selected_by_user")) if sel else False,
             "error": dict(self.camera_error) if self.camera_error else None,
+            "lifecycle_state": lc["state"],
+            "source_generation": lc["source_generation"],
+            "backend": lc["backend"],
+            "lifecycle": lc,
         }
 
     def _capture_fingerprint_locked(self, capture=None, frame=None) -> dict:
@@ -336,6 +383,34 @@ class WebRuntime:
             return str(wid)
         return new_pseudonymous_writer_id(self.profile["id"])
 
+    def _invalidate_dataset_cache_locked(self) -> None:
+        self._dataset_cache_dirty = True
+        self._cached_consent_writer = None
+        self._cached_consent_record = None
+        self._cached_sessions_writer = None
+
+    def _cached_writer_consent_and_sessions_locked(self, wid: str) -> tuple[Any, list[dict]]:
+        # Only reload cached consent/sessions from disk when dirty or recorder reports a newly completed save.
+        recorder_seq = int(getattr(self.collect, "save_generation", -1)) if self.collect is not None else -1
+        if recorder_seq >= 0 and recorder_seq != self._last_recorder_save_seq:
+            self._last_recorder_save_seq = recorder_seq
+            self._dataset_cache_dirty = True
+        if (self._dataset_cache_dirty
+                or self._cached_consent_writer != wid
+                or self._cached_sessions_writer != wid):
+            record = None
+            try:
+                record = self.dataset_storage.load_consent(wid)
+            except Exception:
+                record = None
+            sessions = self.dataset_storage.list_sessions(writer_id=wid)
+            self._cached_consent_writer = wid
+            self._cached_consent_record = record
+            self._cached_sessions_writer = wid
+            self._cached_sessions = sessions
+            self._dataset_cache_dirty = False
+        return self._cached_consent_record, list(self._cached_sessions)
+
     def dataset_consent_state(self) -> dict:
         with self.lock:
             cfg = self.dataset_config
@@ -356,13 +431,8 @@ class WebRuntime:
                     "session_count": 0,
                     "blocked_reason": "NO_PROFILE",
                 }
-            record = None
-            try:
-                record = self.dataset_storage.load_consent(wid)
-            except Exception:
-                record = None
+            record, sessions = self._cached_writer_consent_and_sessions_locked(wid)
             active = bool(record is not None and record.is_active())
-            sessions = self.dataset_storage.list_sessions(writer_id=wid)
             return {
                 "consent_version": ver,
                 "consent_text": consent_text,
@@ -634,9 +704,12 @@ class WebRuntime:
             self.calibrating = (mode == "calibration")
             self.error = None
             return {"reused": True, "holder": None, "error": None}
-        err = self._resolve_for_capture_start_locked()
+        err, skipped_enum = self._resolve_for_capture_start_locked()
         if err is not None:
+            self.camera_lifecycle.mark_error(err)
             return {"reused": False, "holder": None, "error": err}
+        if self.active_capture is not None:
+            self._release_capture_locked()
         self.epoch += 1
         self._clear_live_buffers_locked()
         self.enabled = True
@@ -646,7 +719,9 @@ class WebRuntime:
         self.error = None
         self.tracker_error = None
         self._start_mode = mode
+        self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
         holder = self._kick_capture_locked()
+        self.inference_wake.set()
         return {"reused": False, "holder": holder, "error": None}
 
     def _activate_profile(self, entry):
@@ -748,6 +823,7 @@ class WebRuntime:
         self.calibration = CalibrationStateMachine(self.config, clock=self.clock)
         self.wizard = self.calibration.wizard
         self.error = None
+        self._invalidate_dataset_cache_locked()
         self.message = f"Active profile: {entry['name']}."
 
     def _save_settings(self, config, **changes):
@@ -1085,8 +1161,17 @@ class WebRuntime:
                     variation_nudge=var_nudge,
                     pipeline_snapshot=self._pipeline_snapshot_locked(),
                 )
+                custom_tgts = payload.get("custom_targets")
                 custom_tgt = payload.get("custom_target")
-                if isinstance(custom_tgt, str) and custom_tgt.strip():
+                if isinstance(custom_tgts, list) and any(str(x or "").strip() for x in custom_tgts):
+                    recorder.set_custom_targets(
+                        [str(x) for x in custom_tgts],
+                        reps=tgt_reps,
+                        stay_on_target=stay_on,
+                        guide_mode=guide_mode,
+                        replace_queue=True,
+                    )
+                elif isinstance(custom_tgt, str) and custom_tgt.strip():
                     recorder.set_custom_target(custom_tgt, reps=tgt_reps, stay_on_target=stay_on, guide_mode=guide_mode)
             self.session.interrupt()
             self.collect_free_session = self.session
@@ -1136,6 +1221,16 @@ class WebRuntime:
             cnt = int(payload.get("count", 1))
             self.collect.repeat_current_target(count=cnt)
             self.message = f"Queued +{cnt} extra repeat(s) of current target."
+        elif action == "collect_next_target":
+            self.collect.next_target()
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+            nxt = self.collect.current_prompt
+            self.message = (
+                f"Moved to next target: {nxt.target_text!r}."
+                if nxt is not None else "Collection targets finished."
+            )
         elif action == "collect_studio_options":
             raw_reps = payload.get("target_reps")
             clear_reps = "target_reps" in payload and (raw_reps is None or str(raw_reps).strip() == "")
@@ -1169,9 +1264,10 @@ class WebRuntime:
             self.message = "Rest completed; continuing collection block."
         else:
             raise ValueError(f"UNKNOWN_COMMAND: Unknown collect action {action!r}")
-        self.epoch += 1
-        self.space_held = False
-        self._toggle_space_held = False
+        if action != "collect_studio_options":
+            self.space_held = False
+            self._toggle_space_held = False
+        self._invalidate_dataset_cache_locked()
 
     def _close_collect_locked(self):
         if self.collect is not None:
@@ -1180,6 +1276,7 @@ class WebRuntime:
             except Exception as exc:
                 logger.warning("Failed to flush dataset session on close: %s", exc)
             self.collect = None
+            self._invalidate_dataset_cache_locked()
         if self.collect_free_session is not None:
             self.session.pause()
             self.session = self.collect_free_session
@@ -1269,9 +1366,11 @@ class WebRuntime:
                 cap_xy=cap_xy,
                 cap_conf=cap_conf if cap_xy is not None else None,
                 toggle_active_override=(self._toggle_space_held if self.config.trigger_mode == "toggle_space" else None),
+                return_state=False,
             )
             if self.collect._prompt_index != prev_idx or len(self.collect._samples) != prev_saved:
                 self.session.canvas.clear()
+                self._dataset_cache_dirty = True
 
     def _interrupt_practice(self, reason):
         if self.free_session is not None:
@@ -1283,6 +1382,7 @@ class WebRuntime:
                 logger.warning("Failed to flush dataset recorder on %s: %s", reason, exc)
 
     def start(self):
+        self.camera_lifecycle.ensure_reaper()
         if not self.capture_worker.is_alive():
             self.capture_worker.start()
         if not self.preview_worker.is_alive():
@@ -1294,6 +1394,7 @@ class WebRuntime:
         self.stop_event.set()
         self.preview_event.set()
         self.capture_wake.set()
+        self.inference_wake.set()
         if hasattr(self, "scheduler") and self.scheduler is not None:
             self.scheduler.close()
         for t in (self.worker, self.capture_worker, self.preview_worker):
@@ -1303,20 +1404,19 @@ class WebRuntime:
             self._release_capture_locked()
             self._interrupt_practice("server_stopped")
             self._close_collect_locked()
+        self.camera_lifecycle.close(timeout_s=self.config.capture_join_seconds * 2)
 
     def _release_capture_locked(self):
         cap = self.active_capture
         self.active_capture = None
+        self._open_holder = None
+        self.camera_lifecycle.begin_stop()
         if cap is not None:
-            try:
-                cap.close(self.config.capture_join_seconds)
-            except Exception:
-                pass
-            if hasattr(cap, "release"):
-                try:
-                    cap.release()
-                except Exception:
-                    pass
+            self._queued_release_caps.add(id(cap))
+            self.camera_lifecycle.enqueue_release(cap, self.config.capture_join_seconds)
+        else:
+            self.camera_lifecycle.mark_off()
+        self.capture_wake.set()
 
     def check_browser(self):
         """Called under lock, also directly exercised with a fake clock."""
@@ -1440,6 +1540,7 @@ class WebRuntime:
                 )
                 if getattr(self.profile_settings, "dataset_writer_id", None) != wid:
                     self._save_settings(self.config, dataset_writer_id=wid)
+                self._invalidate_dataset_cache_locked()
                 self.error = None
                 self.message = f"Dataset consent v{rec.consent_version} saved for pseudonymous writer {wid}."
             elif action == "dataset_delete_my_data":
@@ -1449,6 +1550,7 @@ class WebRuntime:
                     raise ValueError("INVALID_STATE: Stop the camera before deleting dataset files.")
                 wid = self._writer_id_locked()
                 result = self.dataset_storage.delete_writer(wid)
+                self._invalidate_dataset_cache_locked()
                 self.error = None
                 self.message = f"Deleted {result['files_removed']} dataset file(s) for writer {wid}."
             elif action == "dataset_sample_revise":
@@ -1468,6 +1570,7 @@ class WebRuntime:
                     note=str(payload.get("note") or ""),
                     timestamp=self.wall_clock(),
                 )
+                self._invalidate_dataset_cache_locked()
                 self.error = None
                 self.message = f"Updated sample {updated.sample_id} ({rev_action.upper()})."
             elif isinstance(action, str) and action.startswith("practice_"):
@@ -1536,6 +1639,17 @@ class WebRuntime:
                 dev = res.device
                 self.camera_selector = dev.to_selector(selected_by_user=True)
                 self.selected_camera = dict(dev.to_dict(), matched_by=res.matched_by, selected_by_user=True)
+                self.camera_lifecycle.update_last_working(
+                    CachedCameraTarget(
+                        index=dev.index,
+                        backend=str(getattr(self.config, "camera_backend", "CAP_MSMF") or "CAP_MSMF"),
+                        device_id=dev.device_id,
+                        instance_key=dev.instance_key,
+                        name=dev.name,
+                        is_virtual=bool(dev.is_virtual),
+                        selected_by_user=True,
+                    )
+                )
                 self.camera_error = None
                 self.config.camera = dev.index
                 self.config.camera_device_id = dev.device_id
@@ -1563,46 +1677,58 @@ class WebRuntime:
                 else:
                     self.message = f"Selected camera: {dev.label}."
             elif action == "start":
-                err = self._resolve_for_capture_start_locked()
+                err, skipped_enum = self._resolve_for_capture_start_locked()
                 if err is not None:
                     self._interrupt_practice("camera_error")
                     self.enabled = self.camera_ready = self.space_held = False
                     session.pause()
+                    self.camera_lifecycle.mark_error(err)
                     self.error = f"[{err['code']}] {err['hint']}"
                     self.message = self.error
                     raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
+                if self.active_capture is not None:
+                    self._release_capture_locked()
                 self.epoch += 1
                 self._clear_live_buffers_locked()
                 self.enabled, self.error, self.tracker_error = True, None, None
                 self.space_held = False
                 self.calibrating = False
                 self._start_mode = "start"
+                self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
                 if self.collect is None and (self.free_session is None or (self.practice and self.practice.recording)):
                     session.resume()
                 self.message = "Starting camera. Release the trigger before writing."
                 self._kick_capture_locked()
+                self.inference_wake.set()
             elif action == "camera_start":
-                err = self._resolve_for_capture_start_locked()
+                err, skipped_enum = self._resolve_for_capture_start_locked()
                 if err is not None:
                     self._interrupt_practice("camera_error")
                     self.enabled = self.camera_ready = self.space_held = False
                     session.pause()
+                    self.camera_lifecycle.mark_error(err)
                     self.error = f"[{err['code']}] {err['hint']}"
                     self.message = self.error
                     raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
+                if self.active_capture is not None:
+                    self._release_capture_locked()
                 self.epoch += 1
                 self._clear_live_buffers_locked()
                 self.enabled, self.error, self.tracker_error = True, None, None
                 self.space_held = False
+                self._toggle_space_held = False
                 self.calibrating = False
                 self._start_mode = "camera_start"
+                self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
                 session.pause()
                 self.message = "Starting camera..."
                 self._kick_capture_locked()
+                self.inference_wake.set()
             elif action in ("stop", "camera_stop"):
                 self._interrupt_practice("camera_stopped")
                 self.epoch += 1
-                self.enabled, self.space_held = False, False
+                self.enabled, self.camera_ready, self.space_held = False, False, False
+                self.fps = 0.0
                 if self.calibrating:
                     self.calibration.cancel()
                     self.calibrating = False
@@ -1670,6 +1796,7 @@ class WebRuntime:
                     session.resume()
                     self.message = "Release the trigger, then apply it to write."
             elif action in ("settings", "studio_settings"):
+                self._check_cannot_change_trigger()
                 self._apply_customization_locked(payload)
                 if self.calibrating:
                     self.calibration.config = c
@@ -1738,13 +1865,16 @@ class WebRuntime:
                 finger_overlay=self.last_finger_overlay,
             )
 
-    def _resolve_for_capture_start_locked(self) -> dict | None:
+    def _resolve_for_capture_start_locked(self) -> tuple[dict | None, bool]:
+        if (self.camera_lifecycle.has_cached_target()
+                or (self.selected_camera is not None and not self.selected_camera.get("missing"))):
+            return None, True
         if not self._can_enumerate_cameras():
-            return None
+            return None, False
         res = self._refresh_and_resolve_camera_locked(force=True)
         if res is not None and (res.error_code or res.index is None):
-            return self.camera_error or error_payload("CAMERA_NOT_FOUND", res.error_detail)
-        return None
+            return (self.camera_error or error_payload("CAMERA_NOT_FOUND", res.error_detail)), False
+        return None, False
 
     def _kick_capture_locked(self):
         if self.capture_worker.is_alive():
@@ -1950,11 +2080,11 @@ class WebRuntime:
     def _encode_raw_preview(self, frame, config, epoch, seq, allow_fallback=False):
         t0 = self.clock()
         h, w = frame.shape[:2]
-        max_w = min(int(getattr(config, "preview_max_width", 480)), int(getattr(config, "preview_width", 480)))
+        max_w = min(int(getattr(config, "preview_max_width", 320)), int(getattr(config, "preview_width", 320)))
         w2 = min(w, max_w)
         h2 = max(1, round(h * w2 / w))
         image = cv2.resize(frame, (w2, h2), interpolation=cv2.INTER_AREA) if (w2 != w or h2 != h) else frame
-        quality = int(getattr(config, "preview_jpeg_quality", 62))
+        quality = int(getattr(config, "preview_jpeg_quality", 60))
         ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality])
         encode_ms = (self.clock() - t0) * 1000.0
         jpeg = encoded.tobytes() if ok else None
@@ -1976,7 +2106,7 @@ class WebRuntime:
                 if not self.enabled:
                     return None
                 if self.preview_cache is not None and self.preview_epoch == self.epoch:
-                    if self.raw_seq == 0 or self.raw_seq == self.preview_revision or self.clock() - self.preview_time < 0.125:
+                    if self.raw_seq == 0 or self.raw_seq == self.preview_revision or self.clock() - self.preview_time < (1.0 / max(1.0, float(getattr(self.config, "preview_max_hz", 15.0)))):
                         return self.preview_cache
                 raw = self.raw_frame if self.raw_frame is not None else (self.frame if self.camera_ready else None)
                 if raw is None:
@@ -1989,6 +2119,7 @@ class WebRuntime:
     def _run_preview(self):
         last_seq = -1
         last_epoch = -1
+        last_encode_t = float("-inf")
         while not self.stop_event.is_set():
             self.preview_event.wait(timeout=0.05)
             self.preview_event.clear()
@@ -1998,17 +2129,24 @@ class WebRuntime:
                 enabled = self.enabled
                 epoch = self.epoch
                 c = self.config
+                want_preview = self.preview_requested
+                has_cache = self.preview_cache is not None and self.preview_epoch == epoch
                 with self.raw_lock:
                     seq = self.raw_seq
                     raw = self.raw_frame
-            if not enabled or raw is None:
+            if not enabled or raw is None or (not want_preview and has_cache):
                 continue
+            min_interval = 1.0 / max(1.0, float(getattr(c, "preview_max_hz", 15.0)))
+            now = self.clock()
             if seq == last_seq and epoch == last_epoch:
+                continue
+            if has_cache and (now - last_encode_t) < min_interval:
                 continue
             with self.preview_lock:
                 self._encode_raw_preview(raw, c, epoch, seq)
                 last_seq = seq
                 last_epoch = epoch
+                last_encode_t = now
 
     def snapshot(self, known=None):
         with self.lock:
@@ -2079,15 +2217,15 @@ class WebRuntime:
                         dataset=self.dataset_consent_state(),
                         collect=self.collect.state() if self.collect is not None else None,
                         collect_sessions=(
-                            self.dataset_storage.list_sessions(writer_id=self._writer_id_locked())
+                            self._cached_writer_consent_and_sessions_locked(self._writer_id_locked())[1]
                             if self.profile is not None and self._writer_id_locked() else []
                         ),
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
                             name=self.provider.name if self.provider else "none",
-                            available=self.provider.available()[0] if self.provider else False,
-                            reason=self.provider.available()[1] if self.provider else self.provider_unavailable_reason
+                            available=self.provider_available_cached[0],
+                            reason=self.provider_available_cached[1],
                         ),
                         calibration_step=cal_state.get("step"),
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
@@ -2097,29 +2235,50 @@ class WebRuntime:
             return encoded_image(self.session.canvas.render())
 
     def _open_capture_nonblocking(self, camera: int, epoch: int):
+        # Serialize: wait for any in-flight _opener thread before starting a new one
+        self.camera_lifecycle.wait_for_pending_opener(timeout_s=self.config.capture_join_seconds)
         holder = {"capture": None, "error": None, "done": threading.Event()}
+        gen = self.camera_lifecycle.source_generation
         def _opener():
             try:
-                cap_obj = self.capture_factory(camera)
+                with self.camera_lifecycle._lock:
+                    self.camera_lifecycle._opener_threads.append(threading.current_thread())
+                # Ensure any prior capture hardware release has finished before opening the same device,
+                # completely off the HTTP thread so rapid ON -> OFF -> ON cannot collide or stall HTTP.
+                self.camera_lifecycle.wait_pending_releases(timeout_s=self.config.capture_join_seconds)
+                with self.lock:
+                    if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
+                        return
+                    backend_pref = str(getattr(self.config, "camera_backend", "CAP_MSMF") or "CAP_MSMF")
+                    cam_w = int(getattr(self.config, "camera_width", 640))
+                    cam_h = int(getattr(self.config, "camera_height", 480))
+                    fps_pref = float(getattr(self.config, "reference_fps", 30.0))
+                if self.capture_factory is LatestFrameCapture:
+                    cap_obj = LatestFrameCapture(
+                        camera,
+                        fps=fps_pref,
+                        backend=backend_pref,
+                        frame_event=self.capture_wake,
+                        width=cam_w,
+                        height=cam_h,
+                    )
+                else:
+                    cap_obj = self.capture_factory(camera)
                 cap_obj.start()
                 with self.lock:
                     if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
-                        try:
-                            cap_obj.close(self.config.capture_join_seconds)
-                        except Exception:
-                            pass
-                        if hasattr(cap_obj, "release"):
-                            try:
-                                cap_obj.release()
-                            except Exception:
-                                pass
+                        self.camera_lifecycle.enqueue_release(cap_obj, self.config.capture_join_seconds)
                         return
                     holder["capture"] = cap_obj
                     self.active_capture = cap_obj
             except Exception as exc:
                 holder["error"] = exc
+                self.camera_lifecycle.mark_error(error_payload("CAMERA_OPEN_FAILED", str(exc)), generation=gen)
             finally:
+                with self.camera_lifecycle._lock:
+                    self.camera_lifecycle._opener_threads = [t for t in self.camera_lifecycle._opener_threads if t is not threading.current_thread()]
                 holder["done"].set()
+                self.capture_wake.set()
         threading.Thread(target=_opener, daemon=True, name="airwrite-camera-opener").start()
         return holder
 
@@ -2143,10 +2302,14 @@ class WebRuntime:
                     pre_holder = self._open_holder if self._open_epoch == epoch else None
                 if not enabled or epoch != last_epoch:
                     if capture is not None:
-                        capture.close(self.config.capture_join_seconds)
-                        if hasattr(capture, "release"):
-                            capture.release()
+                        cap_to_release = capture
                         capture = None
+                        cap_id = id(cap_to_release)
+                        with self.lock:
+                            already_queued = cap_id in self._queued_release_caps
+                            self._queued_release_caps.discard(cap_id)
+                        if not already_queued:
+                            self.camera_lifecycle.enqueue_release(cap_to_release, self.config.capture_join_seconds)
                     open_holder = None
                     seen_first_frame = False
                     if not enabled:
@@ -2177,6 +2340,7 @@ class WebRuntime:
                                 err = error_payload(code, str(exc))
                                 self.error = f"[{err['code']}] {err['hint']}"
                                 self.message = self.error
+                                self.camera_lifecycle.mark_error(err)
                                 if self.calibrating:
                                     self.calibration.fail(code, str(exc))
                                     self.calibrating = False
@@ -2201,6 +2365,7 @@ class WebRuntime:
                             err = error_payload(code, str(err_msg))
                             self.error = f"[{err['code']}] {err['hint']}"
                             self.message = self.error
+                            self.camera_lifecycle.mark_error(err)
                             if self.calibrating:
                                 self.calibration.fail(code, str(err_msg))
                                 self.calibrating = False
@@ -2216,11 +2381,17 @@ class WebRuntime:
                 if packet is None:
                     continue
                 timestamp, frame = packet
-                try:
-                    brightness = float(np.mean(frame)) if frame is not None else None
-                except Exception:
-                    brightness = None
+                calibrating_now = self.calibrating
+                if frame is not None and (not seen_first_frame or calibrating_now or (self.frame_count % 8) == 0):
+                    try:
+                        # Subsampled luminance avoids scanning 921 KB every frame.
+                        brightness = float(np.mean(frame[::16, ::16, ::3]))
+                    except Exception:
+                        brightness = None
+                else:
+                    brightness = self._last_brightness
                 now = self.clock()
+                want_preview_wake = True
                 with self.lock:
                     if not self.enabled or self.epoch != epoch:
                         continue
@@ -2238,21 +2409,39 @@ class WebRuntime:
                     seen_first_frame = True
                     last_frame_clock = now
                     self._last_brightness = brightness
+                    want_preview_wake = bool(self.preview_requested or self.preview_cache is None)
+                    actual_backend = getattr(capture, "actual_backend", getattr(self.config, "camera_backend", None))
+                    self.camera_lifecycle.mark_live(backend=actual_backend)
                     if self.calibrating:
                         self.calibration.on_first_frame(brightness=brightness)
                         self.message = self.calibration.wizard.message
                     elif self.message in ("Starting camera...", "Starting camera for calibration."):
                         self.message = "Camera ready. Preview is active."
-                self.preview_event.set()
+                self.inference_wake.set()
+                if want_preview_wake:
+                    self.preview_event.set()
         finally:
             if capture is not None:
-                capture.close(self.config.capture_join_seconds)
+                self.camera_lifecycle.close_capture_handle(capture, self.config.capture_join_seconds)
 
     def _run(self):
         detector = None
         last_seq = 0
+        last_active_epoch = -1
         try:
-            while not self.stop_event.wait(self.config.ui_poll_ms / 1000):
+            if (self.prewarm_detector
+                    and self.detector_factory is MediaPipeDetector
+                    and Path(self.config.model).is_file()):
+                try:
+                    detector = self.detector_factory(self.config)
+                    self.camera_lifecycle.record_detector_ready(reused=False)
+                except Exception:
+                    detector = None
+            while not self.stop_event.is_set():
+                self.inference_wake.wait(timeout=self.config.ui_poll_ms / 1000)
+                self.inference_wake.clear()
+                if self.stop_event.is_set():
+                    break
                 with self.lock:
                     enabled = self.enabled
                     epoch = self.epoch
@@ -2266,6 +2455,7 @@ class WebRuntime:
                         if self.detector_factory is MediaPipeDetector and not Path(model_path).is_file():
                             raise FileNotFoundError(f"Model file not found: {model_path}")
                         detector = self.detector_factory(self.config)
+                        self.camera_lifecycle.record_detector_ready(reused=False)
                         with self.lock:
                             self.tracker_error = None
                     except Exception as exc:
@@ -2281,7 +2471,7 @@ class WebRuntime:
                                 self.session.pause()
                                 self.error = f"[{err['code']}] {err['hint']}"
                                 self.message = self.error
-                            elif start_mode == "start" and self.enabled and self.epoch == epoch:
+                            elif start_mode in ("start", "camera_start") and self.enabled and self.epoch == epoch:
                                 self._interrupt_practice("tracker_error")
                                 self.enabled = self.camera_ready = self.space_held = False
                                 self.epoch += 1
@@ -2290,6 +2480,12 @@ class WebRuntime:
                                 self.error = f"[{err['code']}] {exc}"
                                 self.message = f"Camera unavailable: {exc}"
                         continue
+                if last_active_epoch != epoch:
+                    if last_active_epoch != -1:
+                        self.camera_lifecycle.record_detector_ready(reused=True)
+                    if hasattr(detector, "reset_gate"):
+                        detector.reset_gate()
+                    last_active_epoch = epoch
                 with self.raw_lock:
                     seq = self.raw_seq
                     frame = self.raw_frame
@@ -2322,10 +2518,7 @@ class WebRuntime:
                         self.tracker_error = err
                     continue
                 inference_done = self.clock()
-                try:
-                    brightness = float(np.mean(frame))
-                except Exception:
-                    brightness = None
+                brightness = self._last_brightness
                 with self.lock:
                     if not self.enabled or self.epoch != epoch:
                         continue
@@ -2364,6 +2557,8 @@ ROUTE_GROUPS = {
         "/airwrite/wizard.css",
         "/studio_ui.js",
         "/airwrite/studio_ui.js",
+        "/collect_studio_ui.js",
+        "/airwrite/collect_studio_ui.js",
     },
     "B": {
         "/api/preview.jpg",
@@ -2399,7 +2594,7 @@ COMMAND_GROUPS = {
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
         "collect_start", "collect_resume", "collect_confirm", "collect_redo",
         "collect_discard", "collect_rest", "collect_rest_done", "collect_exit",
-        "collect_set_target", "collect_repeat_target", "collect_studio_options",
+        "collect_set_target", "collect_repeat_target", "collect_next_target", "collect_studio_options",
         "resume", "settings"
     }
 }
@@ -2447,9 +2642,12 @@ def make_server(runtime: WebRuntime, port: int):
                 params = parse_qs(urlsplit(self.path).query)
                 known = params.get('revision', [None])[0]
                 client = params.get('client', [None])[0]
+                preview_vis = params.get('preview_visible', [None])[0]
                 with runtime.lock:
                     if client and (runtime.owner == client or runtime.owner is None):
                         runtime.last_contact = runtime.clock()
+                    if preview_vis is not None:
+                        runtime.preview_requested = preview_vis not in ("0", "false", "no")
                 return self.reply(200, runtime.snapshot(known))
             if route == "/api/gate":
                 return self.reply(200, runtime.gate_info)
@@ -2494,6 +2692,9 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
             if route in ("/studio_ui.js", "/airwrite/studio_ui.js"):
                 js_file = Path(__file__).resolve().parent / "studio_ui.js"
+                return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route in ("/collect_studio_ui.js", "/airwrite/collect_studio_ui.js"):
+                js_file = Path(__file__).resolve().parent / "collect_studio_ui.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
             if route in ("/wizard.css", "/airwrite/wizard.css"):
                 css_file = Path(__file__).resolve().parent / "wizard.css"
@@ -2639,7 +2840,7 @@ def serve(config: Config, port: int, open_browser=False) -> int:
             and not getattr(runtime_cfg, "camera_device_id", None)
             and not getattr(runtime_cfg, "camera_name", None)):
         runtime_cfg.auto_select_camera = True
-    runtime = WebRuntime(runtime_cfg, camera_enumerator=enumerate_cameras)
+    runtime = WebRuntime(runtime_cfg, camera_enumerator=enumerate_cameras, prewarm_detector=True)
     logger.info(
         "Detected %d camera(s): %s | selected=%s",
         len(runtime.available_cameras),

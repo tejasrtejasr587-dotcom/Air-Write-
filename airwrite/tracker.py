@@ -61,6 +61,10 @@ class TimestampGate:
         self.last_capture = -math.inf
         self.last_ms = -1
 
+    def reset_capture(self) -> None:
+        """Reset capture timestamp baseline on camera restart while keeping ms strictly monotonic."""
+        self.last_capture = -math.inf
+
     def accept(self, timestamp: float) -> int | None:
         if not math.isfinite(timestamp) or timestamp <= self.last_capture:
             return None
@@ -180,18 +184,45 @@ class HandTracker:
 
 class LatestFrameCapture:
     """The worker owns VideoCapture; the one-slot mailbox drops older frames."""
-    def __init__(self, camera: int, clock=time.monotonic, capture_factory=None, fps=30.0):
+    def __init__(self, camera: int, clock=time.monotonic, capture_factory=None, fps=30.0,
+                 backend: str | None = None, frame_event: threading.Event | None = None,
+                 width: int = 640, height: int = 480):
+        self.preferred_backend = backend
+        self.actual_backend = backend or ("CAP_DSHOW" if sys.platform == "win32" else "CAP_ANY")
         if capture_factory is None:
             import cv2
             def capture_factory(index):
-                cap = cv2.VideoCapture(index, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY)
-                cap.set(cv2.CAP_PROP_FPS, fps)
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                return cap
+                if sys.platform == "win32" and self.preferred_backend:
+                    from core.camera_lifecycle import preferred_windows_backends
+                    candidates = preferred_windows_backends(self.preferred_backend)
+                elif sys.platform == "win32":
+                    candidates = [("CAP_DSHOW", cv2.CAP_DSHOW)]
+                else:
+                    candidates = [("CAP_ANY", cv2.CAP_ANY)]
+
+                last_cap = None
+                for b_name, b_flag in candidates:
+                    cap = cv2.VideoCapture(index, b_flag)
+                    last_cap = cap
+                    try:
+                        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    except Exception:
+                        pass
+                    cap.set(cv2.CAP_PROP_FPS, fps)
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                    self.actual_backend = b_name
+                    if not hasattr(cap, "isOpened") or cap.isOpened() or b_name == candidates[-1][0]:
+                        return cap
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                return last_cap
         self.camera, self.clock, self.factory = camera, clock, capture_factory
-        self.actual_width = 640
-        self.actual_height = 480
+        self.frame_event = frame_event
+        self.actual_width = width
+        self.actual_height = height
         self.actual_fps = fps
         self.opened = False
         self.released = False
@@ -226,6 +257,7 @@ class LatestFrameCapture:
                 if f and f > 0: self.actual_fps = float(f)
             except Exception:
                 pass
+            import cv2
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if ok:
@@ -233,7 +265,6 @@ class LatestFrameCapture:
                         self.actual_height, self.actual_width = int(frame.shape[0]), int(frame.shape[1])
                     # Single mirroring boundary: inference, preview, calibration
                     # and ink all consume this SAME bathroom-mirror coordinate space.
-                    import cv2
                     frame = cv2.flip(frame, 1)
                 captured = self.clock()
                 if not ok:
@@ -241,10 +272,14 @@ class LatestFrameCapture:
                     raise RuntimeError("Camera stopped delivering frames")
                 with self.lock:
                     self.latest = (captured, frame)
+                if self.frame_event is not None:
+                    self.frame_event.set()
         except Exception as exc:
             if not self.error_code:
                 self.error_code = getattr(exc, "code", None)
             self.error = str(exc)
+            if self.frame_event is not None:
+                self.frame_event.set()
         finally:
             if cap is not None:
                 try:
@@ -313,6 +348,9 @@ class MediaPipeDetector:
                                         physical_handedness(category.category_name) if category else "",
                                         world_landmarks=w_arr))
         return detections
+
+    def reset_gate(self) -> None:
+        self.gate.reset_capture()
 
     def close(self):
         self.landmarker.close()
@@ -395,10 +433,22 @@ class TrackingWorker:
                 if res.error_code or res.index is None:
                     raise RuntimeError(f"{res.error_code or 'CAMERA_NOT_FOUND'}: {res.error_detail or 'Camera not found'}")
                 cam_index = res.index
-            capture = LatestFrameCapture(cam_index, fps=self.config.reference_fps).start()
+            frame_wake = threading.Event()
+            capture = LatestFrameCapture(
+                cam_index,
+                fps=self.config.reference_fps,
+                backend=getattr(self.config, "camera_backend", "CAP_MSMF"),
+                frame_event=frame_wake,
+                width=int(getattr(self.config, "camera_width", 640)),
+                height=int(getattr(self.config, "camera_height", 480)),
+            ).start()
             tracker = HandTracker(self.config)
             last = time.monotonic()
-            while not self.stop_event.wait(0.001):
+            while not self.stop_event.is_set():
+                frame_wake.wait(timeout=0.05)
+                frame_wake.clear()
+                if self.stop_event.is_set():
+                    break
                 if capture.error:
                     raise RuntimeError(capture.error)
                 packet = capture.take()
