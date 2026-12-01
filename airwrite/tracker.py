@@ -9,7 +9,7 @@ import time
 import sys
 from dataclasses import replace
 import numpy as np
-from .config import Config
+from .config import Config, normalize_tracking_mode
 from .pen_controller import PinchTrigger
 
 
@@ -32,6 +32,35 @@ class TrackResult:
     palm_scale: float
     pinch_ratio: float
     timestamp: float
+    tracking_mode: str = "LOCKED_HAND"
+    tracking_source: str = "mediapipe"
+    cap_xy: tuple[float, float] | None = None
+    cap_conf: float = 0.0
+    cap_bbox: tuple[float, float, float, float] | None = None
+    hard_break: bool = False
+    finger_warning: str | None = None
+    reacquired: bool = False
+
+
+def check_index_middle_disambiguation(landmarks: np.ndarray, pen_finger: str) -> str | None:
+    """Check 2D image-plane extension of index (8/6) vs middle (12/10) without unreliable Z."""
+    if landmarks is None or landmarks.ndim != 2 or landmarks.shape[0] < 13 or landmarks.shape[1] < 2:
+        return None
+    xy = np.asarray(landmarks[:, :2], dtype=np.float64)
+    if not np.isfinite(xy[:13]).all():
+        return None
+    wrist = xy[0]
+    d_idx_tip = float(np.linalg.norm(xy[8] - wrist))
+    d_idx_pip = float(np.linalg.norm(xy[6] - wrist))
+    d_mid_tip = float(np.linalg.norm(xy[12] - wrist))
+    d_mid_pip = float(np.linalg.norm(xy[10] - wrist))
+    idx_extended = d_idx_tip > d_idx_pip * 1.05
+    mid_extended = d_mid_tip > d_mid_pip * 1.05
+    if pen_finger == "index" and (d_idx_tip <= d_idx_pip * 1.02) and mid_extended:
+        return "IndexCurledMiddleExtended"
+    if pen_finger == "middle" and (d_mid_tip <= d_mid_pip * 1.02) and idx_extended:
+        return "MiddleCurledIndexExtended"
+    return None
 
 
 @dataclass
@@ -83,22 +112,64 @@ class HandTracker:
         self.tip_timestamp = None
         self.tip_index = None
         self.last_detection = None
+        self._reacquire_hint = None  # (centroid, scale, lost_ts, handedness)
 
-    def invalid(self, reason: Reason, timestamp: float, now: float) -> TrackResult:
+    def reset_lock(self) -> None:
+        """Clear current hand/tip lock cleanly (used on mode/hand changes)."""
+        self.centroid = None
+        self.invalid_since = None
+        self.tip_offset = self.tip_timestamp = self.tip_index = None
+        self.last_detection = None
+        self._reacquire_hint = None
+
+    def set_tracking_mode(self, mode: str) -> str:
+        norm = normalize_tracking_mode(mode)
+        if normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND")) != norm:
+            self.reset_lock()
+        self.config.tracking_mode = norm
+        return norm
+
+    def invalid(
+        self,
+        reason: Reason,
+        timestamp: float,
+        now: float,
+        *,
+        hard_break: bool = False,
+        finger_warning: str | None = None,
+    ) -> TrackResult:
+        prev_c = self.centroid
+        prev_det = self.last_detection
         self.last_detection = None
         if self.invalid_since is None:
             self.invalid_since = now
         if reason in (Reason.NO_HAND, Reason.STALE, Reason.HIJACK_OVERLAP) or (now - self.invalid_since) * 1000 >= self.config.lock_release_ms:
+            if prev_c is not None and prev_det is not None:
+                c = self.config
+                prev_scale = float(np.linalg.norm(prev_det.landmarks[c.middle_mcp, :2] - prev_det.landmarks[c.wrist, :2]))
+                self._reacquire_hint = (prev_c.copy(), prev_scale, float(now), str(prev_det.handedness or ""))
             self.centroid = None
             self.tip_offset = self.tip_timestamp = self.tip_index = None
-        return TrackResult(False, reason, None, 0.0, math.inf, timestamp)
+        mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
+        return TrackResult(
+            False,
+            reason,
+            None,
+            0.0,
+            math.inf,
+            timestamp,
+            tracking_mode=mode,
+            hard_break=hard_break,
+            finger_warning=finger_warning,
+        )
 
     def update(self, detections: list[Detection], timestamp: float, now: float) -> TrackResult:
         c = self.config
+        mode = normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND"))
         previous = self.last_timestamp
         if not math.isfinite(timestamp) or not math.isfinite(now):
             # Do not poison the last good timestamp with NaN/inf input.
-            return TrackResult(False, Reason.STALE, None, 0.0, math.inf, timestamp)
+            return TrackResult(False, Reason.STALE, None, 0.0, math.inf, timestamp, tracking_mode=mode)
         if previous is not None and timestamp <= previous:
             return self.invalid(Reason.STALE, timestamp, now)
         self.last_timestamp = timestamp
@@ -122,18 +193,53 @@ class HandTracker:
         def center(d):
             return (d.landmarks[c.wrist, :2] + d.landmarks[c.middle_mcp, :2]) / 2
 
+        reacquired = False
         if self.centroid is None:
             confident = [d for d in usable if math.isfinite(d.confidence) and d.confidence >= c.confidence]
             if not confident:
                 return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
             pref = None if c.preferred_handedness in (None, "Auto") else c.preferred_handedness
-            hand = next((d for d in confident if d.handedness == pref), confident[0])
+            if mode == "ANYONE_HAND":
+                pool = [d for d in confident if pref is not None and d.handedness == pref] or confident
+                hand = max(
+                    pool,
+                    key=lambda d: (
+                        float(d.confidence),
+                        float(np.linalg.norm(d.landmarks[c.middle_mcp, :2] - d.landmarks[c.wrist, :2])),
+                    ),
+                )
+            else:
+                # Controlled 3.0s auto-reacquisition for LOCKED_HAND when an unambiguous
+                # hand returns near the previous palm region & scale without overlap.
+                hint = self._reacquire_hint
+                reacq_win = float(getattr(c, "auto_reacquire_seconds", 3.0) or 0.0)
+                reacq_rad = float(getattr(c, "auto_reacquire_radius", 0.25) or 0.25)
+                matched = None
+                if hint is not None and reacq_win > 0.0 and (now - hint[2]) <= reacq_win and len(confident) == 1:
+                    cand = confident[0]
+                    c_xy = center(cand)
+                    c_scale = float(np.linalg.norm(cand.landmarks[c.middle_mcp, :2] - cand.landmarks[c.wrist, :2]))
+                    if (
+                        float(np.linalg.norm(c_xy - hint[0])) <= reacq_rad
+                        and hint[1] > 1e-6
+                        and 0.6 <= (c_scale / hint[1]) <= 1.65
+                    ):
+                        matched = cand
+                        reacquired = True
+                        self._reacquire_hint = None
+                hand = matched if matched is not None else next((d for d in confident if d.handedness == pref), confident[0])
         else:
             hand = min(usable, key=lambda d: np.linalg.norm(center(d) - self.centroid))
             # Use inter-frame dt, not time since last successful lock: invalid samples
             # must not accumulate a growing identity-switch allowance.
             dt = (timestamp - previous) if previous is not None else 1 / c.reference_fps
             if np.linalg.norm(center(hand) - self.centroid) > c.max_jump * dt * c.reference_fps:
+                if mode == "ANYONE_HAND":
+                    # Emit one hard-break JUMP frame to terminate any active stroke cleanly (anti-bridge),
+                    # then release lock so the next hand acquires immediately without a 500ms stall.
+                    res = self.invalid(Reason.JUMP, timestamp, now, hard_break=True)
+                    self.reset_lock()
+                    return res
                 return self.invalid(Reason.JUMP, timestamp, now)
         if not math.isfinite(hand.confidence) or hand.confidence < c.confidence:
             return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
@@ -149,16 +255,17 @@ class HandTracker:
         tip = lm[selected]
         if np.any(tip < 0) or np.any(tip > 1):
             return self.invalid(Reason.NO_HAND, timestamp, now)
+        f_warn = check_index_middle_disambiguation(hand.landmarks, c.pen_finger)
         if selected == c.index_tip:
             if hand.landmarks.shape[1] >= 3 and not np.allclose(hand.landmarks[:, 2], 0):
                 if np.linalg.norm(hand.landmarks[selected, :3] - hand.landmarks[c.wrist, :3]) <= np.linalg.norm(hand.landmarks[c.index_pip, :3] - hand.landmarks[c.wrist, :3]):
-                    return self.invalid(Reason.ANATOMY, timestamp, now)
+                    return self.invalid(Reason.ANATOMY, timestamp, now, finger_warning=f_warn)
             else:
                 if np.linalg.norm(tip - lm[c.wrist]) <= np.linalg.norm(lm[c.index_pip] - lm[c.wrist]):
                     tip_dir = tip - lm[c.index_pip]
                     palm_dir = lm[c.middle_mcp] - lm[c.wrist]
                     if np.dot(tip_dir, palm_dir) <= 0:
-                        return self.invalid(Reason.ANATOMY, timestamp, now)
+                        return self.invalid(Reason.ANATOMY, timestamp, now, finger_warning=f_warn)
         # Anatomical comparison only: translation is removed to distinguish finger
         # teleportation from whole-hand motion. The OUTPUT remains absolute image XY.
         offset = (tip - center(hand)) / scale
@@ -179,7 +286,19 @@ class HandTracker:
         self.tip_offset, self.tip_timestamp, self.tip_index = offset.copy(), timestamp, selected
         self.invalid_since = None
         self.last_detection = hand
-        return TrackResult(True, Reason.OK, tuple(map(float, point)), scale, ratio, timestamp)
+        self._reacquire_hint = (self.centroid.copy(), scale, float(now), str(hand.handedness or ""))
+        return TrackResult(
+            True,
+            Reason.OK,
+            tuple(map(float, point)),
+            scale,
+            ratio,
+            timestamp,
+            tracking_mode=mode,
+            tracking_source="mediapipe",
+            finger_warning=f_warn,
+            reacquired=reacquired,
+        )
 
 
 class LatestFrameCapture:

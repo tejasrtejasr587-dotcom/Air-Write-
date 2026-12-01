@@ -7,6 +7,32 @@ import math
 from pathlib import Path
 
 
+TRACKING_MODES: tuple[str, ...] = ("LOCKED_HAND", "ANYONE_HAND", "COLOR_CAP_FINGER")
+CAP_ASSIST_STRATEGIES: tuple[str, ...] = ("CAP_HYBRID", "CAP_ONLY")
+
+
+def normalize_tracking_mode(value: str | None) -> str:
+    """Normalize legacy ('HAND') and canonical 3-mode tracking names."""
+    raw = str(value or "LOCKED_HAND").strip().upper()
+    if raw in ("", "HAND", "LOCKED_HAND", "LOCKED"):
+        return "LOCKED_HAND"
+    if raw in ("ANYONE_HAND", "ANYONE", "OPEN_HAND", "MULTI_USER"):
+        return "ANYONE_HAND"
+    if raw in ("COLOR_CAP_FINGER", "COLOR_CAP", "CAP_FINGER", "CAP"):
+        return "COLOR_CAP_FINGER"
+    raise ValueError(f"Unsupported tracking_mode: {value!r}")
+
+
+def normalize_cap_strategy(value: str | None) -> str:
+    """Normalize colored-cap tracking strategy names."""
+    raw = str(value or "CAP_HYBRID").strip().upper()
+    if raw in ("", "CAP_HYBRID", "HYBRID"):
+        return "CAP_HYBRID"
+    if raw in ("CAP_ONLY", "CAP"):
+        return "CAP_ONLY"
+    raise ValueError(f"Unsupported cap_assist_strategy: {value!r}")
+
+
 @dataclass
 class Config:
     wrist: int = 0
@@ -46,6 +72,8 @@ class Config:
     non_active_opacity: float = 0.0
     cap_mode: bool = False
     cap_conf_threshold: float = 0.55  # UNVALIDATED
+    cap_assist_strategy: str = "CAP_HYBRID"  # CAP_HYBRID | CAP_ONLY
+    cap_color_preset: str | None = None
     # Eraser Pose Classifier (all numeric defaults UNVALIDATED until measured in Step 6B-6)
     eraser_enabled: bool = True
     eraser_pose_variant: str = "TOGETHER"  # TOGETHER | SPREAD | EITHER
@@ -61,6 +89,15 @@ class Config:
     settle_points: int = 2
     recovery_frames: int = 3
     reach_box: tuple[float, float, float, float] = (0.15, 0.15, 0.85, 0.85)
+    reach_quad: tuple[tuple[float, float], ...] | None = None
+    baseline_palm_scale: float = 0.0  # UNVALIDATED (>0 enables depth compensation)
+    depth_compensation_enabled: bool = True  # UNVALIDATED
+    depth_scale_bounds: tuple[float, float] = (0.75, 1.35)  # UNVALIDATED
+    predictive_lead_max_ms: float = 12.0  # UNVALIDATED [0..25]ms (0ms stationary)
+    stationary_lead_speed_px_s: float = 35.0  # UNVALIDATED
+    spike_guard_enabled: bool = True  # UNVALIDATED causal 3-sample median spike guard
+    auto_reacquire_seconds: float = 3.0  # UNVALIDATED controlled LOCKED_HAND re-acquire window
+    auto_reacquire_radius: float = 0.25  # UNVALIDATED normalized region radius
     mirror: bool = True  # compatibility field; capture mirroring is mandatory
     coordinate_space: str = "mirrored_capture"
     min_cutoff: float = 1.0
@@ -120,7 +157,7 @@ class Config:
     late_attach_window: float = 1.0
     calibration_max_age_days: float = 30.0
     enforce_calibration_age: bool = True
-    tracking_mode: str = "HAND"
+    tracking_mode: str = "LOCKED_HAND"
     enforce_access_gate: bool = False
     dataset_data_root: str = "data/dataset"
     dataset_config_file: str | None = None
@@ -142,6 +179,15 @@ class Config:
         x0, y0, x1, y1 = self.reach_box
         if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
             raise ValueError("reach_box must have ordered, nonzero corners in [0,1]")
+        if self.reach_quad is not None:
+            from .filters import validate_homography_quad
+            validate_homography_quad(self.reach_quad)
+        if self.baseline_palm_scale < 0 or self.auto_reacquire_seconds < 0 or self.auto_reacquire_radius <= 0:
+            raise ValueError("baseline_palm_scale and auto_reacquire settings must be valid")
+        if not 0.0 <= float(self.predictive_lead_max_ms) <= 25.0 or float(self.stationary_lead_speed_px_s) < 0.0:
+            raise ValueError("predictive_lead_max_ms must be in [0, 25] ms and speed threshold >= 0")
+        if len(self.depth_scale_bounds) != 2 or not (0.2 <= float(self.depth_scale_bounds[0]) <= 1.0 <= float(self.depth_scale_bounds[1]) <= 3.0):
+            raise ValueError("depth_scale_bounds must be ordered (lo <= 1.0 <= hi)")
         if self.pen_finger not in self.fingers or self.trigger_mode not in ("space", "toggle_space", "pinch"):
             raise ValueError("Invalid pen finger or trigger mode")
         if len(self.pinch_pair) != 2 or any(p not in self.fingers for p in self.pinch_pair) or self.pinch_pair[0] == self.pinch_pair[1]:
@@ -152,6 +198,8 @@ class Config:
             raise ValueError("Invalid overlay tip_radius, bone_thickness, or trail_length")
         if not 0.0 <= float(self.non_active_opacity) <= 1.0 or not 0.0 < float(self.cap_conf_threshold) <= 1.0:
             raise ValueError("Invalid non_active_opacity or cap_conf_threshold")
+        normalize_tracking_mode(self.tracking_mode)
+        normalize_cap_strategy(self.cap_assist_strategy)
         from core.eraser_pose import eraser_pose_config_from_config
 
         eraser_pose_config_from_config(self)
@@ -216,9 +264,11 @@ class Config:
                 x0, y0, x1, y1 = values["reach_box"]
                 values["reach_box"] = (1 - x1, y0, 1 - x0, y1)
             values["mirror"] = True
-        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors"):
+        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors", "depth_scale_bounds"):
             if key in values:
                 values[key] = tuple(values[key])
+        if values.get("reach_quad") is not None:
+            values["reach_quad"] = tuple((float(p[0]), float(p[1])) for p in values["reach_quad"])
         return cls(**values).validate()
 
     def save(self, path: str | Path) -> None:

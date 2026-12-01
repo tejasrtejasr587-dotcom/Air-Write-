@@ -3,7 +3,7 @@
 Implements:
 - Fixed-point int16 landmark quantization (scale=10000.0, max coord error <= 5e-5)
 - Modular uint16 temporal deltas + ZigZag encoding + 2-plane byte splitting
-- Monotonic timestamp packing (t0_monotonic float64 + dt_us uint32)
+- Monotonic timestamp packing (t0_monotonic float64 + dt_us uint64)
 - Packed validity and finite-coordinate bitmasks
 - Vectorized landmark velocity with strict 0.0 masking across invalid frames/breaks
 """
@@ -31,6 +31,18 @@ def zigzag_decode_uint16(zz: np.ndarray) -> np.ndarray:
     return ((z32 >> 1) ^ (-(z32 & 1))).astype(np.int16)
 
 
+def choose_quant_scale(arr: np.ndarray, default_scale: float = COORD_QUANT_SCALE) -> float:
+    """Choose a fixed-point int16 scale that avoids clipping on out-of-range coordinates."""
+    vals = np.asarray(arr, dtype=np.float64)
+    finite = vals[np.isfinite(vals)]
+    if finite.size == 0:
+        return float(default_scale)
+    max_abs = float(np.max(np.abs(finite)))
+    if max_abs * float(default_scale) > 32767.0 and max_abs > 0.0:
+        return 32767.0 / max_abs
+    return float(default_scale)
+
+
 def encode_landmarks_v2(
     landmarks: np.ndarray,
     *,
@@ -47,13 +59,7 @@ def encode_landmarks_v2(
     finite_mask = np.isfinite(arr)
     finite_bits = np.packbits(finite_mask.reshape(-1))
     safe = np.where(finite_mask, arr, np.float32(0.0)).astype(np.float64)
-    # Auto-adjust scale if would overflow int16 range
-    max_abs = np.max(np.abs(safe)) if safe.size > 0 else 0.0
-    if max_abs * float(scale) > 32767.0:
-        scale = 32767.0 / max_abs
-        q = np.rint(safe * float(scale)).astype(np.int16)
-    else:
-        q = np.clip(np.rint(safe * float(scale)), -32768.0, 32767.0).astype(np.int16)
+    q = np.clip(np.rint(safe * float(scale)), -32768.0, 32767.0).astype(np.int16)
 
     u = q.view(np.uint16)
     du = np.empty_like(u)
@@ -95,10 +101,10 @@ def decode_landmarks_v2(
 
 
 def encode_timestamps_v2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Encode monotonic float64 seconds into t0_monotonic (float64) + dt_us (uint32)."""
+    """Encode monotonic float64 seconds into t0_monotonic (float64) + dt_us (uint64)."""
     t64 = np.asarray(t, dtype=np.float64)
     if t64.size == 0:
-        return np.array([0.0], dtype=np.float64), np.zeros((0,), dtype=np.uint32)
+        return np.array([0.0], dtype=np.float64), np.zeros((0,), dtype=np.uint64)
     t0 = float(t64[0])
     dt_us = np.rint(np.maximum(0.0, (t64 - t0) * 1_000_000.0)).astype(np.uint64)
     return np.array([t0], dtype=np.float64), dt_us
@@ -106,7 +112,7 @@ def encode_timestamps_v2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def decode_timestamps_v2(t0_arr: np.ndarray, dt_us: np.ndarray) -> np.ndarray:
     """Reconstruct float64 timestamps from t0_monotonic + dt_us."""
-    dt = np.asarray(dt_us, dtype=np.uint32)
+    dt = np.asarray(dt_us, dtype=np.uint64)
     if dt.size == 0:
         return np.zeros((0,), dtype=np.float64)
     t0 = float(np.asarray(t0_arr, dtype=np.float64).reshape(-1)[0])
@@ -140,7 +146,8 @@ def _decode_string_table(vocab: list[str] | np.ndarray, codes: np.ndarray, *, dt
 def encode_session_v2(session: Any) -> dict[str, np.ndarray]:
     """Encode a normalized DatasetSession into compact schema_version=2 NPZ arrays."""
     t0_arr, dt_us = encode_timestamps_v2(session.t)
-    lm_bp, lm_fin = encode_landmarks_v2(session.landmarks_raw, scale=COORD_QUANT_SCALE)
+    coord_scale = choose_quant_scale(session.landmarks_raw, COORD_QUANT_SCALE)
+    lm_bp, lm_fin = encode_landmarks_v2(session.landmarks_raw, scale=coord_scale)
     n = int(session.num_frames)
 
     hand_vocab, hand_codes = _encode_string_table(session.handedness)
@@ -171,12 +178,17 @@ def encode_session_v2(session: Any) -> dict[str, np.ndarray]:
         ], axis=0)
         if n > 0 else np.zeros((4, 0), dtype=np.float32)
     )
+    world_scale = (
+        choose_quant_scale(session.world_landmarks, WORLD_QUANT_SCALE)
+        if session.world_landmarks is not None
+        else float(WORLD_QUANT_SCALE)
+    )
     vocab_packed = np.asarray([*hand_vocab, *reason_vocab], dtype="U32") if (hand_vocab or reason_vocab) else np.zeros((0,), dtype="U32")
     header = np.array([
         2.0,
         float(n),
-        COORD_QUANT_SCALE,
-        WORLD_QUANT_SCALE,
+        float(coord_scale),
+        float(world_scale),
         float(t0_arr[0]),
         float(len(hand_vocab)),
     ], dtype=np.float64)
@@ -192,12 +204,22 @@ def encode_session_v2(session: Any) -> dict[str, np.ndarray]:
         "v2_confidence_q": conf_q,
     }
     if session.world_landmarks is not None:
-        wl_bp, wl_fin = encode_landmarks_v2(session.world_landmarks, scale=WORLD_QUANT_SCALE)
+        wl_bp, wl_fin = encode_landmarks_v2(session.world_landmarks, scale=world_scale)
         arrays["v2_world_bp"] = wl_bp
         arrays["v2_world_finite_bits"] = wl_fin
     if session.cap_xy is not None and session.cap_conf is not None:
         arrays["v2_cap_xy"] = np.asarray(session.cap_xy, dtype=np.float32)
-        arrays["v2_cap_conf"] = np.asarray(session.cap_conf, dtype=np.float32)
+        c_arr = np.asarray(session.cap_conf, dtype=np.float32)
+        c_clean = np.where(np.isfinite(c_arr), c_arr, np.float32(0.0))
+        arrays["v2_cap_conf_q"] = np.clip(np.rint(c_clean * 255.0), 0.0, 255.0).astype(np.uint8)
+    if getattr(session, "tracking_mode_frame", None) is not None:
+        tm_vocab, tm_codes = _encode_string_table(session.tracking_mode_frame)
+        arrays["v2_track_mode_vocab"] = np.asarray(tm_vocab, dtype="U20") if tm_vocab else np.zeros((0,), dtype="U20")
+        arrays["v2_track_mode_codes"] = tm_codes
+    if getattr(session, "tracking_source", None) is not None:
+        ts_vocab, ts_codes = _encode_string_table(session.tracking_source)
+        arrays["v2_track_src_vocab"] = np.asarray(ts_vocab, dtype="U20") if ts_vocab else np.zeros((0,), dtype="U20")
+        arrays["v2_track_src_codes"] = ts_codes
     return arrays
 
 
@@ -254,7 +276,18 @@ def decode_session_v2(arrays: dict[str, np.ndarray]) -> dict[str, np.ndarray | N
             "trigger_signal": trigger_signal,
             "pen_state": pen_state,
             "cap_xy": arrays.get("v2_cap_xy"),
-            "cap_conf": arrays.get("v2_cap_conf"),
+            "cap_conf": (
+                (np.asarray(arrays["v2_cap_conf_q"], dtype=np.float32) / np.float32(255.0)).astype(np.float32)
+                if "v2_cap_conf_q" in arrays else arrays.get("v2_cap_conf")
+            ),
+            "tracking_mode_frame": (
+                _decode_string_table(arrays["v2_track_mode_vocab"], arrays["v2_track_mode_codes"], dtype="U20")
+                if ("v2_track_mode_vocab" in arrays and "v2_track_mode_codes" in arrays) else None
+            ),
+            "tracking_source": (
+                _decode_string_table(arrays["v2_track_src_vocab"], arrays["v2_track_src_codes"], dtype="U20")
+                if ("v2_track_src_vocab" in arrays and "v2_track_src_codes" in arrays) else None
+            ),
         }
 
     # Legacy earlier v2 key layout fallback
@@ -317,7 +350,7 @@ def extract_npz_summary(npz_obj: Any) -> tuple[int, int, float]:
         n = int(hdr[1])
         if n == 0:
             return 0, 0, 0.0
-        dt_us = np.asarray(npz_obj["v2_dt_us"], dtype=np.uint32)
+        dt_us = np.asarray(npz_obj["v2_dt_us"], dtype=np.uint64)
         duration_s = float(dt_us[-1] - dt_us[0]) * 1e-6 if dt_us.size >= 2 else 0.0
         mc = np.asarray(npz_obj["v2_meta_codes"])
         valid_arr = (mc[0] & 1) != 0
@@ -326,7 +359,7 @@ def extract_npz_summary(npz_obj: Any) -> tuple[int, int, float]:
         n = int(np.asarray(npz_obj["v2_n_frames"]).reshape(-1)[0])
         if n == 0:
             return 0, 0, 0.0
-        dt_us = np.asarray(npz_obj["v2_dt_us"], dtype=np.uint32)
+        dt_us = np.asarray(npz_obj["v2_dt_us"], dtype=np.uint64)
         duration_s = float(dt_us[-1] - dt_us[0]) * 1e-6 if dt_us.size >= 2 else 0.0
         valid_bits = np.asarray(npz_obj["v2_tracking_valid_bits"], dtype=np.uint8)
         valid_arr = np.unpackbits(valid_bits, count=n).astype(np.bool_)

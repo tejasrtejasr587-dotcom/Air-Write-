@@ -36,7 +36,9 @@ class CalibrationWizard:
         self.trace_min = None
         self.trace_max = None
         self.trace_count = 0
+        self.trace_points = []
         self.reach_box = None
+        self.reach_quad = None
         self.message = "Step 1/4: Select your fingertip and place it inside the green guide."
 
     def reset_hold(self, message):
@@ -94,6 +96,7 @@ class CalibrationWizard:
         elif self.step == CalibrationStep.REACH:
             self.trace_min = p.copy() if self.trace_min is None else np.minimum(self.trace_min, p)
             self.trace_max = p.copy() if self.trace_max is None else np.maximum(self.trace_max, p)
+            self.trace_points.append((float(p[0]), float(p[1])))
             self.trace_count += 1
             self.message = f"Step 3/4: Trace your comfortable rectangle ({self.trace_count} samples), then click Finish trace."
 
@@ -105,7 +108,12 @@ class CalibrationWizard:
         if np.any(self.trace_max - self.trace_min < self.config.calibration_min_reach):
             raise ValueError("Trace a rectangle spanning at least 10% of the frame in both directions")
         self.reach_box = tuple(map(float, (*self.trace_min, *self.trace_max)))
-        replace(self.config, reach_box=self.reach_box).validate()
+        from airwrite.filters import extract_quad_from_points
+        self.reach_quad = extract_quad_from_points(
+            self.trace_points,
+            min_span=max(0.20, float(self.config.calibration_min_reach)),
+        )
+        replace(self.config, reach_box=self.reach_box, reach_quad=self.reach_quad).validate()
         self.step = CalibrationStep.SAVE
         self.message = f"Step 4/4: RMS {self.jitter:.6f}; reach box {tuple(round(v, 3) for v in self.reach_box)}. Click Save setup."
 

@@ -318,6 +318,14 @@ class DatasetSample:
     label_revisions: list[dict[str, Any]] = field(default_factory=list)
     guide_mode: str = "none"
     condition_tags: dict[str, Any] = field(default_factory=dict)
+    attempt_index: int = 1
+    tracking_mode: str = "LOCKED_HAND"
+    finger: str = "index"
+    strokes_2d: list[dict[str, Any]] | None = None
+    raw_strokes: list[list[list[float]]] | None = None
+    cleaned_strokes: list[list[list[float]]] | None = None
+    removed_segments: list[dict[str, Any]] | None = None
+    verified_text: str | None = None
 
     def validate(self, num_frames: int | None = None) -> "DatasetSample":
         validate_safe_id(self.sample_id, "sample_id")
@@ -328,6 +336,8 @@ class DatasetSample:
             raise ValueError(f"Unsupported label_type {self.label_type!r}; allowed: {sorted(allowed_labels)}")
         if not isinstance(self.confirmed, bool) or not isinstance(self.fps_flag, bool):
             raise ValueError("confirmed and fps_flag must be bools")
+        if int(self.attempt_index) < 1:
+            raise ValueError("attempt_index must be >= 1")
         if self.start_frame < 0 or self.end_frame < self.start_frame:
             raise ValueError(f"Invalid sample frame bounds [{self.start_frame}, {self.end_frame})")
         if num_frames is not None and self.end_frame > num_frames:
@@ -341,11 +351,15 @@ class DatasetSample:
         ensure_finite_tree(self.letter_boundaries, "sample.letter_boundaries")
         ensure_finite_tree(self.label_revisions, "sample.label_revisions")
         ensure_finite_tree(self.condition_tags, "sample.condition_tags")
+        ensure_finite_tree(self.strokes_2d, "sample.strokes_2d")
+        ensure_finite_tree(self.raw_strokes, "sample.raw_strokes")
+        ensure_finite_tree(self.cleaned_strokes, "sample.cleaned_strokes")
+        ensure_finite_tree(self.removed_segments, "sample.removed_segments")
         return self
 
     def to_dict(self) -> dict[str, Any]:
         self.validate()
-        return {
+        out = {
             "sample_id": self.sample_id,
             "target_text": self.target_text,
             "label_type": self.label_type,
@@ -365,7 +379,21 @@ class DatasetSample:
             "label_revisions": list(self.label_revisions),
             "guide_mode": self.guide_mode,
             "condition_tags": dict(self.condition_tags),
+            "attempt_index": int(self.attempt_index),
+            "tracking_mode": str(self.tracking_mode),
+            "finger": str(self.finger),
         }
+        if self.strokes_2d is not None:
+            out["strokes_2d"] = self.strokes_2d
+        if self.raw_strokes is not None:
+            out["raw_strokes"] = self.raw_strokes
+        if self.cleaned_strokes is not None:
+            out["cleaned_strokes"] = self.cleaned_strokes
+        if self.removed_segments is not None:
+            out["removed_segments"] = self.removed_segments
+        if self.verified_text is not None:
+            out["verified_text"] = str(self.verified_text)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DatasetSample":
@@ -389,6 +417,14 @@ class DatasetSample:
             label_revisions=list(data.get("label_revisions", [])),
             guide_mode=str(data.get("guide_mode", "none")),
             condition_tags=dict(data.get("condition_tags") or {}),
+            attempt_index=int(data.get("attempt_index", 1)),
+            tracking_mode=str(data.get("tracking_mode", "LOCKED_HAND")),
+            finger=str(data.get("finger", "index")),
+            strokes_2d=data.get("strokes_2d"),
+            raw_strokes=data.get("raw_strokes"),
+            cleaned_strokes=data.get("cleaned_strokes"),
+            removed_segments=data.get("removed_segments"),
+            verified_text=str(data["verified_text"]) if data.get("verified_text") is not None else None,
         ).validate()
 
 
@@ -574,6 +610,8 @@ class DatasetSession:
     world_landmarks: np.ndarray | None = None
     cap_xy: np.ndarray | None = None
     cap_conf: np.ndarray | None = None
+    tracking_mode_frame: np.ndarray | None = None
+    tracking_source: np.ndarray | None = None
 
     @property
     def num_frames(self) -> int:
@@ -649,6 +687,17 @@ class DatasetSession:
                 raise ValueError(f"Invalid pen_state value: {p!r} (expected INK or TRANSIT)")
         self.pen_state = np.asarray(pen_strs, dtype="U8")
 
+        if self.tracking_mode_frame is not None:
+            tm_strs = [str(x) for x in self.tracking_mode_frame]
+            if len(tm_strs) != n:
+                raise ValueError(f"tracking_mode_frame length {len(tm_strs)} != {n}")
+            self.tracking_mode_frame = np.asarray(tm_strs, dtype="U20")
+        if self.tracking_source is not None:
+            ts_strs = [str(x) for x in self.tracking_source]
+            if len(ts_strs) != n:
+                raise ValueError(f"tracking_source length {len(ts_strs)} != {n}")
+            self.tracking_source = np.asarray(ts_strs, dtype="U20")
+
         # Keep metadata consistency flags synchronized
         self.metadata = DatasetSessionMetadata(
             **{
@@ -690,6 +739,10 @@ class DatasetSession:
         if self.cap_xy is not None and self.cap_conf is not None:
             arrays["cap_xy"] = self.cap_xy
             arrays["cap_conf"] = self.cap_conf
+        if self.tracking_mode_frame is not None:
+            arrays["tracking_mode_frame"] = self.tracking_mode_frame
+        if self.tracking_source is not None:
+            arrays["tracking_source"] = self.tracking_source
         return arrays
 
     def to_manifest_dict(self, *, npz_filename: str = "session.npz", npz_sha256: str = "", npz_size: int = 0) -> dict[str, Any]:
@@ -738,6 +791,8 @@ class DatasetSession:
                 world_landmarks=dec.get("world_landmarks"),
                 cap_xy=dec.get("cap_xy"),
                 cap_conf=dec.get("cap_conf"),
+                tracking_mode_frame=dec.get("tracking_mode_frame"),
+                tracking_source=dec.get("tracking_source"),
             ).normalize_and_validate()
 
         required = (
@@ -767,4 +822,6 @@ class DatasetSession:
             world_landmarks=arrays.get("world_landmarks"),
             cap_xy=arrays.get("cap_xy"),
             cap_conf=arrays.get("cap_conf"),
+            tracking_mode_frame=arrays.get("tracking_mode_frame"),
+            tracking_source=arrays.get("tracking_source"),
         ).normalize_and_validate()

@@ -31,10 +31,18 @@ class InkSession:
             trigger = bool(space_held)
         else:
             trigger = self.pinch.update(track.pinch_ratio) if track.valid else self.pinch.active
-        event = self.pen.update(track.valid, trigger)
+        event = self.pen.update(
+            track.valid,
+            trigger,
+            hard_break=bool(getattr(track, "hard_break", False)),
+        )
         self.apply(event)
         active_pt = point_override if (point_override is not None and track.valid) else track.point_xy
-        self.cursor = map_reach(active_pt, self.config) if (track.valid and active_pt is not None) else None
+        self.cursor = (
+            map_reach(active_pt, self.config, palm_scale=track.palm_scale)
+            if (track.valid and active_pt is not None)
+            else None
+        )
         if event.append and self.cursor is not None:
             self.cursor = self.filter.update(self.cursor, track.timestamp)
             self.canvas.append(self.cursor)

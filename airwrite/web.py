@@ -7,6 +7,7 @@ Only one browser tab controls a session; its heartbeat expires on disconnect.
 from __future__ import annotations
 
 from urllib.parse import urlsplit, parse_qs
+import base64
 from .vector_canvas import VectorCanvas
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +21,15 @@ from uuid import uuid4
 import webbrowser
 import cv2
 import numpy as np
-from .config import Config
+from .config import Config, normalize_cap_strategy, normalize_tracking_mode
+from core.cap_tracker import (
+    CAP_COLOR_PRESETS,
+    CapTracker,
+    calibrate_cap_color_patch,
+    canonical_tracking_source,
+    list_cap_presets,
+    preset_cap_target,
+)
 from core.calibration_errors import (
     ERROR_HINTS,
     classify_camera_error,
@@ -57,13 +66,18 @@ from core.dataset import (
     FINGER_LANDMARK_MAP,
     RecorderPhase,
     SelfReportedFields,
+    StrokeCleanerConfig,
+    TrainingStudioManager,
     TriggerType,
     audit_session_qc,
+    build_character_coverage,
     build_replay_payload,
     build_session_plan,
     compute_dataset_dashboard,
+    list_target_presets,
     load_dataset_config,
     new_pseudonymous_writer_id,
+    resolve_target_catalogue,
 )
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
@@ -108,6 +122,8 @@ class WebRuntime:
                 self.dataset_config = replace(self.dataset_config, data_root=config.dataset_data_root).validate()
         resolved_ds_root = dataset_root if dataset_root is not None else self.dataset_config.resolved_data_root()
         self.dataset_storage = DatasetStorage(data_root=resolved_ds_root, config=self.dataset_config)
+        self.training_studio = TrainingStudioManager(self.dataset_storage)
+        self.last_training_prediction: dict | None = None
         self.session = InkSession(config, VectorCanvas(config, self.clock))
         self.session.pause()
         self.tracker = HandTracker(config)
@@ -138,6 +154,13 @@ class WebRuntime:
         self.preview_time = float('-inf')
         self.frame_count = 0
         self.fps = self.detect_ms = self.wait_ms = 0.0
+        self.capture_fps = 0.0
+        self.tracking_fps = 0.0
+        self.dropped_frames = 0
+        self.last_finger_warning: str | None = None
+        self._last_infer_done_t: float | None = None
+        self._last_raw_consumed_seq: int = 0
+        self._browser_detector = None
         self.reason = Reason.NO_HAND
         self.calibrating = False
         self.calibration = CalibrationStateMachine(config, clock=self.clock)
@@ -160,6 +183,7 @@ class WebRuntime:
         self._cached_consent_record: Any = None
         self._cached_sessions_writer: str | None = None
         self._cached_sessions: list[dict] = []
+        self._cached_target_counts: dict[str, int] = {}
         self._dataset_cache_dirty = True
         self._last_recorder_save_seq = -1
         self.base_config = replace(config)
@@ -170,6 +194,7 @@ class WebRuntime:
         self.practice = None
         self.collect: DatasetRecorder | None = None
         self.collect_free_session = None
+        self._pre_collect_dataset_config: DatasetConfig | None = None
         self.tuning_busy = False
         self.tuning_report = {}
         self.free_session = None
@@ -178,8 +203,13 @@ class WebRuntime:
         self.active_capture = None
         self.epoch = 0
         self.trail: list[tuple[float, float]] = []
-        self.cap_color_target: dict | None = None
-        self.last_cap_info: dict = {"enabled": False, "xy": None, "conf": 0.0, "source": "mediapipe", "roi_box": None}
+        self.cap_tracker = CapTracker()
+        self.cap_color_target: dict | None = (
+            preset_cap_target(config.cap_color_preset)
+            if getattr(config, "cap_color_preset", None) in CAP_COLOR_PRESETS
+            else None
+        )
+        self.last_cap_info: dict = {"enabled": bool(getattr(config, "cap_mode", False)), "strategy": normalize_cap_strategy(getattr(config, "cap_assist_strategy", "CAP_HYBRID")), "xy": None, "conf": 0.0, "source": "mediapipe", "roi_box": None}
         self.last_pinch_ratio: float | None = None
         self.last_finger_overlay: dict | None = None
         self._toggle_space_held: bool = False
@@ -206,11 +236,6 @@ class WebRuntime:
         else:
             self.scheduler = None
         self.session.canvas.scheduler = self.scheduler
-
-    def _check_cannot_change_trigger(self) -> None:
-        """Reject live trigger_mode changes when collect session is active."""
-        if self.collect is not None:
-            raise ValueError("Cannot change trigger mode while Collect Data session is active.")
 
         try:
             active = self.library.active
@@ -350,7 +375,7 @@ class WebRuntime:
             "width": width,
             "height": height,
             "fps": fps,
-            "mode": getattr(self.config, "tracking_mode", "HAND"),
+            "mode": normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND")),
         }
         sel = self.selected_camera
         if sel:
@@ -388,6 +413,7 @@ class WebRuntime:
         self._cached_consent_writer = None
         self._cached_consent_record = None
         self._cached_sessions_writer = None
+        self._cached_target_counts = {}
 
     def _cached_writer_consent_and_sessions_locked(self, wid: str) -> tuple[Any, list[dict]]:
         # Only reload cached consent/sessions from disk when dirty or recorder reports a newly completed save.
@@ -404,10 +430,15 @@ class WebRuntime:
             except Exception:
                 record = None
             sessions = self.dataset_storage.list_sessions(writer_id=wid)
+            try:
+                tcounts = self.dataset_storage.writer_target_counts(wid)
+            except Exception:
+                tcounts = {}
             self._cached_consent_writer = wid
             self._cached_consent_record = record
             self._cached_sessions_writer = wid
             self._cached_sessions = sessions
+            self._cached_target_counts = tcounts
             self._dataset_cache_dirty = False
         return self._cached_consent_record, list(self._cached_sessions)
 
@@ -430,9 +461,13 @@ class WebRuntime:
                     "self_reported": SelfReportedFields().to_dict(),
                     "session_count": 0,
                     "blocked_reason": "NO_PROFILE",
+                    "counts_by_target": {},
+                    "coverage": build_character_coverage({}),
+                    "target_presets": list_target_presets(),
                 }
             record, sessions = self._cached_writer_consent_and_sessions_locked(wid)
             active = bool(record is not None and record.is_active())
+            counts = dict(self._cached_target_counts)
             return {
                 "consent_version": ver,
                 "consent_text": consent_text,
@@ -444,6 +479,9 @@ class WebRuntime:
                 "self_reported": record.self_reported.to_dict() if record else SelfReportedFields().to_dict(),
                 "session_count": len(sessions),
                 "blocked_reason": None if active else "CONSENT_REQUIRED",
+                "counts_by_target": counts,
+                "coverage": build_character_coverage(counts),
+                "target_presets": list_target_presets(),
             }
 
     def require_dataset_recording(self) -> str:
@@ -532,6 +570,109 @@ class WebRuntime:
         payload["ok"] = True
         return payload
 
+    def training_state(self) -> dict:
+        with self.lock:
+            wid = self._writer_id_locked()
+            counts: dict[str, int] = {}
+            if self.collect is not None:
+                c_state = self.collect.state()
+                counts = dict(c_state.get("cumulative_counts_by_target") or {})
+            elif wid is not None:
+                self._cached_writer_consent_and_sessions_locked(wid)
+                counts = dict(self._cached_target_counts)
+            st = self.training_studio.state(wid, counts_by_target=counts)
+            st["ok"] = True
+            st["counts_by_target"] = counts
+            st["last_prediction"] = self.last_training_prediction
+            st["last_clean_preview"] = (
+                dict(self.collect._last_sample_clean)
+                if (self.collect is not None and self.collect._last_sample_clean)
+                else None
+            )
+            return st
+
+    def training_command(self, op: str, payload: dict | None = None) -> dict:
+        data = payload or {}
+        with self.lock:
+            wid = self._writer_id_locked()
+            if not wid:
+                raise ValueError("INVALID_STATE: Select or create a profile first.")
+            if op == "train":
+                force_p = bool(data.get("force_promote", False))
+                if data.get("sync"):
+                    res = self.training_studio.train_sync(wid, force_promote=force_p)
+                    return {"ok": True, **res, "training": self.training_studio.state(wid)}
+                job = self.training_studio.start_training_async(wid, force_promote=force_p)
+                return {"ok": True, **job, "training": self.training_studio.state(wid)}
+            if op == "rollback":
+                ver = data.get("target_version")
+                reg = self.training_studio.rollback_model(wid, int(ver) if ver is not None else None)
+                return {"ok": True, "registry": reg, "training": self.training_studio.state(wid)}
+            if op == "promote":
+                ver = int(data["target_version"])
+                reg = self.training_studio.promote_model(wid, ver)
+                return {"ok": True, "registry": reg, "training": self.training_studio.state(wid)}
+            if op == "settings":
+                cfg = self.training_studio.update_studio_config(wid, data)
+                if self.collect is not None:
+                    self.collect.cleaner_config = self.training_studio.cleaner_config(wid)
+                return {"ok": True, "studio_config": cfg, "training": self.training_studio.state(wid)}
+            if op == "clean_feedback":
+                act = str(data.get("action") or data.get("feedback_action") or "").strip().lower()
+                cfg = self.training_studio.log_cleaner_feedback(
+                    wid,
+                    action=act,
+                    sample_id=data.get("sample_id"),
+                    removed_count=int(data.get("removed_count", 0)),
+                )
+                return {"ok": True, "studio_config": cfg, "training": self.training_studio.state(wid)}
+            if op == "predict":
+                restore_raw = bool(data.get("restore_raw", False))
+                raw_strokes = data.get("raw_strokes")
+                slices = self.collect.latest_sample_slices() if (raw_strokes is None and self.collect is not None) else None
+                res = self.training_studio.predict_live(
+                    wid,
+                    raw_strokes=raw_strokes if raw_strokes is not None else (slices["raw_strokes"] if slices else []),
+                    landmarks=slices["landmarks"] if slices else None,
+                    tracking_valid=slices["tracking_valid"] if slices else None,
+                    pen_state=slices["pen_state"] if slices else None,
+                    cap_xy=slices["cap_xy"] if slices else None,
+                    finger=str(slices["finger"] if slices else self.config.pen_finger),
+                    restore_raw=restore_raw,
+                )
+                self.last_training_prediction = res.get("prediction")
+                return {"ok": True, **res}
+            if op == "coach/answer":
+                qid = str(data.get("question_id") or "").strip()
+                cid = str(data.get("choice_id") or "").strip()
+                if not qid or not cid:
+                    raise ValueError("question_id and choice_id are required")
+                res = self.training_studio.answer_coach(
+                    wid,
+                    question_id=qid,
+                    choice_id=cid,
+                    option=data.get("option") or {
+                        "action": data.get("action"),
+                        "delta": data.get("delta"),
+                        "targets": data.get("targets"),
+                        "reps": data.get("reps"),
+                    },
+                )
+                if self.collect is not None:
+                    self.collect.cleaner_config = self.training_studio.cleaner_config(wid)
+                    if res.get("action") == "drill_targets" and res.get("targets"):
+                        self.collect.set_custom_targets(
+                            [str(t) for t in res["targets"]],
+                            reps=int(res["reps"]) if res.get("reps") else 5,
+                            stay_on_target=True,
+                            replace_queue=True,
+                        )
+                        self.session.interrupt()
+                        self.session.canvas.clear()
+                        self.session.resume()
+                return {**res, "training": self.training_studio.state(wid)}
+            raise ValueError(f"UNKNOWN_COMMAND: Unknown training endpoint '{op}'")
+
     @property
     def gate_info(self) -> dict:
         base_unlocked = {
@@ -574,11 +715,12 @@ class WebRuntime:
         cur_ident = cur_fp.get("instance_key") or cur_fp.get("device_id")
         if cal_ident and cur_ident:
             fp_mismatch = (str(cal_ident).lower() != str(cur_ident).lower()) or any(
-                cal_fp.get(k) != cur_fp.get(k) for k in ("width", "height", "mode") if k in cal_fp
+                (normalize_tracking_mode(cal_fp.get(k)) != normalize_tracking_mode(cur_fp.get(k)) if k == "mode" else cal_fp.get(k) != cur_fp.get(k))
+                for k in ("width", "height", "mode") if k in cal_fp
             )
         else:
             fp_mismatch = any(
-                cal_fp.get(k) != cur_fp.get(k)
+                (normalize_tracking_mode(cal_fp.get(k)) != normalize_tracking_mode(cur_fp.get(k)) if k == "mode" else cal_fp.get(k) != cur_fp.get(k))
                 for k in ("camera_id", "device_id", "width", "height", "mode")
                 if k in cal_fp and (k != "device_id" or cur_fp.get("device_id"))
             )
@@ -632,14 +774,39 @@ class WebRuntime:
         self.camera_ready = False
         self.trail.clear()
         self.last_finger_overlay = None
+        self.last_finger_warning = None
         self.last_pinch_ratio = None
+        self.capture_fps = self.tracking_fps = 0.0
+        self._last_infer_done_t = None
         self.last_cap_info = {
             "enabled": bool(getattr(self.config, "cap_mode", False)),
+            "strategy": normalize_cap_strategy(getattr(self.config, "cap_assist_strategy", "CAP_HYBRID")),
             "xy": None,
             "conf": 0.0,
             "source": "mediapipe",
             "roi_box": None,
         }
+
+    def _tracking_capability_status_locked(self, cfg: Config | None = None) -> tuple[str, str | None]:
+        c = cfg or self.config
+        mode = normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND"))
+        strategy = normalize_cap_strategy(getattr(c, "cap_assist_strategy", "CAP_HYBRID"))
+        cap_on = bool(c.cap_mode or mode == "COLOR_CAP_FINGER")
+        if mode == "COLOR_CAP_FINGER" and strategy == "CAP_ONLY" and c.trigger_mode == "pinch":
+            return (
+                "PINCH_REQUIRES_HAND_SKELETON",
+                "Pinch trigger requires a hand skeleton; switch trigger to Hold Space or Toggle Space (or use CAP_HYBRID).",
+            )
+        if cap_on and self.cap_color_target is None:
+            return (
+                "CAP_UNCALIBRATED",
+                "Select a cap color preset or click on the colored cap in preview to calibrate.",
+            )
+        if cap_on and self.last_cap_info.get("source") == "cap":
+            return ("CAP_LOCKED", None)
+        if cap_on and strategy == "CAP_HYBRID":
+            return ("CAP_FALLBACK", None)
+        return ("OK", None)
 
     def _style_from_config_locked(self) -> FingerStyleConfig:
         return FingerStyleConfig(
@@ -657,11 +824,24 @@ class WebRuntime:
     def _pipeline_snapshot_locked(self) -> dict:
         c = self.config
         dc = self.dataset_config
+        t_mode = normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND"))
+        cap_strategy = normalize_cap_strategy(getattr(c, "cap_assist_strategy", "CAP_HYBRID"))
+        t_status, t_reason = self._tracking_capability_status_locked(c)
         return {
             "hand": c.preferred_handedness or (self.profile_settings.handedness if self.profile_settings else "Right"),
             "mirror_state": bool(c.mirror),
             "pen_finger": c.pen_finger,
             "track_selected_finger": bool(getattr(c, "track_selected_finger", False)),
+            "tracking_mode": t_mode,
+            "tracking_status": t_status,
+            "tracking_reason": t_reason,
+            "finger_warning": self.last_finger_warning,
+            "homography_active": getattr(c, "reach_quad", None) is not None,
+            "baseline_palm_scale": float(getattr(c, "baseline_palm_scale", 0.0) or 0.0),
+            "pinch_requires_hand_skeleton": t_status == "PINCH_REQUIRES_HAND_SKELETON",
+            "cap_assist_strategy": cap_strategy,
+            "cap_color_preset": getattr(c, "cap_color_preset", None),
+            "cap_presets": list_cap_presets(),
             "trigger_mode": c.trigger_mode,
             "dataset_trigger": dc.trigger,
             "pinch_pair": list(getattr(c, "pinch_pair", ("thumb", "index"))),
@@ -757,13 +937,19 @@ class WebRuntime:
             bone_thickness=int(getattr(stored, "bone_thickness", self.base_config.bone_thickness)),
             trail_length=int(getattr(stored, "trail_length", self.base_config.trail_length)),
             non_active_opacity=float(getattr(stored, "non_active_opacity", self.base_config.non_active_opacity)),
+            tracking_mode=normalize_tracking_mode(getattr(stored, "tracking_mode", self.base_config.tracking_mode)),
             cap_mode=bool(getattr(stored, "cap_mode", self.base_config.cap_mode)),
             cap_conf_threshold=float(getattr(stored, "cap_conf_threshold", self.base_config.cap_conf_threshold)),
+            cap_assist_strategy=normalize_cap_strategy(getattr(stored, "cap_assist_strategy", self.base_config.cap_assist_strategy)),
+            cap_color_preset=getattr(stored, "cap_color_preset", self.base_config.cap_color_preset),
             setup_file=str(folder / "my_setup.json"),
             calibration_file=str(folder / "airwrite-config.json"),
             output=str(folder / "exports" / "airwriting.png"),
         ).validate()
         self.cap_color_target = getattr(stored, "cap_color_target", None)
+        if self.cap_color_target is None and config.cap_color_preset in CAP_COLOR_PRESETS:
+            self.cap_color_target = preset_cap_target(config.cap_color_preset)
+        self.cap_tracker.reset()
         ds_trig = (
             TriggerType.PINCH.value
             if trig_val == "pinch"
@@ -830,12 +1016,15 @@ class WebRuntime:
         if not self.profile:
             return
         ds = self.dataset_config
+        if "palm_scale" not in changes:
+            changes["palm_scale"] = float(getattr(config, "baseline_palm_scale", 0.0) or getattr(self.profile_settings, "palm_scale", 0.0) or 0.0)
         settings = replace(
             self.profile_settings,
             name=self.profile["name"],
             hand=config.preferred_handedness or self.profile_settings.hand,
             handedness=config.preferred_handedness or self.profile_settings.handedness,
             reach_box=config.reach_box,
+            reach_quad=getattr(config, "reach_quad", None),
             min_cutoff=config.min_cutoff,
             beta=config.beta,
             d_cutoff=config.d_cutoff,
@@ -851,9 +1040,12 @@ class WebRuntime:
             bone_thickness=int(config.bone_thickness),
             trail_length=int(config.trail_length),
             non_active_opacity=float(config.non_active_opacity),
+            tracking_mode=normalize_tracking_mode(config.tracking_mode),
             cap_mode=bool(config.cap_mode),
             cap_color_target=self.cap_color_target,
             cap_conf_threshold=float(config.cap_conf_threshold),
+            cap_assist_strategy=normalize_cap_strategy(config.cap_assist_strategy),
+            cap_color_preset=config.cap_color_preset,
             pinch_pair=tuple(config.pinch_pair),
             pinch_on=float(config.pinch_on),
             pinch_off=float(config.pinch_off),
@@ -892,6 +1084,8 @@ class WebRuntime:
         if "trigger_mode" in payload:
             tm = str(payload["trigger_mode"]).strip()
             tm_norm = {"HOLD_SPACE": "space", "TOGGLE_SPACE": "toggle_space", "PINCH": "pinch"}.get(tm.upper(), tm)
+            if self.collect is not None and tm_norm != c.trigger_mode:
+                raise ValueError("INVALID_STATE: Finish & Exit Collect Data before changing trigger mode.")
             cfg_updates["trigger_mode"] = tm_norm
         if "pinch_pair" in payload:
             pair = payload["pinch_pair"]
@@ -920,6 +1114,25 @@ class WebRuntime:
             cfg_updates["cap_mode"] = bool(payload["cap_mode"])
         if "cap_conf_threshold" in payload:
             cfg_updates["cap_conf_threshold"] = float(payload["cap_conf_threshold"])
+        if "tracking_mode" in payload:
+            t_mode = normalize_tracking_mode(payload["tracking_mode"])
+            cfg_updates["tracking_mode"] = t_mode
+            if t_mode == "COLOR_CAP_FINGER" and "cap_mode" not in payload:
+                cfg_updates["cap_mode"] = True
+            elif t_mode in ("LOCKED_HAND", "ANYONE_HAND") and "cap_mode" not in payload and normalize_tracking_mode(c.tracking_mode) == "COLOR_CAP_FINGER":
+                cfg_updates["cap_mode"] = False
+        if "cap_assist_strategy" in payload:
+            cfg_updates["cap_assist_strategy"] = normalize_cap_strategy(payload["cap_assist_strategy"])
+        if "cap_color_preset" in payload:
+            p_raw = payload["cap_color_preset"]
+            if p_raw in (None, "", "custom"):
+                cfg_updates["cap_color_preset"] = None
+            else:
+                p_id = str(p_raw).strip().lower()
+                self.cap_color_target = preset_cap_target(p_id)
+                cfg_updates["cap_color_preset"] = p_id
+                if "cap_mode" not in payload:
+                    cfg_updates["cap_mode"] = True
 
         candidate = replace(c, **cfg_updates).validate()
         # Validate finger hex colors strictly via FingerStyleConfig
@@ -956,12 +1169,15 @@ class WebRuntime:
         ds_updates["pinch_off"] = float(candidate.pinch_off)
         new_ds_cfg = replace(self.dataset_config, **ds_updates).validate()
 
-        # Terminate active stroke BEFORE changing coordinates/trigger so no bridge line forms
+        # Terminate active stroke BEFORE changing coordinates/trigger/tracking mode so no bridge line forms
         self.session.interrupt()
         self.space_held = False
         self._toggle_space_held = False
         self.trail.clear()
         self.session.filter.reset()
+        if any(k in cfg_updates for k in ("tracking_mode", "preferred_handedness", "cap_mode", "cap_assist_strategy", "cap_color_preset", "pen_finger")):
+            self.tracker.reset_lock()
+            self.cap_tracker.reset()
 
         for key in cfg_updates:
             setattr(c, key, getattr(candidate, key))
@@ -1093,7 +1309,7 @@ class WebRuntime:
             if self.collect is not None:
                 return
             if self.calibrating or not self.enabled or not self.camera_ready:
-                raise ValueError("CAMERA_NOT_LIVE: Start the camera and finish calibration before starting Collect Data.")
+                raise ValueError("CAMERA_NOT_LIVE: Start the camera before starting Collect Data.")
             if action == "collect_resume":
                 sid = payload.get("session_id")
                 if not sid:
@@ -1160,6 +1376,7 @@ class WebRuntime:
                     guide_mode=guide_mode,
                     variation_nudge=var_nudge,
                     pipeline_snapshot=self._pipeline_snapshot_locked(),
+                    cleaner_config=self.training_studio.cleaner_config(wid),
                 )
                 custom_tgts = payload.get("custom_targets")
                 custom_tgt = payload.get("custom_target")
@@ -1175,9 +1392,12 @@ class WebRuntime:
                     recorder.set_custom_target(custom_tgt, reps=tgt_reps, stay_on_target=stay_on, guide_mode=guide_mode)
             self.session.interrupt()
             self.collect_free_session = self.session
+            if self._pre_collect_dataset_config is None:
+                self._pre_collect_dataset_config = self.dataset_config
             self.session = InkSession(collect_cfg, VectorCanvas(collect_cfg, self.clock, practice=True))
             self.session.resume()
             self.config = collect_cfg
+            self.dataset_config = recorder.config
             self.tracker = HandTracker(collect_cfg)
             self.collect = recorder
             self.message = f"Collect Data started ({recorder.plan.protocol_id}, session {recorder.session_id})."
@@ -1207,12 +1427,25 @@ class WebRuntime:
             raw_reps = payload.get("target_reps")
             reps = int(raw_reps) if (raw_reps is not None and str(raw_reps).strip() != "") else None
             stay = payload.get("stay_on_target")
-            self.collect.set_custom_target(
-                str(payload.get("target_text") or ""),
-                reps=reps,
-                stay_on_target=bool(stay) if stay is not None else None,
-                guide_mode=payload.get("guide_mode"),
-            )
+            preset_cat = payload.get("preset_id") or payload.get("target_preset")
+            custom_tgts = payload.get("custom_targets")
+            if preset_cat and not custom_tgts:
+                custom_tgts = resolve_target_catalogue(str(preset_cat))
+            if isinstance(custom_tgts, list) and any(str(x or "").strip() for x in custom_tgts):
+                self.collect.set_custom_targets(
+                    [str(x) for x in custom_tgts],
+                    reps=reps,
+                    stay_on_target=bool(stay) if stay is not None else False,
+                    guide_mode=payload.get("guide_mode"),
+                    replace_queue=True,
+                )
+            else:
+                self.collect.set_custom_target(
+                    str(payload.get("target_text") or ""),
+                    reps=reps,
+                    stay_on_target=bool(stay) if stay is not None else None,
+                    guide_mode=payload.get("guide_mode"),
+                )
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
@@ -1283,13 +1516,19 @@ class WebRuntime:
             self.collect_free_session = None
             self.config = self.session.config
             self.tracker = HandTracker(self.config)
+            if self._pre_collect_dataset_config is not None:
+                self.dataset_config = self._pre_collect_dataset_config
+                self._pre_collect_dataset_config = None
             if self.enabled:
                 self.session.interrupt()
             else:
                 self.session.pause()
 
-    def _observe_track(self, track, frame_age_ms=0.0, raw_frame=None):
-        det = self.tracker.last_detection
+    def _observe_track(self, track, frame_age_ms=0.0, raw_frame=None, precomputed_cap=None):
+        mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
+        strategy = normalize_cap_strategy(getattr(self.config, "cap_assist_strategy", "CAP_HYBRID"))
+        cap_only = (mode == "COLOR_CAP_FINGER" and strategy == "CAP_ONLY")
+        det = None if cap_only else self.tracker.last_detection
         lm = det.landmarks if det is not None else None
         style = self._style_from_config_locked()
         active_finger = self.config.pen_finger
@@ -1299,31 +1538,64 @@ class WebRuntime:
             if (track.valid and lm is not None and np.isfinite(lm[active_tip_idx, :2]).all())
             else track.point_xy
         )
-        cap_xy, cap_conf, roi_box = (None, 0.0, None)
-        if track.valid and self.config.cap_mode and self.cap_color_target is not None:
-            cap_xy, cap_conf, roi_box = detect_colored_cap_roi(
-                raw_frame if raw_frame is not None else self.raw_frame,
-                selected_mp_xy,
-                track.palm_scale,
-                self.cap_color_target,
-            )
-        fused_tip, tip_src = fuse_tip_with_cap(
-            track.point_xy,
-            cap_xy,
-            cap_conf,
-            cap_mode=bool(self.config.cap_mode),
-            conf_threshold=float(self.config.cap_conf_threshold),
-        )
+        if precomputed_cap is not None:
+            cap_xy = tuple(precomputed_cap["xy"]) if precomputed_cap.get("xy") is not None else None
+            cap_conf = float(precomputed_cap.get("conf", 0.0))
+            roi_box = precomputed_cap.get("roi_box")
+            tip_src = str(precomputed_cap.get("source", "cap"))
+            fused_tip = track.point_xy
+        else:
+            cap_xy, cap_conf, roi_box = (None, 0.0, None)
+            cap_enabled = bool(self.config.cap_mode or mode == "COLOR_CAP_FINGER")
+            if cap_enabled and self.cap_color_target is not None and (track.valid or (track.reason != Reason.STALE and strategy == "CAP_HYBRID")):
+                fused_tip, cap_conf, tip_src, roi_box = self.cap_tracker.update_hybrid(
+                    raw_frame if raw_frame is not None else self.raw_frame,
+                    selected_mp_xy if track.valid else None,
+                    track.palm_scale if track.valid else 0.20,
+                    self.cap_color_target,
+                    conf_threshold=float(self.config.cap_conf_threshold),
+                    timestamp=track.timestamp,
+                    max_jump=max(float(self.config.max_jump), 0.35),
+                    reference_fps=float(self.config.reference_fps),
+                )
+                cap_xy = fused_tip if tip_src == "cap" else None
+                if not track.valid and tip_src == "cap" and cap_xy is not None:
+                    track = TrackResult(
+                        True,
+                        Reason.OK,
+                        cap_xy,
+                        0.20,
+                        math.inf,
+                        track.timestamp,
+                        tracking_mode=mode,
+                        tracking_source="CAP_HYBRID",
+                        cap_xy=cap_xy,
+                        cap_conf=cap_conf,
+                    )
+            else:
+                fused_tip, tip_src = fuse_tip_with_cap(
+                    track.point_xy,
+                    cap_xy,
+                    cap_conf,
+                    cap_mode=cap_enabled,
+                    conf_threshold=float(self.config.cap_conf_threshold),
+                )
+        canon_src = canonical_tracking_source(mode, strategy, tip_src, track.valid)
+        if getattr(track, "tracking_source", None) != canon_src:
+            track = replace(track, tracking_source=canon_src)
         self.tip_xy = fused_tip if track.valid else None
+        self.last_finger_warning = getattr(track, "finger_warning", None)
         self.last_pinch_ratio = float(track.pinch_ratio) if (track.valid and math.isfinite(track.pinch_ratio)) else None
         self.last_cap_info = {
-            "enabled": bool(self.config.cap_mode),
+            "enabled": bool(self.config.cap_mode or mode == "COLOR_CAP_FINGER"),
+            "strategy": strategy,
             "xy": list(cap_xy) if cap_xy is not None else None,
             "conf": round(float(cap_conf), 4),
             "source": tip_src,
+            "tracking_source": canon_src,
             "roi_box": roi_box,
         }
-        overlay_tip = self.tip_xy if (tip_src == "cap" or getattr(self.config, "track_selected_finger", False)) else selected_mp_xy
+        overlay_tip = self.tip_xy if (tip_src == "cap" or cap_only or getattr(self.config, "track_selected_finger", False)) else selected_mp_xy
         if track.valid and overlay_tip is not None and style.trail_length > 0:
             self.trail.append((float(overlay_tip[0]), float(overlay_tip[1])))
             if len(self.trail) > style.trail_length:
@@ -1349,7 +1621,9 @@ class WebRuntime:
         )
 
         eff_space = self._toggle_space_held if self.config.trigger_mode == "toggle_space" else self.space_held
-        event = self.session.update(track, eff_space, point_override=self.tip_xy if tip_src == "cap" else None)
+        if cap_only and self.config.trigger_mode == "pinch":
+            track = replace(track, pinch_ratio=math.inf)
+        event = self.session.update(track, eff_space, point_override=self.tip_xy if (tip_src == "cap" or cap_only) else None)
         if self.free_session is not None and event is not None:
             self.practice.observe(track.timestamp, self.tip_xy,
                                   self.session.cursor if event.append else None,
@@ -1367,10 +1641,26 @@ class WebRuntime:
                 cap_conf=cap_conf if cap_xy is not None else None,
                 toggle_active_override=(self._toggle_space_held if self.config.trigger_mode == "toggle_space" else None),
                 return_state=False,
+                raw_2d_xy=(event.point if (event is not None and event.append) else self.session.cursor),
+                display_2d_xy=self.session.cursor,
             )
             if self.collect._prompt_index != prev_idx or len(self.collect._samples) != prev_saved:
                 self.session.canvas.clear()
                 self._dataset_cache_dirty = True
+                if len(self.collect._samples) != prev_saved:
+                    wid = self._writer_id_locked()
+                    slices = self.collect.latest_sample_slices()
+                    if wid and slices is not None:
+                        pred_out = self.training_studio.predict_live(
+                            wid,
+                            raw_strokes=slices["raw_strokes"],
+                            landmarks=slices["landmarks"],
+                            tracking_valid=slices["tracking_valid"],
+                            pen_state=slices["pen_state"],
+                            cap_xy=slices["cap_xy"],
+                            finger=str(slices["finger"]),
+                        )
+                        self.last_training_prediction = pred_out.get("prediction")
 
     def _interrupt_practice(self, reason):
         if self.free_session is not None:
@@ -1383,12 +1673,12 @@ class WebRuntime:
 
     def start(self):
         self.camera_lifecycle.ensure_reaper()
+        if not self.worker.is_alive():
+            self.worker.start()
         if not self.capture_worker.is_alive():
             self.capture_worker.start()
         if not self.preview_worker.is_alive():
             self.preview_worker.start()
-        if not self.worker.is_alive():
-            self.worker.start()
 
     def close(self):
         self.stop_event.set()
@@ -1404,10 +1694,145 @@ class WebRuntime:
             self._release_capture_locked()
             self._interrupt_practice("server_stopped")
             self._close_collect_locked()
+            b_det = self._browser_detector
+            self._browser_detector = None
+        if b_det is not None:
+            try:
+                b_det.close()
+            except Exception:
+                pass
         self.camera_lifecycle.close(timeout_s=self.config.capture_join_seconds * 2)
+
+    def process_browser_frame(self, payload: dict) -> dict:
+        """Process one in-memory JPEG/PNG data-URL frame pushed from browser getUserMedia fallback."""
+        client = payload.get("client")
+        if not isinstance(client, str) or not 1 <= len(client) <= 100:
+            raise ValueError("INVALID_STATE: A valid client ID is required")
+        raw_img = str(payload.get("image_data_url") or payload.get("jpeg_b64") or "").strip()
+        if not raw_img:
+            raise ValueError("INVALID_STATE: image_data_url is required")
+        if "," in raw_img and raw_img.startswith("data:"):
+            raw_img = raw_img.split(",", 1)[1]
+        img_bytes = base64.b64decode(raw_img, validate=False)
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None or frame.ndim != 3:
+            raise ValueError("INVALID_STATE: Could not decode browser webcam frame")
+        if not bool(payload.get("mirrored", False)):
+            frame = cv2.flip(frame, 1)
+
+        now = self.clock()
+        t_frame = float(payload.get("timestamp_s") or now)
+        if t_frame > now or (now - t_frame) > 1.0:
+            t_frame = now
+        with self.lock:
+            self.check_browser()
+            if self.owner is not None and self.owner != client:
+                raise PermissionError("Another tab controls the camera. Close it before continuing here.")
+            self.owner = client
+            self.last_contact = now
+            self.enabled = True
+            self.camera_ready = True
+            t_mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
+            cap_strat = normalize_cap_strategy(getattr(self.config, "cap_assist_strategy", "CAP_HYBRID"))
+            is_cap_only = (t_mode == "COLOR_CAP_FINGER" and cap_strat == "CAP_ONLY" and not self.calibrating)
+            cap_target = self.cap_color_target
+            cap_conf_thresh = float(self.config.cap_conf_threshold)
+            stale_ms_val = float(self.config.stale_ms)
+            max_jump_val = float(self.config.max_jump)
+            ref_fps_val = float(self.config.reference_fps)
+            lock_rel_val = float(self.config.lock_release_ms)
+            model_path = self.config.model
+            det_obj = self._browser_detector
+            prev_frame_ts = self.last_frame
+
+        t0_inf = self.clock()
+        cap_track_res = cap_info_res = None
+        detections = None
+        if is_cap_only:
+            cap_track_res, cap_info_res = self.cap_tracker.update_cap_only(
+                frame,
+                t_frame,
+                now,
+                cap_target,
+                conf_threshold=cap_conf_thresh,
+                stale_ms=stale_ms_val,
+                max_jump=max(max_jump_val, 0.35),
+                reference_fps=ref_fps_val,
+                lock_release_ms=lock_rel_val,
+            )
+        else:
+            if det_obj is None:
+                if self.detector_factory is MediaPipeDetector and not Path(model_path).is_file():
+                    raise FileNotFoundError(f"Model file not found: {model_path}")
+                det_obj = self.detector_factory(self.config)
+                with self.lock:
+                    if self._browser_detector is None:
+                        self._browser_detector = det_obj
+                    else:
+                        det_obj_extra = det_obj
+                        det_obj = self._browser_detector
+                        try:
+                            det_obj_extra.close()
+                        except Exception:
+                            pass
+            detections = det_obj.detect(frame, t_frame)
+        t1_inf = self.clock()
+
+        with self.lock:
+            now_done = self.clock()
+            self.detect_ms = (t1_inf - t0_inf) * 1000.0
+            self.wait_ms = (now_done - t1_inf) * 1000.0
+            with self.raw_lock:
+                self.raw_seq += 1
+                self.raw_frame = frame
+                self.raw_timestamp = t_frame
+            self.frame = frame
+            self.last_frame = t_frame
+            self.frame_count += 1
+            if prev_frame_ts is not None and t_frame > prev_frame_ts:
+                self.fps = 1.0 / max(t_frame - prev_frame_ts, 1e-4)
+                self.capture_fps = self.fps
+            if self._last_infer_done_t is not None and now_done > self._last_infer_done_t:
+                inst_tfps = 1.0 / max(now_done - self._last_infer_done_t, 1e-4)
+                self.tracking_fps = inst_tfps if self.tracking_fps <= 0 else (0.7 * self.tracking_fps + 0.3 * inst_tfps)
+            self._last_infer_done_t = now_done
+            self._last_raw_consumed_seq = self.raw_seq
+            self.camera_lifecycle.mark_live(backend="BROWSER_WEBCAM")
+            if is_cap_only and cap_track_res is not None:
+                track = cap_track_res
+            else:
+                track = (
+                    self.tracker.invalid(Reason.STALE, t_frame, now_done)
+                    if detections is None
+                    else self.tracker.update(detections, t_frame, now_done)
+                )
+            self.reason = track.reason
+            if self.session.pen.state == State.PAUSED and not self.calibrating:
+                self.session.resume()
+            self._observe_track(
+                track,
+                frame_age_ms=max(0.0, (now_done - t_frame) * 1000.0),
+                raw_frame=frame,
+                precomputed_cap=cap_info_res if is_cap_only else None,
+            )
+            return {
+                "ok": True,
+                "state": self.session.pen.state.value,
+                "reason": self.reason.value,
+                "tracking_source": getattr(track, "tracking_source", "mediapipe"),
+                "finger_warning": self.last_finger_warning,
+                "fps": round(self.fps, 1),
+                "capture_fps": round(self.capture_fps, 1),
+                "tracking_fps": round(self.tracking_fps, 1),
+                "frame_age_ms": round(max(0.0, (now_done - t_frame) * 1000.0), 1),
+                "dropped_frames": int(self.dropped_frames),
+            }
 
     def _release_capture_locked(self):
         cap = self.active_capture
+        if cap is None and self._open_holder is not None:
+            cap = self._open_holder.get("capture") or self._open_holder.get("starting_capture")
         self.active_capture = None
         self._open_holder = None
         self.camera_lifecycle.begin_stop()
@@ -1692,6 +2117,7 @@ class WebRuntime:
                 self._clear_live_buffers_locked()
                 self.enabled, self.error, self.tracker_error = True, None, None
                 self.space_held = False
+                self._toggle_space_held = False
                 self.calibrating = False
                 self._start_mode = "start"
                 self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
@@ -1728,6 +2154,7 @@ class WebRuntime:
                 self._interrupt_practice("camera_stopped")
                 self.epoch += 1
                 self.enabled, self.camera_ready, self.space_held = False, False, False
+                self._toggle_space_held = False
                 self.fps = 0.0
                 if self.calibrating:
                     self.calibration.cancel()
@@ -1796,26 +2223,72 @@ class WebRuntime:
                     session.resume()
                     self.message = "Release the trigger, then apply it to write."
             elif action in ("settings", "studio_settings"):
-                self._check_cannot_change_trigger()
-                self._apply_customization_locked(payload)
+                snap = self._apply_customization_locked(payload)
                 if self.calibrating:
                     self.calibration.config = c
-                self.message = "Settings updated. Release the trigger before writing."
-            elif action == "cap_pick_color":
-                det = self.tracker.last_detection
-                frame = self.raw_frame
-                if det is None or frame is None:
-                    raise ValueError("CAP_PICK_FAILED: Live camera frame and visible hand are required to pick cap color.")
-                tip_idx = c.fingers.get(c.pen_finger, c.index_tip)
-                tip_xy = (float(det.landmarks[tip_idx, 0]), float(det.landmarks[tip_idx, 1]))
-                palm = float(np.linalg.norm(det.landmarks[c.middle_mcp, :2] - det.landmarks[c.wrist, :2]))
-                pick = calibrate_cap_color(frame, tip_xy, palm_scale=palm)
-                if pick.get("status") != "ok":
-                    raise ValueError(f"CAP_PICK_FAILED: {pick.get('reason', 'Unable to calibrate cap color.')}")
-                self.cap_color_target = pick
+                t_status, t_reason = self._tracking_capability_status_locked()
+                if t_reason:
+                    self.message = t_reason
+                else:
+                    self.message = "Settings updated. Release the trigger before writing."
+                return {"ok": True, "status": t_status, "reason": t_reason, "studio": snap}
+            elif action in ("cap_pick_color", "cap_calibrate"):
+                preset_id = payload.get("preset_id")
+                has_click = ("norm_x" in payload and "norm_y" in payload and payload["norm_x"] is not None and payload["norm_y"] is not None)
+                cust_updates: dict = {}
+                if preset_id:
+                    pid = str(preset_id).strip().lower()
+                    pick = preset_cap_target(pid)
+                    self.cap_color_target = pick
+                    cust_updates["cap_color_preset"] = pid
+                    self.message = f"Cap preset selected ({pick['label']} {pick['hex_preview']})."
+                elif has_click:
+                    frame = self.raw_frame
+                    if frame is None:
+                        raise ValueError("CAP_PICK_FAILED: Start the camera to click-calibrate a cap color.")
+                    nx = float(payload["norm_x"])
+                    ny = float(payload["norm_y"])
+                    pick = calibrate_cap_color_patch(frame, (nx, ny), patch_half=7)
+                    if pick.get("status") != "ok":
+                        raise ValueError(f"CAP_PICK_FAILED: {pick.get('reason', 'Unable to calibrate cap color.')}")
+                    self.cap_color_target = pick
+                    cust_updates["cap_color_preset"] = None
+                    self.message = f"Cap color calibrated from preview ({pick['hex_preview']})."
+                else:
+                    det = self.tracker.last_detection
+                    frame = self.raw_frame
+                    if det is None or frame is None:
+                        raise ValueError("CAP_PICK_FAILED: Live camera frame and visible hand are required to pick cap color.")
+                    tip_idx = c.fingers.get(c.pen_finger, c.index_tip)
+                    tip_xy = (float(det.landmarks[tip_idx, 0]), float(det.landmarks[tip_idx, 1]))
+                    palm = float(np.linalg.norm(det.landmarks[c.middle_mcp, :2] - det.landmarks[c.wrist, :2]))
+                    pick = calibrate_cap_color_patch(frame, tip_xy, palm_scale=palm)
+                    if pick.get("status") != "ok":
+                        raise ValueError(f"CAP_PICK_FAILED: {pick.get('reason', 'Unable to calibrate cap color.')}")
+                    self.cap_color_target = pick
+                    cust_updates["cap_color_preset"] = None
+                    self.message = f"Cap color calibrated ({pick['hex_preview']})."
                 enable_cap = bool(payload.get("enable", True))
-                self._apply_customization_locked({"cap_mode": enable_cap})
-                self.message = f"Cap color calibrated ({pick['hex_preview']})."
+                cust_updates["cap_mode"] = enable_cap
+                if "tracking_mode" in payload:
+                    cust_updates["tracking_mode"] = payload["tracking_mode"]
+                elif enable_cap:
+                    cust_updates["tracking_mode"] = "COLOR_CAP_FINGER"
+                if "cap_assist_strategy" in payload:
+                    cust_updates["cap_assist_strategy"] = payload["cap_assist_strategy"]
+                snap = self._apply_customization_locked(cust_updates)
+                t_status, t_reason = self._tracking_capability_status_locked()
+                if t_reason:
+                    self.message = t_reason
+                return {
+                    "ok": True,
+                    "status": t_status,
+                    "reason": t_reason,
+                    "preview_hex": pick.get("hex_preview"),
+                    "profile": pick,
+                    "cap_color_target": self.cap_color_target,
+                    "studio": snap,
+                }
             elif action == "detect_pointing_finger":
                 res = infer_pointing_finger(self.tracker.last_detection)
                 if res.get("status") != "ok" or not res.get("finger"):
@@ -1854,16 +2327,21 @@ class WebRuntime:
                 err = self.calibration.error or error_payload(expired)
                 self.error = f"[{err['code']}] {err['hint']}"
                 self.message = self.error
+            return expired
+        return None
 
     def calibration_state(self) -> dict:
         with self.lock:
-            self._tick_calibration_watchdogs_locked()
-            return self.calibration.snapshot(
+            expired = self._tick_calibration_watchdogs_locked()
+            snap = self.calibration.snapshot(
                 self.gate_info,
                 tip_xy=self.tip_xy,
                 tracker_error=self.tracker_error,
                 finger_overlay=self.last_finger_overlay,
             )
+        if expired is not None:
+            self.camera_lifecycle.wait_pending_releases(timeout_s=min(0.25, self.config.capture_join_seconds))
+        return snap
 
     def _resolve_for_capture_start_locked(self) -> tuple[dict | None, bool]:
         if (self.camera_lifecycle.has_cached_target()
@@ -1888,9 +2366,14 @@ class WebRuntime:
         fp = self.current_fingerprint()
         short_cal = self.calibration.build_short_calibration_record(fp, self.wall_clock())
         params = short_cal["applied_parameters"]
+        raw_quad = params.get("reach_quad")
+        reach_quad_tup = tuple((float(p[0]), float(p[1])) for p in raw_quad) if raw_quad is not None else None
+        base_palm = float(params.get("baseline_palm_scale", short_cal.get("palm_scale", 0.0)) or 0.0)
         candidate = replace(
             self.config,
             reach_box=tuple(params["reach_box"]),
+            reach_quad=reach_quad_tup,
+            baseline_palm_scale=base_palm,
             min_cutoff=float(params["min_cutoff"]),
             beta=float(params["beta"]),
             d_cutoff=float(params["d_cutoff"]),
@@ -1902,14 +2385,18 @@ class WebRuntime:
                 candidate,
                 short_calibration=short_cal,
                 camera_fingerprint=updated_fp,
-                palm_scale=float(short_cal.get("palm_scale", 0.0)),
+                palm_scale=base_palm,
             )
             saved_to_profile = True
         self.config.reach_box = candidate.reach_box
+        self.config.reach_quad = candidate.reach_quad
+        self.config.baseline_palm_scale = candidate.baseline_palm_scale
         self.config.min_cutoff = candidate.min_cutoff
         self.config.beta = candidate.beta
         self.config.d_cutoff = candidate.d_cutoff
         self.session.config.reach_box = candidate.reach_box
+        self.session.config.reach_quad = candidate.reach_quad
+        self.session.config.baseline_palm_scale = candidate.baseline_palm_scale
         self.session.config.min_cutoff = candidate.min_cutoff
         self.session.config.beta = candidate.beta
         self.session.config.d_cutoff = candidate.d_cutoff
@@ -1944,6 +2431,7 @@ class WebRuntime:
         action = payload.get("action")
         client = payload.get("client")
         holder_to_wait = None
+        wait_releases = False
         with self.lock:
             if client is not None:
                 if not isinstance(client, str) or not 1 <= len(client) <= 100:
@@ -2024,7 +2512,8 @@ class WebRuntime:
                 self.session.pause()
                 self.error = None
                 self.message = "Calibration cancelled."
-                return {**res, "calibration": self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)}
+                wait_releases = True
+                result = {**res}
             elif action == "retry":
                 res = self.calibration.retry()
                 already_live = bool(
@@ -2073,6 +2562,8 @@ class WebRuntime:
         if holder_to_wait is not None:
             holder_to_wait["done"].wait(timeout=0.02)
             self.capture_wake.set()
+        if wait_releases:
+            self.camera_lifecycle.wait_pending_releases(timeout_s=min(0.25, self.config.capture_join_seconds))
         with self.lock:
             result["calibration"] = self.calibration.snapshot(self.gate_info, tip_xy=self.tip_xy, tracker_error=self.tracker_error, finger_overlay=self.last_finger_overlay)
             return result
@@ -2185,6 +2676,7 @@ class WebRuntime:
                 tracker_error=self.tracker_error,
                 finger_overlay=self.last_finger_overlay,
             )
+            t_status, t_reason = self._tracking_capability_status_locked(c)
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
                         gate=gate,
                         board_unlocked=True,
@@ -2200,8 +2692,10 @@ class WebRuntime:
                         practice_count=self.practice.saved_count if self.practice else 0,
                         enabled=self.enabled, camera_ready=self.camera_ready, error=self.error,
                         tracker_error=self.tracker_error,
-                        message=self.message, frame_count=self.frame_count, fps=round(self.fps, 1), inference_ms=round(self.detect_ms,1), lock_wait_ms=round(self.wait_ms,1),
+                        message=self.message, frame_count=self.frame_count, fps=round(self.fps, 1), capture_fps=round(self.capture_fps, 1), tracking_fps=round(self.tracking_fps, 1), dropped_frames=int(self.dropped_frames), inference_ms=round(self.detect_ms,1), lock_wait_ms=round(self.wait_ms,1),
                         latency_ms=frame_age_ms if frame_age_ms is not None else (round((self.clock() - self.last_frame) * 1000) if self.last_frame is not None else None),
+                        finger_warning=self.last_finger_warning,
+                        homography_active=getattr(c, "reach_quad", None) is not None,
                         trigger=c.trigger_mode, finger=c.pen_finger, mirror=c.mirror, beta=c.beta,
                         width=c.canvas_width, height=c.canvas_height, strokes=len(self.session.canvas.strokes),
                         can_undo=bool(self.session.canvas.strokes or self.session.canvas.active),
@@ -2213,6 +2707,9 @@ class WebRuntime:
                         finger_overlay=self.last_finger_overlay,
                         pinch_ratio=round(self.last_pinch_ratio, 4) if self.last_pinch_ratio is not None else None,
                         cap_color_target=self.cap_color_target,
+                        tracking_mode=normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND")),
+                        tracking_status=t_status,
+                        tracking_reason=t_reason,
                         studio=self._pipeline_snapshot_locked(),
                         dataset=self.dataset_consent_state(),
                         collect=self.collect.state() if self.collect is not None else None,
@@ -2220,6 +2717,10 @@ class WebRuntime:
                             self._cached_writer_consent_and_sessions_locked(self._writer_id_locked())[1]
                             if self.profile is not None and self._writer_id_locked() else []
                         ),
+                        training_summary={
+                            "last_prediction": self.last_training_prediction,
+                            "unlocked": True,
+                        },
                         cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
@@ -2235,14 +2736,14 @@ class WebRuntime:
             return encoded_image(self.session.canvas.render())
 
     def _open_capture_nonblocking(self, camera: int, epoch: int):
-        # Serialize: wait for any in-flight _opener thread before starting a new one
-        self.camera_lifecycle.wait_for_pending_opener(timeout_s=self.config.capture_join_seconds)
-        holder = {"capture": None, "error": None, "done": threading.Event()}
+        done_ev = threading.Event()
+        holder = {"capture": None, "starting_capture": None, "error": None, "done": done_ev}
         gen = self.camera_lifecycle.source_generation
+        prev_done = self.camera_lifecycle.claim_opener_slot(done_ev)
         def _opener():
             try:
-                with self.camera_lifecycle._lock:
-                    self.camera_lifecycle._opener_threads.append(threading.current_thread())
+                if prev_done is not None and prev_done is not done_ev:
+                    prev_done.wait(timeout=self.config.capture_join_seconds)
                 # Ensure any prior capture hardware release has finished before opening the same device,
                 # completely off the HTTP thread so rapid ON -> OFF -> ON cannot collide or stall HTTP.
                 self.camera_lifecycle.wait_pending_releases(timeout_s=self.config.capture_join_seconds)
@@ -2264,20 +2765,33 @@ class WebRuntime:
                     )
                 else:
                     cap_obj = self.capture_factory(camera)
-                cap_obj.start()
                 with self.lock:
                     if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
                         self.camera_lifecycle.enqueue_release(cap_obj, self.config.capture_join_seconds)
                         return
+                    holder["starting_capture"] = cap_obj
+                cap_obj.start()
+                with self.lock:
+                    holder["starting_capture"] = None
+                    if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
+                        cap_id = id(cap_obj)
+                        if cap_id not in self._queued_release_caps:
+                            self._queued_release_caps.add(cap_id)
+                            self.camera_lifecycle.enqueue_release(cap_obj, self.config.capture_join_seconds)
+                        return
                     holder["capture"] = cap_obj
                     self.active_capture = cap_obj
+                    # Hardware capture initialization (especially rapid stop->start or MSMF open)
+                    # can exceed browser_timeout_ms; refresh contact so _run_capture does not
+                    # immediately disconnect a freshly opened camera before its first frame.
+                    if self.owner is not None:
+                        self.last_contact = self.clock()
             except Exception as exc:
                 holder["error"] = exc
                 self.camera_lifecycle.mark_error(error_payload("CAMERA_OPEN_FAILED", str(exc)), generation=gen)
             finally:
-                with self.camera_lifecycle._lock:
-                    self.camera_lifecycle._opener_threads = [t for t in self.camera_lifecycle._opener_threads if t is not threading.current_thread()]
-                holder["done"].set()
+                self.camera_lifecycle.clear_opener_slot(done_ev)
+                done_ev.set()
                 self.capture_wake.set()
         threading.Thread(target=_opener, daemon=True, name="airwrite-camera-opener").start()
         return holder
@@ -2296,7 +2810,8 @@ class WebRuntime:
                     break
                 with self.lock:
                     self._tick_calibration_watchdogs_locked()
-                    self.check_browser()
+                    if self._open_holder is None or self._open_holder["done"].is_set():
+                        self.check_browser()
                     enabled = self.enabled
                     epoch = self.epoch
                     pre_holder = self._open_holder if self._open_epoch == epoch else None
@@ -2352,6 +2867,8 @@ class WebRuntime:
                     with self.lock:
                         self.tracker = HandTracker(self.config)
                         self.last_frame = None
+                        if self.owner is not None:
+                            self.last_contact = self.clock()
                 err_msg = getattr(capture, "error", None)
                 if err_msg:
                     code = classify_camera_error(err_msg, getattr(capture, "error_code", None))
@@ -2396,6 +2913,8 @@ class WebRuntime:
                     if not self.enabled or self.epoch != epoch:
                         continue
                     with self.raw_lock:
+                        if self.raw_frame is not None and self.raw_seq > self._last_raw_consumed_seq:
+                            self.dropped_frames += 1
                         self.raw_seq += 1
                         self.raw_frame = frame
                         self.raw_timestamp = timestamp
@@ -2406,6 +2925,7 @@ class WebRuntime:
                     self.last_capture_fingerprint = self._capture_fingerprint_locked(capture, frame)
                     if seen_first_frame:
                         self.fps = 1 / max(now - last_frame_clock, np.finfo(float).eps)
+                        self.capture_fps = self.fps
                     seen_first_frame = True
                     last_frame_clock = now
                     self._last_brightness = brightness
@@ -2448,9 +2968,18 @@ class WebRuntime:
                     calibrating = self.calibrating
                     start_mode = getattr(self, "_start_mode", "start")
                     model_path = self.config.model
+                    t_mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
+                    cap_strategy = normalize_cap_strategy(getattr(self.config, "cap_assist_strategy", "CAP_HYBRID"))
+                    is_cap_only = (t_mode == "COLOR_CAP_FINGER" and cap_strategy == "CAP_ONLY" and not calibrating)
+                    cap_target_snap = self.cap_color_target
+                    cap_conf_thresh = float(self.config.cap_conf_threshold)
+                    stale_ms_val = float(self.config.stale_ms)
+                    max_jump_val = float(self.config.max_jump)
+                    ref_fps_val = float(self.config.reference_fps)
+                    lock_rel_val = float(self.config.lock_release_ms)
                 if not enabled:
                     continue
-                if detector is None:
+                if detector is None and not is_cap_only:
                     try:
                         if self.detector_factory is MediaPipeDetector and not Path(model_path).is_file():
                             raise FileNotFoundError(f"Model file not found: {model_path}")
@@ -2474,6 +3003,7 @@ class WebRuntime:
                             elif start_mode in ("start", "camera_start") and self.enabled and self.epoch == epoch:
                                 self._interrupt_practice("tracker_error")
                                 self.enabled = self.camera_ready = self.space_held = False
+                                self._toggle_space_held = False
                                 self.epoch += 1
                                 self._release_capture_locked()
                                 self.session.pause()
@@ -2483,6 +3013,8 @@ class WebRuntime:
                 if last_active_epoch != epoch:
                     if last_active_epoch != -1:
                         self.camera_lifecycle.record_detector_ready(reused=True)
+                    elif is_cap_only:
+                        self.camera_lifecycle.record_detector_ready(reused=False)
                     if hasattr(detector, "reset_gate"):
                         detector.reset_gate()
                     last_active_epoch = epoch
@@ -2508,31 +3040,73 @@ class WebRuntime:
                     continue
                 last_seq = seq
                 # Inference runs outside self.lock and never blocks the capture or preview threads.
-                stale = (self.clock() - timestamp) * 1000 > self.config.stale_ms
+                stale = (self.clock() - timestamp) * 1000 > stale_ms_val
                 inference_start = self.clock()
-                try:
-                    detections = None if stale else detector.detect(frame, timestamp)
-                except Exception as exc:
-                    err = error_payload("TRACKER_INIT_FAILED", str(exc))
-                    with self.lock:
-                        self.tracker_error = err
-                    continue
+                cap_track_res = None
+                cap_info_res = None
+                detections = None
+                if is_cap_only:
+                    now_cap = self.clock()
+                    if stale:
+                        cap_track_res, cap_info_res = self.cap_tracker._invalid(
+                            Reason.STALE, timestamp, now_cap, lock_rel_val, source="none"
+                        )
+                    else:
+                        cap_track_res, cap_info_res = self.cap_tracker.update_cap_only(
+                            frame,
+                            timestamp,
+                            now_cap,
+                            cap_target_snap,
+                            conf_threshold=cap_conf_thresh,
+                            stale_ms=stale_ms_val,
+                            max_jump=max(max_jump_val, 0.35),
+                            reference_fps=ref_fps_val,
+                            lock_release_ms=lock_rel_val,
+                        )
+                else:
+                    try:
+                        detections = None if stale else detector.detect(frame, timestamp)
+                    except Exception as exc:
+                        err = error_payload("TRACKER_INIT_FAILED", str(exc))
+                        with self.lock:
+                            self.tracker_error = err
+                        continue
                 inference_done = self.clock()
                 brightness = self._last_brightness
                 with self.lock:
                     if not self.enabled or self.epoch != epoch:
                         continue
                     now = self.clock()
+                    self._last_raw_consumed_seq = seq
+                    if stale:
+                        self.dropped_frames += 1
+                    if self._last_infer_done_t is not None and now > self._last_infer_done_t:
+                        inst_tfps = 1.0 / max(now - self._last_infer_done_t, 1e-4)
+                        self.tracking_fps = inst_tfps if self.tracking_fps <= 0 else (0.7 * self.tracking_fps + 0.3 * inst_tfps)
+                    self._last_infer_done_t = now
                     self.detect_ms = (inference_done - inference_start) * 1000
                     self.wait_ms = (now - inference_done) * 1000
-                    track = (self.tracker.invalid(Reason.STALE, timestamp, now) if detections is None
-                             else self.tracker.update(detections, timestamp, now))
+                    if is_cap_only:
+                        if cap_track_res is not None:
+                            track = cap_track_res
+                        else:
+                            track, cap_info_res = self.cap_tracker._invalid(
+                                Reason.STALE, timestamp, now, lock_rel_val, source="none"
+                            )
+                    else:
+                        track = (self.tracker.invalid(Reason.STALE, timestamp, now) if detections is None
+                                 else self.tracker.update(detections, timestamp, now))
                     self.reason = track.reason
                     if self.calibrating:
                         self.calibration.on_track(track, brightness=brightness)
                         if self.calibration.state in (CalState.RUNNING, CalState.PAUSED, CalState.COMPLETE):
                             self.message = self.calibration.wizard.message
-                    self._observe_track(track, frame_age_ms=max(0.0, (now - timestamp) * 1000.0), raw_frame=frame)
+                    self._observe_track(
+                        track,
+                        frame_age_ms=max(0.0, (now - timestamp) * 1000.0),
+                        raw_frame=frame,
+                        precomputed_cap=cap_info_res if is_cap_only else None,
+                    )
         finally:
             if detector is not None:
                 detector.close()
@@ -2559,6 +3133,9 @@ ROUTE_GROUPS = {
         "/airwrite/studio_ui.js",
         "/collect_studio_ui.js",
         "/airwrite/collect_studio_ui.js",
+        "/training_studio_ui.js",
+        "/airwrite/training_studio_ui.js",
+        "/api/training/state",
     },
     "B": {
         "/api/preview.jpg",
@@ -2584,7 +3161,7 @@ COMMAND_GROUPS = {
     "B": {
         "camera_start", "camera_stop", "stop", "pause",
         "apply_calibration", "save_calibration",
-        "studio_settings", "cap_pick_color", "detect_pointing_finger"
+        "studio_settings", "cap_pick_color", "cap_calibrate", "detect_pointing_finger"
     },
     "C": {
         "space", "clear", "undo", "redo", "save",
@@ -2696,6 +3273,11 @@ def make_server(runtime: WebRuntime, port: int):
             if route in ("/collect_studio_ui.js", "/airwrite/collect_studio_ui.js"):
                 js_file = Path(__file__).resolve().parent / "collect_studio_ui.js"
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route in ("/training_studio_ui.js", "/airwrite/training_studio_ui.js"):
+                js_file = Path(__file__).resolve().parent / "training_studio_ui.js"
+                return self.reply(200, js_file.read_bytes(), "application/javascript")
+            if route == "/api/training/state":
+                return self.reply(200, runtime.training_state())
             if route in ("/wizard.css", "/airwrite/wizard.css"):
                 css_file = Path(__file__).resolve().parent / "wizard.css"
                 return self.reply(200, css_file.read_bytes(), "text/css")
@@ -2789,6 +3371,39 @@ def make_server(runtime: WebRuntime, port: int):
                     return self.reply(400, {"ok": False, **err, "error": detail or err["hint"]})
 
             # Group C POST routes (Unlocked by default)
+            if route.startswith("/api/training/"):
+                op = route.split("/api/training/", 1)[1]
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 <= length <= 65536:
+                        raise ValueError("INVALID_STATE: Invalid request size")
+                    payload = json.loads(self.rfile.read(length)) if length > 0 else {}
+                    if not isinstance(payload, dict):
+                        raise ValueError("INVALID_STATE: A JSON object is required")
+                    return self.reply(200, runtime.training_command(op, payload))
+                except KeyError as exc:
+                    return self.reply(404, {"ok": False, "error": str(exc)})
+                except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+                    code, detail = extract_error_code(exc, default_code="INVALID_STATE")
+                    err = error_payload(code, detail)
+                    return self.reply(400, {"ok": False, **err, "error": detail or err["hint"]})
+
+            if route == "/api/process_frame":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 1500000:
+                        raise ValueError("INVALID_STATE: Invalid frame payload size")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("INVALID_STATE: A JSON object is required")
+                    return self.reply(200, runtime.process_browser_frame(payload))
+                except PermissionError as exc:
+                    return self.reply(409, {"ok": False, "error": str(exc)})
+                except (ValueError, TypeError, KeyError, FileNotFoundError, json.JSONDecodeError, OSError) as exc:
+                    code, detail = extract_error_code(exc, default_code="INVALID_STATE")
+                    err = error_payload(code, detail)
+                    return self.reply(400, {"ok": False, **err, "error": detail or err["hint"]})
+
             if route in ("/api/diagram", "/api/recognize"):
                 gate = runtime.gate_info
                 return self.reply(200, {"ok": True, "state": gate["state"], "board_unlocked": True})
@@ -2854,7 +3469,7 @@ def serve(config: Config, port: int, open_browser=False) -> int:
         return 1
     runtime.start()
     url = f"http://localhost:{server.server_port}"
-    print(f"Airwrite ready at {url} â€” camera starts from the page. Ctrl+C stops the server.", flush=True)
+    print(f"Airwrite ready at {url} -- camera starts from the page. Ctrl+C stops the server.", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

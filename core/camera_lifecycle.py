@@ -92,7 +92,7 @@ class CameraLifecycleManager:
         self._release_queue: queue.Queue[tuple[Any, float] | None] = queue.Queue()
         self._reaper_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._opener_threads: list[threading.Thread] = []
+        self._active_opener_done: threading.Event | None = None
 
     def ensure_reaper(self) -> None:
         """Start the daemon release reaper if not yet started."""
@@ -142,14 +142,18 @@ class CameraLifecycleManager:
             except Exception:
                 pass
 
-    def wait_for_pending_opener(self, timeout_s: float = 2.0) -> bool:
-        """Wait for any in-flight _opener thread to complete before starting a new open."""
+    def claim_opener_slot(self, done_event: threading.Event) -> threading.Event | None:
+        """Atomically register an opener completion event and return the previous opener event."""
         with self._lock:
-            for t in getattr(self, "_opener_threads", []):
-                if t.is_alive():
-                    t.join(timeout=timeout_s)
-            self._opener_threads = [t for t in getattr(self, "_opener_threads", []) if t.is_alive()]
-            return True
+            prev = self._active_opener_done
+            self._active_opener_done = done_event
+            return prev
+
+    def clear_opener_slot(self, done_event: threading.Event) -> None:
+        """Release active opener slot if it still points to done_event."""
+        with self._lock:
+            if self._active_opener_done is done_event:
+                self._active_opener_done = None
 
     def enqueue_release(self, cap: Any, timeout_s: float = 1.0) -> None:
         """Schedule background capture cleanup so callers return immediately."""

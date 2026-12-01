@@ -8,6 +8,7 @@ import random
 from typing import Any
 
 from core.dataset.config import DatasetConfig, load_dataset_config
+from core.dataset.prompts import TARGET_PRESET_CATALOGUES
 from core.dataset.schema import LabelType
 from core.dataset.wordlist import WordListBundle, load_word_list
 from core.practice_curriculum import LETTER_EXERCISES
@@ -194,14 +195,93 @@ def build_session_plan(
 ) -> CollectionProtocolPlan:
     """Build a deterministic, seeded, counterbalanced prompt plan from data files."""
     cfg = config.validate() if config is not None else load_dataset_config()
+    pid = protocol_id.upper()
+    if pid in TARGET_PRESET_CATALOGUES:
+        entry = TARGET_PRESET_CATALOGUES[pid]
+        chars = list(entry["targets"])
+        prompts_list: list[ProtocolPrompt] = []
+        for idx, ch in enumerate(chars, start=1):
+            guides = LETTER_EXERCISES.get(ch.lower(), ())
+            if "a" <= ch <= "z" or "A" <= ch <= "Z":
+                lt = LabelType.LETTER.value
+            elif "0" <= ch <= "9":
+                lt = LabelType.DIGIT.value
+            else:
+                lt = LabelType.PUNCT.value
+            prompts_list.append(
+                ProtocolPrompt(
+                    prompt_id=f"{pid}:{idx:03d}:{ch}",
+                    task_id=pid,
+                    target_text=ch,
+                    label_type=lt,
+                    repetition=1,
+                    style="isolated",
+                    instruction=f"Write {lt.lower()} '{ch}' cleanly at your natural pace",
+                    guide_strokes=tuple(tuple(tuple(pt) for pt in g.points) for g in guides),
+                    distance_tag=distance_tag,
+                    lighting_tag=lighting_tag,
+                )
+            )
+        return CollectionProtocolPlan(
+            protocol_id=pid,
+            seed=int(seed),
+            session_index=int(session_index),
+            description=str(entry["label"]),
+            prompts=tuple(prompts_list),
+            rest_rules={"use_config_block_length": True, "use_config_rest_seconds": True},
+            step9d_reused=False,
+            word_list_license="not applicable (character set)",
+        )
+
     spec = load_protocols_spec(protocols_path)
     protocols = spec["protocols"]
-    pid = protocol_id.upper()
+    wb = word_bundle if word_bundle is not None else load_word_list(word_list_path)
+    if pid == "WORDS":
+        rng_w = random.Random(int(seed) + 100003 * int(session_index))
+        wpool = list(wb.words)
+        rng_w.shuffle(wpool)
+        chosen = wpool[:20]
+        return CollectionProtocolPlan(
+            protocol_id="WORDS",
+            seed=int(seed),
+            session_index=int(session_index),
+            description="20-word collection set",
+            prompts=tuple(
+                ProtocolPrompt(
+                    prompt_id=f"WORDS:{i:03d}:{w}",
+                    task_id="WORDS",
+                    target_text=w,
+                    label_type=LabelType.WORD.value,
+                    repetition=1,
+                    style="lifted",
+                    instruction=f"Write the word '{w}' cleanly.",
+                    distance_tag=distance_tag,
+                    lighting_tag=lighting_tag,
+                )
+                for i, w in enumerate(chosen, start=1)
+            ),
+            rest_rules={"use_config_block_length": True, "use_config_rest_seconds": True},
+            step9d_reused=False,
+            word_list_license=getattr(wb, "license_status", "not verified"),
+        )
+    if pid == "TRANSIT_DRILLS":
+        drills = _build_t6_drills(spec)
+        return CollectionProtocolPlan(
+            protocol_id="TRANSIT_DRILLS",
+            seed=int(seed),
+            session_index=int(session_index),
+            description="Transit & pen-lift drills",
+            prompts=tuple(drills),
+            rest_rules={"use_config_block_length": True, "use_config_rest_seconds": True},
+            step9d_reused=step9d_drills_available(),
+            word_list_license="not applicable (transit drills)",
+        )
     if pid not in protocols:
-        raise ValueError(f"Unknown protocol {protocol_id!r}; available: {sorted(protocols)}")
+        raise ValueError(
+            f"Unknown protocol {protocol_id!r}; available: {sorted({*protocols, *TARGET_PRESET_CATALOGUES, 'WORDS', 'TRANSIT_DRILLS'})}"
+        )
 
     pdef = protocols[pid]
-    wb = word_bundle if word_bundle is not None else load_word_list(word_list_path)
     rng = random.Random(int(seed) + 100003 * int(session_index))
 
     # Build seeded session word permutation so each session picks different word windows

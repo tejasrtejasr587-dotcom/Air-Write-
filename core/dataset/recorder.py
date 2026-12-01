@@ -12,10 +12,12 @@ from uuid import uuid4
 
 import numpy as np
 
-from airwrite.config import Config
+from airwrite.config import Config, normalize_tracking_mode
+from airwrite.filters import map_reach
 from airwrite.pen_controller import PenController, PinchTrigger
 from airwrite.tracker import Detection, Reason, TrackResult
 from core.dataset.config import DatasetConfig, load_dataset_config
+from core.dataset.prompts import build_character_coverage
 from core.dataset.protocol import CollectionProtocolPlan, ProtocolPrompt, build_session_plan
 from core.dataset.qc import FINGER_LANDMARK_MAP
 from core.dataset.schema import (
@@ -36,6 +38,7 @@ from core.dataset.schema import (
     TriggerType,
 )
 from core.dataset.storage import DatasetStorage
+from core.dataset.stroke_cleaner import StrokeCleanerConfig, clean_strokes
 from core.practice_curriculum import LETTER_EXERCISES
 
 DEFAULT_ANCHOR_CORNERS: tuple[tuple[float, float], ...] = (
@@ -71,6 +74,10 @@ class PreRollRingBuffer:
         self.invalid_reason: list[str] = [""] * cap
         self.trigger_signal = np.zeros(cap, dtype=np.float32)
         self.pen_state: list[str] = ["TRANSIT"] * cap
+        self.tracking_mode: list[str] = ["LOCKED_HAND"] * cap
+        self.tracking_source: list[str] = ["mediapipe"] * cap
+        self.raw_2d_xy: list[tuple[float, float] | None] = [None] * cap
+        self.display_2d_xy: list[tuple[float, float] | None] = [None] * cap
 
     @property
     def count(self) -> int:
@@ -100,6 +107,10 @@ class PreRollRingBuffer:
         invalid_reason: str,
         trigger_signal: float,
         pen_state: str,
+        tracking_mode: str = "LOCKED_HAND",
+        tracking_source: str = "mediapipe",
+        raw_2d_xy: tuple[float, float] | None = None,
+        display_2d_xy: tuple[float, float] | None = None,
     ) -> None:
         if self._count < self.capacity:
             idx = (self._head + self._count) % self.capacity
@@ -131,6 +142,10 @@ class PreRollRingBuffer:
         self.invalid_reason[idx] = invalid_reason
         self.trigger_signal[idx] = float(trigger_signal)
         self.pen_state[idx] = pen_state
+        self.tracking_mode[idx] = str(tracking_mode or "LOCKED_HAND")
+        self.tracking_source[idx] = str(tracking_source or "mediapipe")
+        self.raw_2d_xy[idx] = raw_2d_xy
+        self.display_2d_xy[idx] = display_2d_xy
 
     def drain_since(self, min_t: float) -> list[dict[str, Any]]:
         """Drain buffered frames with t >= min_t in chronological order and clear ring."""
@@ -159,6 +174,10 @@ class PreRollRingBuffer:
                 "invalid_reason": self.invalid_reason[idx],
                 "trigger_signal": float(self.trigger_signal[idx]),
                 "pen_state": self.pen_state[idx],
+                "tracking_mode": self.tracking_mode[idx],
+                "tracking_source": self.tracking_source[idx],
+                "raw_2d_xy": self.raw_2d_xy[idx],
+                "display_2d_xy": self.display_2d_xy[idx],
             })
         self.dropped_frames += skipped
         self._head = 0
@@ -252,6 +271,8 @@ class DatasetRecorder:
         guide_mode: str | None = None,
         variation_nudge: bool | None = None,
         pipeline_snapshot: dict[str, Any] | None = None,
+        initial_target_counts: dict[str, int] | None = None,
+        cleaner_config: StrokeCleanerConfig | None = None,
     ):
         self.storage = storage
         self.config = (config if config is not None else storage.config).validate()
@@ -311,6 +332,8 @@ class DatasetRecorder:
             self.guide_mode = "ghost"
         self.variation_nudge = bool(self.config.variation_nudge if variation_nudge is None else variation_nudge)
         self.pipeline_snapshot = dict(pipeline_snapshot) if pipeline_snapshot is not None else None
+        self.cleaner_config = cleaner_config or StrokeCleanerConfig()
+        self._last_sample_clean: dict[str, Any] | None = None
 
         self.trigger_type = self.config.trigger
         self.pen_state_quality = (
@@ -344,6 +367,10 @@ class DatasetRecorder:
         self._invalid_reason: list[str] = []
         self._trigger_signal: list[float] = []
         self._pen_state: list[str] = []
+        self._tracking_mode_frame: list[str] = []
+        self._tracking_source: list[str] = []
+        self._raw_2d_xy: list[tuple[float, float] | None] = []
+        self._display_2d_xy: list[tuple[float, float] | None] = []
 
         self._events: list[DatasetEvent] = []
         self._samples: list[DatasetSample] = []
@@ -357,6 +384,12 @@ class DatasetRecorder:
         self._sample_counter = 0
         self._current_target_count = 0
         self._target_counts: dict[str, int] = {}
+        self._initial_target_counts: dict[str, int] = (
+            dict(initial_target_counts)
+            if initial_target_counts is not None
+            else dict(self.storage.writer_target_counts(self.writer_id, exclude_session_id=self.session_id))
+        )
+        self._has_custom_prompts = False
         self._filmstrip_cache: dict[str, list[list[list[float]]]] = {}
         self._toggle_space_ink = False
         self._clock_offset = 0.0
@@ -444,8 +477,6 @@ class DatasetRecorder:
             variation_nudge=bool(rstate.get("variation_nudge", storage.config.variation_nudge)),
             anchor_hold_seconds=float(rstate.get("anchor_hold_seconds", storage.config.anchor_hold_seconds)),
             consent_version=meta.consent.version,
-            custom_target=str(rstate.get("custom_target", "")),
-            custom_targets=list(rstate.get("custom_targets", [])),
         ).validate()
         plan = build_session_plan(
             meta.protocol_id,
@@ -505,6 +536,17 @@ class DatasetRecorder:
         rec._invalid_reason = [str(x) for x in sess.invalid_reason]
         rec._trigger_signal = [float(x) for x in sess.trigger_signal]
         rec._pen_state = [str(x) for x in sess.pen_state]
+        default_mode = normalize_tracking_mode(getattr(resolved_acfg, "tracking_mode", "LOCKED_HAND"))
+        rec._tracking_mode_frame = (
+            [str(x) for x in sess.tracking_mode_frame]
+            if sess.tracking_mode_frame is not None else [default_mode] * n
+        )
+        rec._tracking_source = (
+            [str(x) for x in sess.tracking_source]
+            if sess.tracking_source is not None else ["mediapipe"] * n
+        )
+        rec._raw_2d_xy = [None] * n
+        rec._display_2d_xy = [None] * n
         rec._events = list(sess.events)
         rec._samples = list(sess.samples)
         for smp in rec._samples:
@@ -514,8 +556,41 @@ class DatasetRecorder:
         rec._blocks = [b for b in meta.blocks if b.block_id != rec._block_id]
         rec._calibration_anchor = sess.calibration_anchor
         rec._calibration_anchor_id = meta.calibration_anchor_id
+        custom_prompts_raw = rstate.get("custom_prompts")
+        if isinstance(custom_prompts_raw, list) and custom_prompts_raw:
+            restored_prompts: list[ProtocolPrompt] = []
+            for p_raw in custom_prompts_raw:
+                if not isinstance(p_raw, dict):
+                    continue
+                raw_guides = p_raw.get("guide_strokes") or ()
+                guides = tuple(
+                    tuple((float(pt[0]), float(pt[1])) for pt in st)
+                    for st in raw_guides
+                )
+                restored_prompts.append(ProtocolPrompt(
+                    prompt_id=str(p_raw["prompt_id"]),
+                    task_id=str(p_raw.get("task_id", "CUSTOM")),
+                    target_text=str(p_raw["target_text"]),
+                    label_type=str(p_raw["label_type"]),
+                    repetition=int(p_raw.get("repetition", 1)),
+                    style=str(p_raw.get("style", "custom")),
+                    instruction=str(p_raw.get("instruction", "")),
+                    guide_strokes=guides,
+                    drill_kind=p_raw.get("drill_kind"),
+                    speed_tag=str(p_raw.get("speed_tag", "normal")),
+                    size_tag=str(p_raw.get("size_tag", "normal")),
+                    distance_tag=str(p_raw.get("distance_tag", meta.distance_tag)),
+                    lighting_tag=str(p_raw.get("lighting_tag", meta.lighting_tag)),
+                ))
+            if restored_prompts:
+                rec._prompts = restored_prompts
+                rec._has_custom_prompts = True
+
         rec._sample_counter = int(rstate.get("sample_counter", len(rec._samples)))
         rec._prompt_index = min(int(rstate.get("prompt_index", len(rec._samples))), len(rec._prompts))
+        if rec._prompt_index < len(rec._prompts):
+            cur_txt = rec._prompts[rec._prompt_index].target_text
+            rec._current_target_count = rec._target_counts.get(cur_txt, 0)
         rec._block_start_frame = int(rstate.get("block_start_frame", n))
         # Preserve original block start time if resumed inside same block, else fallback
         prev_blk = next((b for b in meta.blocks if b.block_id == rec._block_id), None)
@@ -578,6 +653,11 @@ class DatasetRecorder:
             }
         return self._compute_quality_slice_locked(self._sample_start_frame, len(self._t))
 
+    def _active_pen_tip_index(self) -> int:
+        if getattr(self.app_config, "track_selected_finger", False):
+            return self.app_config.fingers.get(self.app_config.pen_finger, self.app_config.index_tip)
+        return self.app_config.index_tip
+
     def _compute_quality_slice_locked(self, s0: int, s1: int) -> dict[str, Any]:
         n = max(0, s1 - s0)
         if n == 0:
@@ -616,11 +696,7 @@ class DatasetRecorder:
         else:
             meas_fps = None
 
-        pen_idx = (
-            self.app_config.fingers.get(self.app_config.pen_finger, self.app_config.index_tip)
-            if getattr(self.app_config, "track_selected_finger", False)
-            else self.app_config.index_tip
-        )
+        pen_idx = self._active_pen_tip_index()
         valid_xy_list = [
             self._landmarks_raw[i][pen_idx, :2]
             for i in range(s0, s1)
@@ -654,15 +730,26 @@ class DatasetRecorder:
         cached = self._filmstrip_cache.get(smp.sample_id)
         if cached is not None:
             return cached
-        tip_idx = self.app_config.fingers.get(self.app_config.pen_finger, self.app_config.index_tip)
+        tip_idx = self._active_pen_tip_index()
         strokes: list[list[list[float]]] = []
         cur: list[list[float]] = []
         for idx in range(smp.start_frame, min(smp.end_frame, len(self._landmarks_raw))):
             valid = bool(self._tracking_valid[idx])
             is_ink = (self._pen_state[idx] == PenStateLabel.INK.value)
-            pt = self._landmarks_raw[idx][tip_idx, :2]
-            if valid and is_ink and np.isfinite(pt).all():
-                cur.append([round(float(pt[0]), 4), round(float(pt[1]), 4)])
+            if valid and is_ink:
+                pt = self._landmarks_raw[idx][tip_idx, :2]
+                if np.isfinite(pt).all():
+                    cur.append([round(float(pt[0]), 4), round(float(pt[1]), 4)])
+                elif idx < len(self._cap_xy):
+                    cxy = self._cap_xy[idx]
+                    if math.isfinite(cxy[0]) and math.isfinite(cxy[1]):
+                        cur.append([round(float(cxy[0]), 4), round(float(cxy[1]), 4)])
+                    elif cur:
+                        strokes.append(self._decimate_polyline(cur, max_pts=32))
+                        cur = []
+                elif cur:
+                    strokes.append(self._decimate_polyline(cur, max_pts=32))
+                    cur = []
             elif cur:
                 strokes.append(self._decimate_polyline(cur, max_pts=32))
                 cur = []
@@ -702,6 +789,10 @@ class DatasetRecorder:
                 "guide_mode": smp.guide_mode,
                 "condition_tags": dict(smp.condition_tags),
                 "strokes": self._filmstrip_strokes_for_sample_locked(smp),
+                "raw_strokes": smp.raw_strokes,
+                "cleaned_strokes": smp.cleaned_strokes,
+                "removed_segments": smp.removed_segments,
+                "attempt_index": int(getattr(smp, "attempt_index", 1)),
             })
         return items
 
@@ -791,6 +882,7 @@ class DatasetRecorder:
                     self._saw_ink_in_sample = False
                     self._idle_since_t = None
                     self._phase = RecorderPhase.PROMPT_READY
+            self._has_custom_prompts = True
             self._current_target_count = sum(
                 1 for s in self._samples if s.target_text == clean and not s.discarded
             )
@@ -857,6 +949,7 @@ class DatasetRecorder:
                 self._idle_since_t = None
                 self._phase = RecorderPhase.PROMPT_READY
             first_txt = cleaned[0][:80]
+            self._has_custom_prompts = True
             self._current_target_count = sum(
                 1 for s in self._samples if s.target_text == first_txt and not s.discarded
             )
@@ -971,6 +1064,9 @@ class DatasetRecorder:
                 if self._rest_anchor_t is not None
                 else (self._seconds_since_rest[-1] if self._seconds_since_rest else 0.0)
             )
+            cum_counts = dict(self._initial_target_counts)
+            for tgt_k, tgt_v in self._target_counts.items():
+                cum_counts[tgt_k] = cum_counts.get(tgt_k, 0) + int(tgt_v)
             return {
                 "active": self._phase != RecorderPhase.COMPLETED,
                 "phase": self._phase.value,
@@ -994,7 +1090,11 @@ class DatasetRecorder:
                 "stay_on_target": self.stay_on_target,
                 "target_reps": self.target_reps,
                 "current_target_count": self._target_counts.get(tgt_text, 0) if tgt_text else 0,
+                "cumulative_target_count": cum_counts.get(tgt_text, 0) if tgt_text else 0,
                 "counts_by_target": dict(self._target_counts),
+                "cumulative_counts_by_target": cum_counts,
+                "coverage": build_character_coverage(cum_counts),
+                "last_sample_clean": dict(self._last_sample_clean) if self._last_sample_clean else None,
                 "guide_mode": self.guide_mode,
                 "variation_nudge": self.variation_nudge,
                 "current_condition_tags": {
@@ -1038,6 +1138,41 @@ class DatasetRecorder:
                 "max_observe_ms": round(self.max_observe_ms, 3),
             }
 
+    def latest_sample_slices(self) -> dict[str, Any] | None:
+        """Return lightweight arrays + 2D strokes for the latest active or finalized sample."""
+        with self._lock:
+            if self._phase == RecorderPhase.RECORDING and self._sample_start_frame is not None:
+                s0, s1 = self._sample_start_frame, len(self._t)
+                raw_strokes: list[list[list[float]]] = []
+                cur: list[list[float]] = []
+                for idx in range(s0, s1):
+                    if self._pen_state[idx] == PenStateLabel.INK.value and self._tracking_valid[idx]:
+                        pt = self._raw_2d_xy[idx] if idx < len(self._raw_2d_xy) else None
+                        if pt is not None:
+                            cur.append([float(pt[0]), float(pt[1])])
+                    elif cur:
+                        raw_strokes.append(cur)
+                        cur = []
+                if cur:
+                    raw_strokes.append(cur)
+            elif self._samples:
+                last = self._samples[-1]
+                s0, s1 = last.start_frame, min(last.end_frame, len(self._t))
+                raw_strokes = list(last.raw_strokes or [])
+            else:
+                return None
+
+            if s1 <= s0:
+                return None
+            return {
+                "landmarks": np.stack(self._landmarks_raw[s0:s1], axis=0),
+                "tracking_valid": np.asarray(self._tracking_valid[s0:s1], dtype=np.bool_),
+                "pen_state": np.asarray(self._pen_state[s0:s1], dtype="U8"),
+                "cap_xy": np.asarray(self._cap_xy[s0:s1], dtype=np.float32) if self._saw_cap else None,
+                "finger": str(self.app_config.pen_finger),
+                "raw_strokes": raw_strokes,
+            }
+
     def _commit_frame_locked(
         self,
         *,
@@ -1056,6 +1191,10 @@ class DatasetRecorder:
         invalid_reason: str,
         trigger_signal: float,
         pen_state: str,
+        tracking_mode: str = "LOCKED_HAND",
+        tracking_source: str = "mediapipe",
+        raw_2d_xy: tuple[float, float] | None = None,
+        display_2d_xy: tuple[float, float] | None = None,
     ) -> int:
         idx = len(self._t)
         self._t.append(float(t))
@@ -1079,6 +1218,10 @@ class DatasetRecorder:
         self._invalid_reason.append(invalid_reason)
         self._trigger_signal.append(float(trigger_signal))
         self._pen_state.append(pen_state)
+        self._tracking_mode_frame.append(str(tracking_mode or "LOCKED_HAND"))
+        self._tracking_source.append(str(tracking_source or "mediapipe"))
+        self._raw_2d_xy.append(raw_2d_xy)
+        self._display_2d_xy.append(display_2d_xy)
         return idx
 
     def _flush_preroll_to_active_locked(self, current_t: float) -> int:
@@ -1102,6 +1245,8 @@ class DatasetRecorder:
         cap_conf: float | None = None,
         toggle_active_override: bool | None = None,
         return_state: bool = True,
+        raw_2d_xy: tuple[float, float] | None = None,
+        display_2d_xy: tuple[float, float] | None = None,
     ) -> dict[str, Any] | None:
         t0_perf = time.perf_counter()
         with self._lock:
@@ -1136,11 +1281,11 @@ class DatasetRecorder:
                 hand_str = str(detection.handedness or "")
                 conf = float(detection.confidence) if math.isfinite(detection.confidence) else 0.0
             elif valid and track.point_xy is not None:
-                # Reconstruct tip if caller only supplied TrackResult without Detection
+                # Reconstruct tip if caller only supplied TrackResult without Detection (e.g. CAP_ONLY)
                 pen_idx = self.app_config.fingers.get(self.app_config.pen_finger, self.app_config.index_tip)
                 lm[pen_idx, :2] = np.asarray(track.point_xy, dtype=np.float32)
                 lm[pen_idx, 2] = 0.0
-                hand_str = self.hand
+                hand_str = self.hand if self.hand in ("Left", "Right") else ""
                 conf = 1.0
 
             if measured_fps is not None and math.isfinite(measured_fps) and measured_fps > 0:
@@ -1190,8 +1335,23 @@ class DatasetRecorder:
             ):
                 self._rest_due = True
 
-            cap_pair = (float(cap_xy[0]), float(cap_xy[1])) if cap_xy is not None else None
-            cap_conf_val = float(cap_conf) if (cap_conf is not None and math.isfinite(float(cap_conf))) else 0.0
+            eff_cap_xy = cap_xy if cap_xy is not None else getattr(track, "cap_xy", None)
+            eff_cap_conf = cap_conf if cap_conf is not None else (getattr(track, "cap_conf", None) if eff_cap_xy is not None else None)
+            cap_pair = (float(eff_cap_xy[0]), float(eff_cap_xy[1])) if eff_cap_xy is not None else None
+            cap_conf_val = float(eff_cap_conf) if (eff_cap_conf is not None and math.isfinite(float(eff_cap_conf))) else 0.0
+            frame_mode = normalize_tracking_mode(getattr(track, "tracking_mode", None) or getattr(self.app_config, "tracking_mode", "LOCKED_HAND"))
+            frame_src = str(getattr(track, "tracking_source", None) or ("cap" if cap_pair is not None else "mediapipe"))
+            if raw_2d_xy is not None:
+                eff_raw_2d = (round(float(raw_2d_xy[0]), 2), round(float(raw_2d_xy[1]), 2))
+            elif valid and track.point_xy is not None and math.isfinite(track.point_xy[0]) and math.isfinite(track.point_xy[1]):
+                mx, my = map_reach(track.point_xy, self.app_config)
+                eff_raw_2d = (round(float(mx), 2), round(float(my), 2))
+            else:
+                eff_raw_2d = None
+            eff_disp_2d = (
+                (round(float(display_2d_xy[0]), 2), round(float(display_2d_xy[1]), 2))
+                if display_2d_xy is not None else eff_raw_2d
+            )
             row_kwargs = dict(
                 t=t,
                 frame_age_ms=float(frame_age_ms),
@@ -1208,6 +1368,10 @@ class DatasetRecorder:
                 invalid_reason=track.reason.value,
                 trigger_signal=trig_sig,
                 pen_state=pen_lbl,
+                tracking_mode=frame_mode,
+                tracking_source=frame_src,
+                raw_2d_xy=eff_raw_2d if is_ink else None,
+                display_2d_xy=eff_disp_2d if is_ink else None,
             )
 
             # Phase state machine + active-segment gating (never bloat idle/rest to disk)
@@ -1413,6 +1577,46 @@ class DatasetRecorder:
             "variation_nudge": bool(self.variation_nudge),
         }
         ink_labels = list(self._pen_state[s0:s1])
+        strokes_2d: list[dict[str, Any]] = []
+        raw_strokes_2d: list[list[list[float]]] = []
+        raw_stroke_times: list[list[float]] = []
+        cur_raw: list[list[float]] = []
+        cur_disp: list[list[float]] = []
+        cur_times: list[float] = []
+        for idx in range(s0, min(s1, len(self._pen_state))):
+            is_ink_f = (self._pen_state[idx] == PenStateLabel.INK.value) and bool(self._tracking_valid[idx])
+            rpt = self._raw_2d_xy[idx] if idx < len(self._raw_2d_xy) else None
+            dpt = self._display_2d_xy[idx] if idx < len(self._display_2d_xy) else None
+            if is_ink_f and (rpt is not None or dpt is not None):
+                pt_r = [float((rpt or dpt)[0]), float((rpt or dpt)[1])]
+                pt_d = [float((dpt or rpt)[0]), float((dpt or rpt)[1])]
+                cur_raw.append(pt_r)
+                cur_disp.append(pt_d)
+                cur_times.append(float(self._t[idx]))
+            elif cur_raw:
+                strokes_2d.append({"raw_points": cur_raw, "display_points": cur_disp})
+                raw_strokes_2d.append(cur_raw)
+                raw_stroke_times.append(cur_times)
+                cur_raw, cur_disp, cur_times = [], [], []
+        if cur_raw:
+            strokes_2d.append({"raw_points": cur_raw, "display_points": cur_disp})
+            raw_strokes_2d.append(cur_raw)
+            raw_stroke_times.append(cur_times)
+
+        clean_res = clean_strokes(
+            raw_strokes_2d,
+            timestamps=raw_stroke_times if raw_stroke_times else None,
+            config=self.cleaner_config,
+        ) if raw_strokes_2d else None
+        if clean_res is not None:
+            self._last_sample_clean = {"sample_id": self._sample_id, **clean_res}
+
+        attempt_idx = (
+            int(self._initial_target_counts.get(prompt.target_text, 0))
+            + int(self._target_counts.get(prompt.target_text, 0))
+            + 1
+        )
+        active_t_mode = normalize_tracking_mode(getattr(self.app_config, "tracking_mode", "LOCKED_HAND"))
         smp = DatasetSample(
             sample_id=self._sample_id,
             target_text=prompt.target_text,
@@ -1431,6 +1635,14 @@ class DatasetRecorder:
             data_origin=self.data_origin,
             guide_mode=self.guide_mode,
             condition_tags=cond_tags,
+            attempt_index=attempt_idx,
+            tracking_mode=active_t_mode,
+            finger=str(self.app_config.pen_finger),
+            strokes_2d=strokes_2d or None,
+            raw_strokes=clean_res["raw_strokes"] if clean_res is not None else None,
+            cleaned_strokes=clean_res["cleaned_strokes"] if clean_res is not None else None,
+            removed_segments=clean_res["removed_segments"] if clean_res is not None else None,
+            verified_text=prompt.target_text,
         )
         self._samples.append(smp)
         if not discarded:
@@ -1749,8 +1961,7 @@ class DatasetRecorder:
                 "target_reps": self.target_reps,
                 "variation_nudge": self.variation_nudge,
                 "idle_frames_dropped": self._preroll_ring.dropped_frames,
-                "custom_target": self.custom_target if hasattr(self, 'custom_target') else "",
-                "custom_targets": self.custom_targets if hasattr(self, 'custom_targets') else [],
+                "custom_prompts": [p.to_dict() for p in self._prompts] if self._has_custom_prompts else None,
             }
             if self.pipeline_snapshot is not None:
                 fc["pipeline_snapshot"] = dict(self.pipeline_snapshot)
@@ -1815,6 +2026,14 @@ class DatasetRecorder:
                 calibration_anchor=self._calibration_anchor,
                 cap_xy=cap_xy_arr,
                 cap_conf=cap_conf_arr,
+                tracking_mode_frame=(
+                    np.asarray(self._tracking_mode_frame, dtype="U20")
+                    if len(self._tracking_mode_frame) == n else None
+                ),
+                tracking_source=(
+                    np.asarray(self._tracking_source, dtype="U20")
+                    if len(self._tracking_source) == n else None
+                ),
             )
 
     def _writer_loop(self) -> None:

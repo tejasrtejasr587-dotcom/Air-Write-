@@ -425,6 +425,8 @@ class CalibrationStateMachine:
                 "sample_count": len(self.wizard.samples),
                 "trace_count": int(self.wizard.trace_count),
                 "reach_box": list(tuned.reach_box),
+                "reach_quad": [list(pt) for pt in self.wizard.reach_quad] if self.wizard.reach_quad is not None else None,
+                "baseline_palm_scale": float(self.palm_scale),
                 "min_cutoff": float(tuned.min_cutoff),
                 "beta": float(tuned.beta),
                 "d_cutoff": float(tuned.d_cutoff),
@@ -475,10 +477,12 @@ class CalibrationStateMachine:
         palm_val = float(self.result.get("palm_scale", self.palm_scale))
         applied_parameters = {
             "reach_box": list(self.result["reach_box"]),
+            "reach_quad": self.result.get("reach_quad"),
             "min_cutoff": float(self.result["min_cutoff"]),
             "beta": float(self.result["beta"]),
             "d_cutoff": float(self.result["d_cutoff"]),
             "palm_scale": palm_val,
+            "baseline_palm_scale": palm_val,
             "trigger_mode": self.config.trigger_mode,
             "pen_finger": self.config.pen_finger,
             "coordinate_space": self.config.coordinate_space,

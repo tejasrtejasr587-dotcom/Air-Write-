@@ -40,6 +40,19 @@
 .collect-prompt-stage{background:#f3f6f2;border:1px solid #dbe4da;border-radius:11px;padding:14px;display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:16px;align-items:center}
 .collect-live-canvas{width:100%;height:auto;background:white;border:1px solid var(--line);border-radius:8px;display:block}
 .collect-summary-item{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:white;font-size:11px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.char-preset-row{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 10px}
+.char-preset-row button{font-size:11px;padding:4px 8px}
+.char-preset-row button.selected{border-color:#124559;background:#eef6f9;color:#124559}
+.coverage-panel{border-top:1px solid var(--line);padding-top:10px;margin-top:6px}
+.coverage-tabs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.coverage-tabs button{font-size:11px;padding:3px 9px;border-radius:999px}
+.coverage-tabs button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:white}
+.coverage-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:5px}
+.cov-tile{padding:5px 4px;border-radius:6px;font-size:11px;display:flex;flex-direction:column;align-items:center;line-height:1.2;border:1px solid var(--line);background:white;color:var(--ink)}
+.cov-tile small{font-size:9px;color:var(--muted)}
+.cov-tile.cov-low{background:#fef3c7;border-color:#f59e0b;color:#92400e}
+.cov-tile.cov-ready{background:#e2eee5;border-color:#8eb89b;color:#1f4c3e}
+.cov-tile.cov-active{outline:2px solid #124559;outline-offset:1px;font-weight:700}
 @media(max-width:1180px){.studio-grid{grid-template-columns:1fr}.collect-prompt-stage{grid-template-columns:1fr}}
 </style>
 <link rel="stylesheet" href="/wizard.css">
@@ -47,12 +60,13 @@
 <body>
 <header><div class="brand"><div class="mark" aria-hidden="true">a</div><strong>airwrite</strong><small>LOCAL STUDIO</small></div><div class="local"><span class="dot"></span><span id="connection">Connecting to localhost</span></div></header>
 <main class="shell">
-<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><div class="top-cta-group"><button id="topCollectBtn" type="button" class="collect-hero-btn">Collect Dataset</button><button id="start" class="primary">Start camera</button></div></div>
+<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><div class="top-cta-group"><button id="topCollectBtn" type="button" class="collect-hero-btn">Collect Dataset</button><button id="topTrainBtn" type="button" class="collect-hero-btn" style="background:#0f766e;border-color:#0f766e;">Train My Model</button><button id="start" class="primary">Start camera</button></div></div>
 <nav class="stage-stepper" aria-label="Workflow stages" style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 20px;">
   <button id="stepProfileBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">1. Profile</button>
   <button id="stepCalibBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">2. Optional Calibration</button>
   <button id="stepBoardBtn" type="button" class="stage-btn active" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--green);background:var(--green);color:white;font-weight:600;">3. Board</button>
   <button id="stepCollectBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">4. Collect Dataset</button>
+  <button id="stepTrainBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">5. Train My Model</button>
 </nav>
 
 <div id="stageProfile" hidden>
@@ -184,7 +198,8 @@
 <section class="panel" id="studioCustomPanel" style="border:none;padding:0;margin-bottom:14px;">
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
     <div>
-      <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Hand &amp; Finger Selector</div>
+      <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Tracking Mode &amp; Hand/Finger Selector</div>
+      <div class="field"><label for="trackingModeSelect">TRACKING MODE</label><select id="trackingModeSelect"><option value="LOCKED_HAND">1. Locked Hand (Anti-Hijack)</option><option value="ANYONE_HAND">2. Anyone&apos;s Hand (Open / Multi-User)</option><option value="COLOR_CAP_FINGER">3. Colored Cap on Finger</option></select></div>
       <div class="field"><label for="handPrefSelect">PREFERRED HAND (LOCK IDENTIFIER NOTE: tracks chosen hand, not biometric ID)</label><select id="handPrefSelect"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto (First Locked)</option></select></div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
         <button id="handFingerThumbBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Thumb (4)</button>
@@ -211,6 +226,24 @@
         <label class="check"><input id="capModeToggle" type="checkbox"> Colored Cap Assist</label>
         <button id="capPickColorBtn" type="button" style="font-size:11px;padding:4px 8px;">Pick Cap Color from Fingertip</button>
         <span id="capStatusBadge" class="tag">Cap: Off</span>
+      </div>
+      <div id="capStrategyWrap" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+        <label style="font-size:11px;">Cap Strategy <select id="capStrategySelect" style="font-size:11px;padding:3px 6px;"><option value="CAP_HYBRID">Hybrid (Hand + Cap ROI)</option><option value="CAP_ONLY">Cap Only (No Hand Skeleton)</option></select></label>
+        <label style="font-size:11px;">Sensitivity <input id="capConfRange" type="range" min="30" max="90" value="55" style="width:72px;"></label>
+      </div>
+      <div id="capPresetBar" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:6px;" aria-label="Colored cap presets">
+        <span style="font-size:10px;color:var(--muted);">Presets:</span>
+        <button type="button" class="quiet cap-preset-btn" data-preset="green_cap" title="Green Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #22c55e;">Green</button>
+        <button type="button" class="quiet cap-preset-btn" data-preset="blue_cap" title="Blue Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #2563eb;">Blue</button>
+        <button type="button" class="quiet cap-preset-btn" data-preset="red_cap" title="Red Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #ef4444;">Red</button>
+        <button type="button" class="quiet cap-preset-btn" data-preset="yellow_cap" title="Yellow Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #eab308;">Yellow</button>
+        <button type="button" class="quiet cap-preset-btn" data-preset="orange_cap" title="Orange Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #f97316;">Orange</button>
+        <button type="button" class="quiet cap-preset-btn" data-preset="magenta_cap" title="Magenta Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #ec4899;">Magenta</button>
+      </div>
+      <p class="supporting" style="margin-top:4px;font-size:10px;">Tip: In Colored Cap mode, click directly on your marker cap in the Camera View to calibrate color.</p>
+      <div id="trackingWarningBanner" hidden style="margin-top:6px;padding:6px 9px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span id="trackingWarningText"></span>
+        <button id="switchSpaceForCapBtn" type="button" class="primary" style="font-size:10px;padding:3px 7px;" hidden>Use Hold Space</button>
       </div>
     </div>
     <div>
@@ -256,7 +289,7 @@
 </section>
 </div>
 <aside class="sidebar">
-<section class="panel"><div class="section-head"><span>Camera view</span><span id="tracking" class="tag">Offline</span></div><div id="previewBox" class="preview"><img id="preview" class="preview-img" alt="Camera preview with the calibrated writing area" hidden><canvas id="boardOverlay" class="preview-overlay" width="480" height="360"></canvas><div class="preview-placeholder" id="cameraPlaceholder"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg><span>Your camera is off</span></div></div><div class="camera-actions"><button id="pause" disabled>Pause</button><button id="calibrate" disabled>Calibrate</button></div><div class="metrics"><div><div class="metric-label">Frame rate</div><div class="metric-value"><b id="fps">—</b> <span>fps</span></div></div><div><div class="metric-label">Frame age</div><div class="metric-value"><b id="latency">—</b> <span>ms</span></div></div></div></section>
+<section class="panel"><div class="section-head"><span>Camera view</span><span id="tracking" class="tag">Offline</span></div><div id="fingerWarningBanner" class="tag" hidden style="margin:0 12px 8px;background:#fef3c7;border-color:#f59e0b;color:#92400e;display:block;white-space:normal;"></div><div id="previewBox" class="preview"><img id="preview" class="preview-img" alt="Camera preview with the calibrated writing area" hidden><canvas id="boardOverlay" class="preview-overlay" width="480" height="360"></canvas><div class="preview-placeholder" id="cameraPlaceholder"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg><span>Your camera is off</span></div></div><div class="camera-actions"><button id="pause" disabled>Pause</button><button id="calibrate" disabled>Calibrate</button></div><div style="padding:0 12px 10px;"><label class="check"><input id="browserCamToggle" type="checkbox"> Browser Webcam Fallback (getUserMedia)</label><video id="browserCamVideo" autoplay playsinline muted hidden></video></div><div class="metrics"><div><div class="metric-label">Capture / Track fps</div><div class="metric-value"><b id="fps">—</b> / <b id="trackingFps">—</b> <span>fps</span><span id="captureFps" hidden>—</span></div></div><div><div class="metric-label">Frame age / Drops</div><div class="metric-value"><b id="latency">—</b> <span>ms</span> · <b id="droppedFrames">0</b></div></div></div></section>
 <section class="panel help" aria-label="Camera diagnostics"><strong>Writing performance</strong><p id="timing">Start the camera to measure tracking.</p><button id="measure" disabled>Measure 10 seconds</button><p id="measurement" role="status"></p></section>
 <section class="panel"><div class="section-head">Pen settings</div><div class="controls"><div class="field"><label for="trigger">DRAWING TRIGGER</label><select id="trigger"><option value="pinch">Pinch (DERIVED)</option><option value="space">Hold Space (EXACT)</option><option value="toggle_space">Toggle Space (EXACT)</option></select></div><div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb</option><option value="index" selected>Index finger</option><option value="middle">Middle finger</option><option value="ring">Ring finger</option><option value="little">Little finger</option></select></div><label class="check" style="margin-bottom:8px;"><input id="toolbarFingerOnlyCheck" type="checkbox" checked> Finger-Only Color Mode</label><label class="check" style="margin-bottom:8px;justify-content:space-between;"><span>Active Color</span><input id="toolbarFingerColorInput" type="color" value="#38bdf8" style="width:42px;height:24px;padding:1px;"></label><label class="check"><input id="mirror" type="checkbox" checked> Natural mirrored coordinates</label></div></section>
 <section class="panel help"><strong>A steady start</strong><p id="tip">Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.</p></section>
@@ -272,11 +305,15 @@
       <button id="collectBackBoardBtn" type="button" class="quiet" style="font-size:12px;padding:6px 10px;">← Board</button>
     </div>
     <div class="studio-quickbar-right">
+      <label style="font-size:11px;color:var(--muted);">Track <select id="collectQuickTrackingMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="LOCKED_HAND">Locked Hand</option><option value="ANYONE_HAND">Anyone&apos;s Hand</option><option value="COLOR_CAP_FINGER">Colored Cap</option></select></label>
+      <label id="collectQuickCapStrategyWrap" hidden style="font-size:11px;color:var(--muted);">Cap <select id="collectQuickCapStrategy" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="CAP_HYBRID">Hybrid</option><option value="CAP_ONLY">Cap Only</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Trigger <select id="collectQuickTrigger" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="HOLD_SPACE">Hold Space</option><option value="TOGGLE_SPACE">Toggle Space</option><option value="PINCH">Pinch</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Hand <select id="collectQuickHand" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Guide <select id="collectQuickGuideMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="ghost">Ghost Target</option><option value="baseline">Baseline</option><option value="none">None</option></select></label>
       <label class="check" style="font-size:11px;"><input id="collectQuickFingerOnly" type="checkbox" checked> Finger-Only</label>
       <label class="check" style="font-size:11px;"><input id="collectQuickMirror" type="checkbox" checked> Mirror</label>
+      <span id="collectTrackingWarnBanner" hidden style="font-size:11px;padding:3px 7px;border-radius:6px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;"></span>
+      <button id="collectFixPinchBtn" type="button" hidden style="font-size:11px;padding:3px 7px;">Use Hold Space</button>
     </div>
   </section>
 
@@ -311,6 +348,12 @@
         <button id="presetPilotBtn" type="button" class="preset-btn" data-preset="quick_pilot"><strong>Quick Pilot</strong><small>Balanced letters &amp; lifted words baseline session</small></button>
         <button id="presetCoreBtn" type="button" class="preset-btn" data-preset="full_core"><strong>Full Core Session</strong><small>Complete multi-block CORE dataset protocol</small></button>
         <button id="presetCustomBtn" type="button" class="preset-btn" data-preset="custom_list"><strong>Custom List</strong><small>Comma-separated letters, digits, or words</small></button>
+      </div>
+      <div class="char-preset-row" role="group" aria-label="1-click character database sets">
+        <button id="presetLowerBtn" type="button" class="quiet char-set-btn" data-preset="lowercase_az">a–z (26)</button>
+        <button id="presetUpperBtn" type="button" class="quiet char-set-btn" data-preset="uppercase_az">A–Z (26)</button>
+        <button id="presetDigitsBtn" type="button" class="quiet char-set-btn" data-preset="digits_09">0–9 (10)</button>
+        <button id="presetSymbolsBtn" type="button" class="quiet char-set-btn" data-preset="symbols_common">Symbols (11)</button>
       </div>
 
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
@@ -392,6 +435,18 @@
           <div id="collectFilmstrip" style="display:flex;gap:8px;overflow-x:auto;padding:4px 0;"></div>
         </div>
       </div>
+
+      <details id="collectCoveragePanel" class="coverage-panel" open>
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--ink);">Per-Letter &amp; Symbol Database Coverage <span id="collectCoverageSummaryText" class="tag" style="margin-left:6px;text-transform:none;letter-spacing:0;">a–z 0/26 · A–Z 0/26 · 0–9 0/10</span></summary>
+        <div class="coverage-tabs" role="tablist" aria-label="Character coverage categories">
+          <button type="button" class="cov-tab-btn" data-cat="lowercase" aria-pressed="true">a–z (26)</button>
+          <button type="button" class="cov-tab-btn" data-cat="uppercase" aria-pressed="false">A–Z (26)</button>
+          <button type="button" class="cov-tab-btn" data-cat="digits" aria-pressed="false">0–9 (10)</button>
+          <button type="button" class="cov-tab-btn" data-cat="symbols" aria-pressed="false">Symbols (14)</button>
+          <span class="supporting" style="margin-left:auto;">Click any tile to record it</span>
+        </div>
+        <div id="collectCoverageGrid" class="coverage-grid"></div>
+      </details>
     </section>
 
     <aside class="sidebar">
@@ -425,14 +480,165 @@
   </div>
 </div>
 
+<div id="stageTrain" hidden>
+  <section class="studio-quickbar" aria-label="Train My Model quick controls">
+    <div class="studio-quickbar-left">
+      <button id="trainCamToggleBtn" type="button" class="cam-pill">Turn Camera ON</button>
+      <span id="trainCamStatusBadge" class="tag">Camera OFF</span>
+      <button id="trainBackBoardBtn" type="button" class="quiet" style="font-size:12px;padding:6px 10px;">← Board</button>
+    </div>
+    <div class="studio-quickbar-right">
+      <label style="font-size:11px;color:var(--muted);">Track <select id="trainQuickTrackingMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="LOCKED_HAND">Locked Hand</option><option value="ANYONE_HAND">Anyone&apos;s Hand</option><option value="COLOR_CAP_FINGER">Colored Cap</option></select></label>
+      <label id="trainQuickCapStrategyWrap" hidden style="font-size:11px;color:var(--muted);">Cap <select id="trainQuickCapStrategy" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="CAP_HYBRID">Hybrid</option><option value="CAP_ONLY">Cap Only</option></select></label>
+      <label style="font-size:11px;color:var(--muted);">Finger <select id="trainQuickFinger" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="index">Index</option><option value="thumb">Thumb</option><option value="middle">Middle</option><option value="ring">Ring</option><option value="little">Little</option></select></label>
+      <label style="font-size:11px;color:var(--muted);">Trigger <select id="trainQuickTrigger" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="HOLD_SPACE">Hold Space</option><option value="TOGGLE_SPACE">Toggle Space</option><option value="PINCH">Pinch</option></select></label>
+      <label style="font-size:11px;color:var(--muted);">Clean Noise <select id="trainNoiseStrength" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="off">Off</option><option value="gentle">Gentle</option><option value="balanced" selected>Balanced</option><option value="strong">Strong</option></select></label>
+      <span id="trainTrackingWarnBanner" class="tag" hidden style="background:#fef3c7;border-color:#f59e0b;color:#92400e;">PINCH needs skeleton</span>
+      <button id="trainFixPinchBtn" type="button" class="primary" hidden style="font-size:11px;padding:4px 8px;">Use Hold Space</button>
+    </div>
+  </section>
+
+  <section id="trainConsentBar" class="studio-consent-bar" hidden>
+    <span id="trainConsentMsg" class="supporting">Accept local landmark-only storage consent to save letter drills and train your personal model.</span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <label class="check"><input id="trainConsentCheck" type="checkbox"> Save landmark sequences locally (no images/videos)</label>
+      <button id="trainConsentAcceptBtn" type="button" class="primary" style="font-size:11px;padding:5px 10px;" disabled>Enable Local Training Storage</button>
+    </div>
+  </section>
+
+  <div class="studio-grid">
+    <section class="panel" style="padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <strong style="font-size:13px;">Letter-by-Letter Drills</strong>
+        <span id="trainSessionStatusTag" class="tag">Idle</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button id="trainStartSessionBtn" type="button" class="primary" style="font-size:12px;padding:7px 11px;">Start Drill Session</button>
+        <button id="trainExitSessionBtn" type="button" class="quiet" style="font-size:12px;padding:7px 10px;" hidden>Finish &amp; Exit</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input id="trainTargetInput" type="text" maxlength="40" value="a" placeholder="Target letter or word (e.g. a)" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px;">
+        <button id="trainTargetApplyBtn" type="button" style="font-size:12px;padding:6px 10px;">Set</button>
+      </div>
+      <label class="check" style="margin-bottom:10px;"><input id="trainStayOnTargetCheck" type="checkbox" checked> Repeat active target continuously</label>
+
+      <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:5px;">1-Click Target Sets</div>
+      <div class="char-preset-row" style="margin-bottom:12px;">
+        <button type="button" class="train-cat-preset-btn" data-catset="LOWERCASE_AZ">a–z (26)</button>
+        <button type="button" class="train-cat-preset-btn" data-catset="UPPERCASE_AZ">A–Z (26)</button>
+        <button type="button" class="train-cat-preset-btn" data-catset="DIGITS_09">0–9 (10)</button>
+        <button type="button" class="train-cat-preset-btn" data-catset="SYMBOLS_COMMON">Symbols (14)</button>
+        <button type="button" class="train-cat-preset-btn" data-catset="WORDS">Words</button>
+        <button type="button" class="train-cat-preset-btn" data-catset="TRANSIT_DRILLS">Drills</button>
+      </div>
+
+      <div class="coverage-panel" style="margin-top:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+          <strong style="font-size:12px;">Character Database</strong>
+          <span id="trainCoverageSummaryText" class="tag" style="text-transform:none;letter-spacing:0;">a–z 0/26</span>
+        </div>
+        <div id="trainCoverageTabs" class="coverage-tabs" role="tablist" aria-label="Train coverage categories">
+          <button type="button" class="train-cov-tab-btn" data-cat="lowercase" aria-pressed="true">a–z</button>
+          <button type="button" class="train-cov-tab-btn" data-cat="uppercase" aria-pressed="false">A–Z</button>
+          <button type="button" class="train-cov-tab-btn" data-cat="digits" aria-pressed="false">0–9</button>
+          <button type="button" class="train-cov-tab-btn" data-cat="symbols" aria-pressed="false">Symbols</button>
+        </div>
+        <div id="trainCoverageGrid" class="coverage-grid"></div>
+      </div>
+    </section>
+
+    <section class="panel studio-center-card">
+      <div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;">
+        <div>
+          <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;">Current Target</div>
+          <div style="display:flex;align-items:baseline;gap:12px;">
+            <span id="trainTargetCardText" style="font:44px/1.1 Georgia,serif;color:var(--ink);">a</span>
+            <span id="trainTargetCountBadge" class="tag">Attempt #1</span>
+          </div>
+          <p id="trainTargetHint" class="supporting" style="margin-top:4px;">Start the camera &amp; click Start Drill Session (or pick any tile) to train live.</p>
+        </div>
+        <div style="text-align:right;min-width:190px;padding:8px 11px;border-radius:9px;background:#f3f7f4;border:1px solid var(--line);">
+          <div id="trainPredBadge" style="font-size:12px;font-weight:700;color:var(--green);">Top-1: —</div>
+          <div id="trainBranchBreakdown" style="font-size:11px;color:var(--muted);">Finger Match: — | Board Shape: —</div>
+          <div id="trainPredPills" style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;margin-top:4px;"></div>
+        </div>
+      </div>
+
+      <canvas id="trainStrokeCanvas" class="collect-live-canvas" width="480" height="320" aria-label="Live and cleaned training stroke canvas"></canvas>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#f7faf7;border:1px solid var(--line);border-radius:8px;padding:7px 11px;">
+        <span id="trainCleanDiffMeta" class="supporting">Auto-Clean ready · dashed red shows reversible removed hooks/spikes.</span>
+        <div style="display:flex;gap:6px;">
+          <button id="trainRestoreRawBtn" type="button" class="quiet" style="font-size:11px;padding:4px 9px;">Restore Raw</button>
+          <button id="trainKeepCleanBtn" type="button" style="font-size:11px;padding:4px 9px;">Keep Cleaned</button>
+        </div>
+      </div>
+
+      <div class="practice-actions">
+        <button id="trainConfirmBtn" type="button" class="primary" disabled>Keep / Confirm (↵)</button>
+        <button id="trainRedoBtn" type="button" disabled>Redo (R)</button>
+        <button id="trainDiscardBtn" type="button" class="quiet danger" disabled>Discard (D)</button>
+        <button id="trainNextBtn" type="button" disabled>Next Target (N)</button>
+        <button id="trainPauseBtn" type="button" class="quiet" disabled>Pause (P)</button>
+      </div>
+
+      <div>
+        <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px;">Recent Vector Attempts (compact v2 · zero images)</div>
+        <div id="trainFilmstrip" style="display:flex;gap:8px;overflow-x:auto;padding:4px 0;"></div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <strong style="font-size:13px;">Train &amp; Improve Model</strong>
+          <div style="display:flex;gap:5px;">
+            <button id="trainModelRunBtn" type="button" class="primary" style="font-size:11px;padding:5px 10px;">Train / Improve</button>
+            <button id="trainModelRollbackBtn" type="button" class="quiet" style="font-size:11px;padding:5px 8px;" disabled>Rollback</button>
+          </div>
+        </div>
+        <div id="trainModelStatus" style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:3px;">No trained model yet</div>
+        <p id="trainMetricsLine" class="supporting" style="margin-bottom:4px;">Record at least 2 characters (>= 2 attempts each) to train.</p>
+        <p id="trainConfusionLine" class="supporting" style="font-size:11px;margin-bottom:8px;"></p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:8px;">
+          <span id="trainFpsPill" class="tag">FPS: —</span>
+          <span id="trainVisPill" class="tag">Vis: —%</span>
+          <span id="trainSamplesPill" class="tag">Samples: 0</span>
+          <span id="trainStorageKbPill" class="tag">DB: 0 KB</span>
+        </div>
+        <label class="check" style="margin-bottom:4px;"><input id="trainProtectDiacriticsCheck" type="checkbox" checked> Protect dots &amp; crossbars (i, j, t)</label>
+        <label class="check"><input id="trainExcludeFlaggedCheck" type="checkbox"> Exclude flagged samples</label>
+      </section>
+
+      <section class="panel" style="padding:14px;">
+        <strong style="font-size:13px;display:block;margin-bottom:6px;">Smart Coach Q&amp;A</strong>
+        <div id="trainCoachContainer"><p class="supporting">Waiting for training stats…</p></div>
+      </section>
+
+      <section class="panel" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <strong style="font-size:13px;">Camera Preview</strong>
+          <button id="trainPreviewToggleBtn" type="button" class="quiet" style="font-size:11px;padding:4px 9px;" aria-expanded="false">Show Preview</button>
+        </div>
+        <div id="trainPreviewBox" class="preview" style="margin:0;" hidden>
+          <img id="trainPreview" class="preview-img" alt="Train studio live preview" hidden>
+          <canvas id="trainOverlay" class="preview-overlay" width="320" height="240"></canvas>
+        </div>
+        <p class="supporting" style="margin-top:6px;">Collapsed by default to keep CPU light; click preview in Cap mode to pick cap color.</p>
+      </section>
+    </aside>
+  </div>
+</div>
+
 <div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
-<div class="keys" id="shortcutBar"><span data-stages="board,collect"><kbd>Space</kbd>Hold/Toggle trigger</span><span data-stages="board,collect"><kbd>Enter</kbd>Next word / confirm</span><span data-stages="board,collect"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard sample</span><span data-stages="collect"><kbd>N</kbd>Next target</span><span data-stages="board"><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span data-stages="board,collect"><kbd>P</kbd>Pause</span><span data-stages="board"><kbd>F</kbd>Change finger</span><span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift C</kbd>Calibrate</span><span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel calibration</span><span data-stages="board"><kbd>Ctrl Z</kbd>Undo</span></div>
+<div class="keys" id="shortcutBar"><span data-stages="board,collect,train"><kbd>Space</kbd>Hold/Toggle trigger</span><span data-stages="board,collect,train"><kbd>Enter</kbd>Next word / confirm</span><span data-stages="board,collect,train"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard sample</span><span data-stages="collect,train"><kbd>N</kbd>Next target</span><span data-stages="board"><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span data-stages="board,collect,train"><kbd>P</kbd>Pause</span><span data-stages="board"><kbd>F</kbd>Change finger</span><span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift C</kbd>Calibrate</span><span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel calibration</span><span data-stages="board"><kbd>Ctrl Z</kbd>Undo</span></div>
 <footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
 </main>
 <script src="/typography.js"></script>
 <script src="/wizard.js"></script>
 <script src="/studio_ui.js"></script>
 <script src="/collect_studio_ui.js"></script>
+<script src="/training_studio_ui.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -455,9 +661,10 @@ function setStage(stage){
  if($('stageCalibration'))$('stageCalibration').hidden=(stage!=='calibration');
  if($('stageBoard'))$('stageBoard').hidden=(stage!=='board');
  if($('stageCollect'))$('stageCollect').hidden=(stage!=='collect');
+ if($('stageTrain'))$('stageTrain').hidden=(stage!=='train');
  if($('start'))$('start').hidden=(stage==='calibration');
- const map={profile:'stepProfileBtn',calibration:'stepCalibBtn',board:'stepBoardBtn',collect:'stepCollectBtn'};
- ['stepProfileBtn','stepCalibBtn','stepBoardBtn','stepCollectBtn'].forEach(id=>{
+ const map={profile:'stepProfileBtn',calibration:'stepCalibBtn',board:'stepBoardBtn',collect:'stepCollectBtn',train:'stepTrainBtn'};
+ ['stepProfileBtn','stepCalibBtn','stepBoardBtn','stepCollectBtn','stepTrainBtn'].forEach(id=>{
   const btn=$(id);
   if(btn){
    const active=(id===map[stage]);
@@ -470,10 +677,15 @@ function setStage(stage){
  if($('topCollectBtn')){
   $('topCollectBtn').style.outline=(stage==='collect')?'2px solid #96b6a2':'none';
  }
+ if($('topTrainBtn')){
+  $('topTrainBtn').style.outline=(stage==='train')?'2px solid #96b6a2':'none';
+ }
  updateShortcutBar(stage);
+ if(stage==='train')refreshTrainingState(true).catch(()=>{});
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
 let profileBusy=false, practiceBusy=false, camToggleBusy=false, selectedPresetId='repeat_infinity', collectPreviewExpanded=false, collectSummaryExpanded=false;
+let trainPreviewExpanded=false, trainCoverageCat='lowercase', trainCoverageKey='', trainFilmstripKey='', trainShowRaw=false, trainingStateData=null, trainingFetchInFlight=false, lastTrainingFetchAt=0, lastTrainSavedSeen=-1;
 let stateInFlight=false, stateAbort=null, pendingCanvasState=null, canvasRafId=0, collectSessionsKey='';
 let connected=false, profileListKey='', targetKey='', consentProfileKey='', stateRequest=0, lastRenderedRequest=0;
 function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
@@ -810,11 +1022,62 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
  }
 }
 
+function drawReplayCanvas(canvas,data,relIdx,lightBg=false){
+ if(!canvas)return;
+ const ctx=canvas.getContext('2d');
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(lightBg){ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);}
+ if(!data||!Array.isArray(data.frames)||!data.frames.length)return;
+ const frames=data.frames;
+ const curIdx=Math.max(0,Math.min(frames.length-1,Number(relIdx)||0));
+ const sx=canvas.width/Math.max(1,data.canvas_width||960);
+ const sy=canvas.height/Math.max(1,data.canvas_height||540);
+ for(let i=1;i<=curIdx;i++){
+  const a=frames[i-1],b=frames[i];
+  if(!a.filtered_xy||!b.filtered_xy)continue;
+  ctx.beginPath();
+  ctx.moveTo(a.filtered_xy[0]*sx,a.filtered_xy[1]*sy);
+  ctx.lineTo(b.filtered_xy[0]*sx,b.filtered_xy[1]*sy);
+  if(!b.valid){ctx.strokeStyle='#ef4444';ctx.setLineDash([3,3]);}
+  else if(b.pen_state==='INK'){ctx.strokeStyle=lightBg?'#124559':'#38bdf8';ctx.setLineDash([]);}
+  else{ctx.strokeStyle=lightBg?'#94a3b8':'#64748b';ctx.setLineDash([4,4]);}
+  ctx.lineWidth=b.pen_state==='INK'?2.5:1.2;
+  ctx.stroke();
+ }
+ ctx.setLineDash([]);
+ for(const bd of (data.letter_boundaries||[])){
+  const match=frames.find(f=>f.frame_idx===bd.frame_idx&&f.filtered_xy);
+  if(!match)continue;
+  const bx=match.filtered_xy[0]*sx,by=match.filtered_xy[1]*sy;
+  ctx.fillStyle='#f59e0b';
+  ctx.beginPath();ctx.arc(bx,by,4,0,Math.PI*2);ctx.fill();
+  ctx.font='11px sans-serif';
+  ctx.fillText(String(bd.char||'?'),bx+5,Math.max(12,by-5));
+ }
+ const cur=frames[curIdx];
+ if(cur&&cur.filtered_xy){
+  ctx.fillStyle=cur.valid?'#22c55e':'#ef4444';
+  ctx.beginPath();
+  ctx.arc(cur.filtered_xy[0]*sx,cur.filtered_xy[1]*sy,5,0,Math.PI*2);
+  ctx.fill();
+ }
+}
+function stopCollectReplay(){
+ if(collectReplayTimer){clearInterval(collectReplayTimer);collectReplayTimer=null;}
+ collectReplayData=null;
+ collectReplayUntil=0;
+}
 function drawCollectStrokeCanvas(s){
  const cv=$('collectStrokeCanvas');
  if(!cv||!s)return;
  const cw=s.width||960, ch=s.height||640;
  if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+ if(s.active||s.state==='WRITING'){
+  if(collectReplayData||collectReplayTimer)stopCollectReplay();
+ }else if(collectReplayData&&(collectReplayTimer||Date.now()<collectReplayUntil)){
+  drawReplayCanvas(cv,collectReplayData,collectReplayFrameIdx,true);
+  return;
+ }
  const ctx=cv.getContext('2d');
  ctx.fillStyle='#ffffff';
  ctx.fillRect(0,0,cw,ch);
@@ -833,6 +1096,35 @@ function drawCollectStrokeCanvas(s){
  }
 }
 
+function drawTrainStrokeCanvas(s){
+ const cv=$('trainStrokeCanvas');
+ if(!cv||!s)return;
+ const cw=s.width||960, ch=s.height||640;
+ if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+ const ctx=cv.getContext('2d');
+ ctx.fillStyle='#ffffff';
+ ctx.fillRect(0,0,cw,ch);
+ const strokes=s.ink!==null?s.ink:cachedStrokes;
+ const writingNow=!!(s.active||s.state==='WRITING');
+ const cleanPrev=trainingStateData?.last_clean_preview;
+ if(!writingNow&&(!Array.isArray(strokes)||!strokes.length)&&cleanPrev&&Array.isArray(cleanPrev.raw_strokes)&&cleanPrev.raw_strokes.length&&window.AirwriteTrainingUI){
+  window.AirwriteTrainingUI.drawCleanPreviewCanvas(cv,cleanPrev,{showRaw:trainShowRaw});
+ }else{
+  if(Array.isArray(strokes)){
+   for(const st of strokes)mark(ctx,st,s.ink_color||'#285f4e');
+  }
+  if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
+ }
+ const tip=s.finger_overlay?.tip_xy;
+ if(s.cursor){
+  ctx.beginPath();ctx.arc(...s.cursor,7,0,Math.PI*2);
+  ctx.strokeStyle=s.finger_overlay?.color||'#0f766e';ctx.lineWidth=2;ctx.stroke();
+ }else if(Array.isArray(tip)&&tip.length>=2){
+  ctx.beginPath();ctx.arc(tip[0]*cw,tip[1]*ch,6,0,Math.PI*2);
+  ctx.strokeStyle=s.finger_overlay?.color||'#38bdf8';ctx.lineWidth=2;ctx.stroke();
+ }
+}
+
 function flushCanvasRender(){
  canvasRafId=0;
  const s=pendingCanvasState;
@@ -842,6 +1134,10 @@ function flushCanvasRender(){
  if(s.ink!==null)inkRevision=s.ink_revision;
  if(currentStage==='collect'){
   drawCollectStrokeCanvas(s);
+  return;
+ }
+ if(currentStage==='train'){
+  drawTrainStrokeCanvas(s);
   return;
  }
  const surface=$('ink');
@@ -947,17 +1243,21 @@ function currentPreviewVisible(){
    stage:currentStage,
    boardPreviewVisible:true,
    collectPreviewExpanded:collectPreviewExpanded,
+   trainPreviewExpanded:trainPreviewExpanded,
   });
  }
+ if(currentStage==='train')return trainPreviewExpanded;
  return currentStage!=='collect'||collectPreviewExpanded;
 }
 function updatePreview(s){
  const wantCollect=(currentStage==='collect'&&collectPreviewExpanded);
- const img=wantCollect?$('collectPreview'):$('preview');
- const ov=wantCollect?$('collectOverlay'):$('boardOverlay');
+ const wantTrain=(currentStage==='train'&&trainPreviewExpanded);
+ const img=wantCollect?$('collectPreview'):(wantTrain?$('trainPreview'):$('preview'));
+ const ov=wantCollect?$('collectOverlay'):(wantTrain?$('trainOverlay'):$('boardOverlay'));
  const ready=s.preview?.status==='READY'&&s.enabled&&currentPreviewVisible();
  if($('preview'))$('preview').hidden=!(s.preview?.status==='READY'&&s.enabled&&currentStage==='board');
  if($('collectPreview'))$('collectPreview').hidden=!(s.preview?.status==='READY'&&s.enabled&&wantCollect);
+ if($('trainPreview'))$('trainPreview').hidden=!(s.preview?.status==='READY'&&s.enabled&&wantTrain);
  if(ov){
   if(window.AirwriteStudioUI){
    const reach=s.calibration?.overlay?.reach_box;
@@ -1002,7 +1302,7 @@ async function profileCommand(action,extra){
   await command(action,extra);
   if(action==='profile_create'){
    $('profileName').value='';
-   if(currentStage!=='collect')setStage('board');
+   if(currentStage!=='collect'&&currentStage!=='train')setStage('board');
   }
   await readState(true);
  }
@@ -1083,11 +1383,23 @@ function render(s){
  $('cameraPlaceholder').hidden=hasPreview;
  $('cameraPlaceholder').querySelector('span').textContent=s.enabled?(s.preview?.status==='ERROR'?'Preview error — check calibration panel':'Starting camera…'):'Your camera is off';
  $('previewBox').style.aspectRatio=hasPreview?'auto':'';
- $('previewBox').style.cursor='default';
+ const capClickReady=!!((s.studio?.tracking_mode==='COLOR_CAP_FINGER'||s.studio?.cap_mode)&&s.camera_ready&&ownCamera());
+ $('previewBox').style.cursor=capClickReady?'crosshair':'default';
+ if($('collectPreviewBox'))$('collectPreviewBox').style.cursor=capClickReady?'crosshair':'default';
+ if($('trainPreviewBox'))$('trainPreviewBox').style.cursor=capClickReady?'crosshair':'default';
  $('state').textContent=!s.enabled?'Camera off':s.calibrating?'Calibrating':s.state.toLowerCase();
  $('status').classList.toggle('writing',s.state==='WRITING');
  $('tracking').textContent=!s.enabled?'Offline':s.reason==='OK'?'Hand found':s.reason.replaceAll('_',' ');
- $('fps').textContent=s.enabled?s.fps.toFixed(1):'—';$('latency').textContent=s.enabled&&s.latency_ms!==null?s.latency_ms:'—';
+ $('fps').textContent=s.enabled?(s.capture_fps??s.fps).toFixed(1):'—';
+ if($('captureFps'))$('captureFps').textContent=s.enabled?(s.capture_fps??s.fps).toFixed(1):'—';
+ if($('trackingFps'))$('trackingFps').textContent=s.enabled&&s.tracking_fps!=null?Number(s.tracking_fps).toFixed(1):'—';
+ $('latency').textContent=s.enabled&&s.latency_ms!==null?s.latency_ms:'—';
+ if($('droppedFrames'))$('droppedFrames').textContent=String(s.dropped_frames??0);
+ if($('fingerWarningBanner')){
+  const fw=s.finger_warning||'';
+  $('fingerWarningBanner').hidden=!fw;
+  if(fw)$('fingerWarningBanner').textContent=fw==='IndexCurledMiddleExtended'?'Index finger folded while Middle extended — keep Index extended or switch finger.':fw==='MiddleCurledIndexExtended'?'Middle finger folded while Index extended — check selected finger.':fw;
+ }
  $('count').textContent=s.strokes+' stroke'+(s.strokes===1?'':'s');$('dimensions').textContent=s.width+' × '+s.height;
  $('pause').disabled=!s.enabled||s.calibrating||(!!s.practice&&!s.practice.recording);$('pause').textContent=s.state==='PAUSED'?'Resume':'Pause';
  $('calibrate').disabled=!!s.practice;$('calibrate').textContent=s.calibration?.state==='PAUSED'?'Resume Calibration':((s.gate?.calibration_level==='BASIC'||s.gate?.calibration_level==='FULL')?'Recalibrate (Optional)':'Optional Calibration');
@@ -1096,14 +1408,15 @@ function render(s){
  if(document.activeElement!==$('trigger'))$('trigger').value=s.trigger;
  if(document.activeElement!==$('finger'))$('finger').value=s.finger;
  $('trigger').disabled=!!s.practice;$('finger').disabled=!!s.practice;
- $('mirror').checked=s.mirror;$('mirror').disabled=!!s.practice;
+ $('mirror').checked=!!s.mirror;$('mirror').disabled=true;$('mirror').title='Capture mirroring is mandatory.';
  $('tip').textContent=s.trigger==='space'?'Hold Space while this page is focused to draw. Release to finish a stroke. After a tracking gap, release and press Space again.':s.trigger==='toggle_space'?'Press Space once to start a stroke, and press Space again to finish it. After a tracking gap, press Space to start a new stroke.':'Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.';
  if(!s.calibrating&&corners.length)resetCorners();
  renderProfiles(s);renderPractice(s);renderStudio(s);
  if(Date.now()>errorUntil)notice(s.message,!!s.error);
  renderCollect(s);
+ renderTrain(s);
 }
-let collectFilmstripKey='', collectReplayTimer=null;
+let collectFilmstripKey='', collectReplayTimer=null, collectReplayData=null, collectReplayFrameIdx=0, collectReplayUntil=0;
 function renderStudio(s){
  const st=s.studio||{};
  const busy=!!s.practice;
@@ -1138,8 +1451,29 @@ function renderStudio(s){
  $('capModeToggle').checked=!!st.cap_mode;
  $('capModeToggle').disabled=busy;
  $('capPickColorBtn').disabled=!connected||!ownCamera()||!s.camera_ready||busy;
+ if($('trackingModeSelect')&&document.activeElement!==$('trackingModeSelect'))$('trackingModeSelect').value=st.tracking_mode||'LOCKED_HAND';
+ if($('trackingModeSelect'))$('trackingModeSelect').disabled=busy;
+ if($('capStrategySelect')&&document.activeElement!==$('capStrategySelect'))$('capStrategySelect').value=st.cap_assist_strategy||'CAP_HYBRID';
+ if($('capStrategySelect'))$('capStrategySelect').disabled=busy;
+ if($('capConfRange')&&document.activeElement!==$('capConfRange'))$('capConfRange').value=String(Math.round((st.cap_conf_threshold??0.55)*100));
+ if($('capConfRange'))$('capConfRange').disabled=busy;
+ for(const btn of document.querySelectorAll('.cap-preset-btn')){
+  const activePreset=st.cap_color_preset&&btn.dataset.preset===st.cap_color_preset;
+  btn.classList.toggle('primary',!!activePreset);
+  btn.classList.toggle('quiet',!activePreset);
+  btn.disabled=busy;
+ }
+ const warnEl=$('trackingWarningBanner'), warnTxt=$('trackingWarningText'), fixBtn=$('switchSpaceForCapBtn');
+ const tStatus=st.tracking_status||s.tracking_status||'OK';
+ const tReason=st.tracking_reason||s.tracking_reason||'';
+ if(warnEl){
+  const showWarn=tStatus==='PINCH_REQUIRES_HAND_SKELETON'||tStatus==='CAP_UNCALIBRATED';
+  warnEl.hidden=!showWarn;
+  if(warnTxt)warnTxt.textContent=tReason||tStatus;
+  if(fixBtn)fixBtn.hidden=tStatus!=='PINCH_REQUIRES_HAND_SKELETON';
+ }
  const capInfo=s.finger_overlay?.cap;
- const capLabel=!st.cap_mode?'Cap: Off':capInfo?.source==='cap'?`Cap: Locked (${capInfo.cap_conf??'—'})`:s.cap_color_target?'Cap: Calibrated (fallback)':'Cap: Uncalibrated';
+ const capLabel=!st.cap_mode?'Cap: Off':capInfo?.source==='cap'?`Cap: Locked (${Math.round((capInfo.conf??0)*100)}%)`:s.cap_color_target?'Cap: Calibrated (fallback)':'Cap: Uncalibrated';
  setText('capStatusBadge',capLabel);
  const pairStr=Array.isArray(st.pinch_pair)?st.pinch_pair.join('+'):'thumb+index';
  if(document.activeElement!==$('pinchPairSelect'))$('pinchPairSelect').value=pairStr;
@@ -1201,21 +1535,30 @@ async function replayCollectSample(col,item){
   const data=await res.json();
   if(!res.ok){notice(data.error||'Replay load failed',true);return;}
   qcReplayData=data;
+  collectReplayData=data;
+  collectReplayFrameIdx=0;
   const maxIdx=Math.max(0,(data.frames?.length||1)-1);
+  collectReplayUntil=Date.now()+Math.max(3000,(maxIdx+1)*33+2000);
   $('qcTimeSlider').max=String(maxIdx);
   $('qcTimeSlider').value='0';
   setText('qcLabelText',`Studio Replay #${item.seq_num}: "${data.effective_text}" (${data.frames?.length||0} frames, ${data.finger})`);
-  let fIdx=0;
+  drawReplayCanvas($('collectStrokeCanvas'),data,0,true);
   drawQcReplayFrame(0);
   if(maxIdx>0){
    collectReplayTimer=setInterval(()=>{
-    fIdx+=1;
-    if(fIdx>maxIdx){clearInterval(collectReplayTimer);collectReplayTimer=null;return;}
-    $('qcTimeSlider').value=String(fIdx);
-    drawQcReplayFrame(fIdx);
+    collectReplayFrameIdx+=1;
+    if(collectReplayFrameIdx>maxIdx){
+     clearInterval(collectReplayTimer);
+     collectReplayTimer=null;
+     collectReplayUntil=Date.now()+2000;
+     return;
+    }
+    $('qcTimeSlider').value=String(collectReplayFrameIdx);
+    drawReplayCanvas($('collectStrokeCanvas'),collectReplayData,collectReplayFrameIdx,true);
+    drawQcReplayFrame(collectReplayFrameIdx);
    },33);
   }
-  notice(`Replaying sample #${item.seq_num} ("${item.target_text}") on Dataset Replay QC canvas.`);
+  notice(`Replaying sample #${item.seq_num} ("${item.target_text}") on Collect stroke canvas.`);
  }catch(err){notice('Replay error: '+(err.message||err),true);}
 }
 function renderCollectSummaryDrawer(sessions){
@@ -1273,14 +1616,31 @@ function renderCollect(s){
   camBadge.style.color=badgeInfo.isLive?'#1f4c3e':badgeInfo.isError?'#9e4536':badgeInfo.isBusy?'#92400e':'';
  }
 
- if($('collectQuickTrigger')&&document.activeElement!==$('collectQuickTrigger'))$('collectQuickTrigger').value=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
-$('collectQuickTrigger').disabled=!!state?.collect;
-if($('collectTrigger')&&document.activeElement!==$('collectTrigger'))$('collectTrigger').value=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
-$('collectTrigger').disabled=!!state?.collect;
+ const curTrigger=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
+ if($('collectQuickTrigger')){
+  if(document.activeElement!==$('collectQuickTrigger'))$('collectQuickTrigger').value=curTrigger;
+  $('collectQuickTrigger').disabled=active;
+  $('collectQuickTrigger').title=active?'Finish & Exit Collect Data before changing trigger mode':'Select trigger mode';
+ }
+ if($('collectTrigger')){
+  if(document.activeElement!==$('collectTrigger'))$('collectTrigger').value=curTrigger;
+  $('collectTrigger').disabled=active;
+ }
  if($('collectQuickHand')&&document.activeElement!==$('collectQuickHand'))$('collectQuickHand').value=st.hand||'Right';
+ if($('collectQuickTrackingMode')&&document.activeElement!==$('collectQuickTrackingMode'))$('collectQuickTrackingMode').value=st.tracking_mode||'LOCKED_HAND';
+ if($('collectQuickCapStrategyWrap'))$('collectQuickCapStrategyWrap').hidden=(st.tracking_mode||'LOCKED_HAND')!=='COLOR_CAP_FINGER';
+ if($('collectQuickCapStrategy')&&document.activeElement!==$('collectQuickCapStrategy'))$('collectQuickCapStrategy').value=st.cap_assist_strategy||'CAP_HYBRID';
+ const colWarn=$('collectTrackingWarnBanner'), colFix=$('collectFixPinchBtn');
+ const colTStatus=st.tracking_status||s.tracking_status||'OK';
+ if(colWarn){
+  const warnShow=colTStatus==='PINCH_REQUIRES_HAND_SKELETON'||colTStatus==='CAP_UNCALIBRATED';
+  colWarn.hidden=!warnShow;
+  colWarn.textContent=colTStatus==='PINCH_REQUIRES_HAND_SKELETON'?'PINCH needs skeleton':'Cap uncalibrated';
+  if(colFix)colFix.hidden=colTStatus!=='PINCH_REQUIRES_HAND_SKELETON'||active;
+ }
  if($('collectQuickGuideMode')&&document.activeElement!==$('collectQuickGuideMode'))$('collectQuickGuideMode').value=(col?col.guide_mode:st.guide_mode)||'ghost';
  if($('collectQuickFingerOnly'))$('collectQuickFingerOnly').checked=(st.overlay_mode||'FINGER_ONLY')!=='FULL_SKELETON';
- if($('collectQuickMirror')){$('collectQuickMirror').checked=!!s.mirror;$('collectQuickMirror').disabled=!!state?.collect;$('collectQuickMirror').title='Mirroring is invariant - capture mirroring is mandatory.';}
+ if($('collectQuickMirror')){$('collectQuickMirror').checked=!!s.mirror;$('collectQuickMirror').disabled=true;$('collectQuickMirror').title='Capture mirroring is mandatory.';}
 
  setText('collectWriterBadge',ds.writer_id||'—');
  const cBadge=$('collectConsentBadge');
@@ -1290,13 +1650,24 @@ $('collectTrigger').disabled=!!state?.collect;
   else{cBadge.textContent='Consent Needed';cBadge.style.background='#fef3c7';cBadge.style.color='#92400e';}
  }
  if($('collectQuickProfileWrap'))$('collectQuickProfileWrap').hidden=!!s.profile;
+ const quickProfEditable=profileEditable();
+ if($('collectQuickProfileName'))$('collectQuickProfileName').disabled=!quickProfEditable;
+ if($('collectQuickProfileBtn')){
+  $('collectQuickProfileBtn').disabled=!quickProfEditable;
+  $('collectQuickProfileBtn').title=s.enabled?'Stop the camera above to create a profile':'Create and activate profile';
+ }
  if($('collectQuickConsentWrap'))$('collectQuickConsentWrap').hidden=!s.profile||consented;
- if($('collectConsentAcceptBtn'))$('collectConsentAcceptBtn').disabled=!connected||!s.profile||!$('collectConsentCheck').checked||s.enabled;
+ if($('collectConsentAcceptBtn'))$('collectConsentAcceptBtn').disabled=!connected||!s.profile||!$('collectConsentCheck').checked;
 
  [['presetRepeatBtn','repeat_infinity'],['presetPilotBtn','quick_pilot'],['presetCoreBtn','full_core'],['presetCustomBtn','custom_list']].forEach(([bid,pid])=>{
   const btn=$(bid);
   if(btn){btn.classList.toggle('selected',selectedPresetId===pid);btn.disabled=active;}
  });
+ [['presetLowerBtn','lowercase_az'],['presetUpperBtn','uppercase_az'],['presetDigitsBtn','digits_09'],['presetSymbolsBtn','symbols_common']].forEach(([bid,pid])=>{
+  const btn=$(bid);
+  if(btn){btn.classList.toggle('selected',selectedPresetId===pid);btn.disabled=!connected||!consented||!live;}
+ });
+ renderCollectCoverage(s,col,ds);
 
  if($('collectPreviewBox'))$('collectPreviewBox').hidden=!collectPreviewExpanded;
  if($('collectPreviewToggleBtn')){
@@ -1392,8 +1763,8 @@ $('collectTrigger').disabled=!!state?.collect;
   collectFilmstripKey=stripKey;
   window.AirwriteStudioUI.renderFilmstripCards($('collectFilmstrip'),strip,{
    onReplay:(item)=>replayCollectSample(col,item),
-   onRedo:(item)=>command('collect_redo',{sample_id:item.sample_id}).then(()=>readState(true)),
-   onDiscard:(item)=>command('collect_discard',{sample_id:item.sample_id}).then(()=>readState(true)),
+   onRedo:(item)=>{stopCollectReplay();command('collect_redo',{sample_id:item.sample_id}).then(()=>readState(true)).catch(()=>{});},
+   onDiscard:(item)=>{stopCollectReplay();command('collect_discard',{sample_id:item.sample_id}).then(()=>readState(true)).catch(()=>{});},
   });
  }
 }
@@ -1437,18 +1808,19 @@ function calibrate(){
   wizardUI.controller.sendAction(act);
  }
 }
-async function toggleCameraFast(stayInCollect=false){
+async function toggleCameraFast(stayInStudio=false){
  if(camToggleBusy)return;
  camToggleBusy=true;
  held=false;resetCorners();
  const stopping=!!state?.enabled;
  if($('start'))$('start').textContent=stopping?'Stopping…':'Starting…';
  if($('collectCamToggleBtn'))$('collectCamToggleBtn').textContent=stopping?'Stopping…':'Starting…';
+ if($('trainCamToggleBtn'))$('trainCamToggleBtn').textContent=stopping?'Stopping…':'Starting…';
  try{
   if(stopping){
    await safeCommand('stop');
   }else{
-   if(!stayInCollect)setStage('board');
+   if(!stayInStudio)setStage('board');
    await safeCommand('start');
   }
   await readState(true);
@@ -1457,15 +1829,18 @@ async function toggleCameraFast(stayInCollect=false){
   if(state){
    $('start').textContent=state.enabled?'Stop camera':'Start camera';
    renderCollect(state);
+   renderTrain(state);
   }
  }
 }
-$('start').onclick=()=>toggleCameraFast(currentStage==='collect');
+$('start').onclick=()=>toggleCameraFast(currentStage==='collect'||currentStage==='train');
 $('topCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+if($('topTrainBtn'))$('topTrainBtn').onclick=()=>{setStage('train');readState(true).catch(()=>{});};
 $('stepProfileBtn').onclick=()=>setStage('profile');
 $('stepCalibBtn').onclick=()=>setStage('calibration');
 $('stepBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
 $('stepCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+if($('stepTrainBtn'))$('stepTrainBtn').onclick=()=>{setStage('train');readState(true).catch(()=>{});};
 $('collectBackBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
 $('collectCamToggleBtn').onclick=()=>toggleCameraFast(true);
 setStage('board');
@@ -1482,7 +1857,7 @@ $('fontSelect').onchange=()=>safeCommand('typography_settings',{font_family:$('f
 $('align').onclick=()=>safeCommand('align_toggle');$('alignNow').onclick=()=>safeCommand('align_now');$('lineMode').onchange=()=>safeCommand('line_mode',{mode:$('lineMode').value});$('commitWord').onclick=()=>safeCommand('commit_word');$('nextWord').onclick=()=>safeCommand('word_complete');
 $('trigger').onchange=()=>{held=false;safeCommand('settings',{trigger_mode:$('trigger').value})};
 $('finger').onchange=()=>safeCommand('settings',{pen_finger:$('finger').value,track_selected_finger:true});
-$('mirror').onchange=()=>safeCommand('settings',{mirror:$('mirror').checked});
+$('mirror').onchange=()=>{$('mirror').checked=true;safeCommand('settings',{mirror:true});};
 $('toolbarFingerOnlyCheck').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('toolbarFingerOnlyCheck').checked?'FINGER_ONLY':'FULL_SKELETON'});
 $('toolbarFingerColorInput').onchange=()=>safeCommand('studio_settings',{finger_color:$('toolbarFingerColorInput').value});
 $('handPrefSelect').onchange=()=>safeCommand('studio_settings',{preferred_handedness:$('handPrefSelect').value});
@@ -1491,7 +1866,7 @@ $('handFingerIndexBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'i
 $('handFingerMiddleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'middle',track_selected_finger:true});
 $('handFingerRingBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'ring',track_selected_finger:true});
 $('handFingerLittleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'little',track_selected_finger:true});
-$('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState(true));
+$('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState(true)).catch(()=>{});
 $('overlayModeSelect').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('overlayModeSelect').value});
 $('fingerColorPicker').onchange=()=>safeCommand('studio_settings',{finger_color:$('fingerColorPicker').value});
 $('tipRadiusRange').onchange=()=>safeCommand('studio_settings',{tip_radius:Number($('tipRadiusRange').value)});
@@ -1499,9 +1874,30 @@ $('boneThicknessRange').onchange=()=>safeCommand('studio_settings',{bone_thickne
 $('trailLengthRange').onchange=()=>safeCommand('studio_settings',{trail_length:Number($('trailLengthRange').value)});
 $('nonActiveOpacityRange').onchange=()=>safeCommand('studio_settings',{non_active_opacity:Number($('nonActiveOpacityRange').value)/100});
 $('capModeToggle').onchange=()=>safeCommand('studio_settings',{cap_mode:$('capModeToggle').checked});
-$('capPickColorBtn').onclick=()=>command('cap_pick_color',{enable:true}).then(()=>readState(true));
+$('capPickColorBtn').onclick=()=>command('cap_pick_color',{enable:true}).then(()=>readState(true)).catch(()=>{});
+if($('trackingModeSelect'))$('trackingModeSelect').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('trackingModeSelect').value});
+if($('capStrategySelect'))$('capStrategySelect').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('capStrategySelect').value,tracking_mode:'COLOR_CAP_FINGER'});
+if($('capConfRange'))$('capConfRange').onchange=()=>safeCommand('studio_settings',{cap_conf_threshold:Number($('capConfRange').value)/100});
+for(const btn of document.querySelectorAll('.cap-preset-btn')){
+ btn.onclick=()=>command('cap_calibrate',{preset_id:btn.dataset.preset,enable:true,tracking_mode:'COLOR_CAP_FINGER'}).then(()=>readState(true)).catch(()=>{});
+}
+if($('switchSpaceForCapBtn'))$('switchSpaceForCapBtn').onclick=()=>{held=false;safeCommand('studio_settings',{trigger_mode:'space'});};
+if($('collectQuickTrackingMode'))$('collectQuickTrackingMode').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('collectQuickTrackingMode').value});
+if($('collectQuickCapStrategy'))$('collectQuickCapStrategy').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('collectQuickCapStrategy').value,tracking_mode:'COLOR_CAP_FINGER'});
+if($('collectFixPinchBtn'))$('collectFixPinchBtn').onclick=()=>{held=false;safeCommand('studio_settings',{trigger_mode:'HOLD_SPACE'});};
+function handlePreviewCapClick(ev,overlayEl){
+ const st=state?.studio||{};
+ if(!(st.tracking_mode==='COLOR_CAP_FINGER'||st.cap_mode)||!state?.camera_ready||!ownCamera())return;
+ const rect=overlayEl.getBoundingClientRect();
+ if(!rect.width||!rect.height)return;
+ const nx=Math.max(0,Math.min(1,(ev.clientX-rect.left)/rect.width));
+ const ny=Math.max(0,Math.min(1,(ev.clientY-rect.top)/rect.height));
+ command('cap_calibrate',{norm_x:nx,norm_y:ny,enable:true,tracking_mode:'COLOR_CAP_FINGER'}).then(()=>readState(true)).catch(()=>{});
+}
+if($('boardOverlay'))$('boardOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('boardOverlay')));
+if($('collectOverlay'))$('collectOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('collectOverlay')));
 $('pinchPairSelect').onchange=()=>safeCommand('studio_settings',{pinch_pair:$('pinchPairSelect').value});
-$('studioApplyTimingBtn').onclick=()=>command('studio_settings',{pinch_on:Number($('pinchOnInput').value),pinch_off:Number($('pinchOffInput').value),idle_timeout_s:Number($('studioIdleTimeoutInput').value),pre_roll_s:Number($('studioPreRollInput').value),block_length_s:Number($('studioBlockLenInput').value),rest_s:Number($('studioRestSInput').value),min_fps_gate:Number($('studioMinFpsInput').value),min_visible_hand_pct:Number($('studioMinVisInput').value)}).then(()=>readState(true));
+$('studioApplyTimingBtn').onclick=()=>command('studio_settings',{pinch_on:Number($('pinchOnInput').value),pinch_off:Number($('pinchOffInput').value),idle_timeout_s:Number($('studioIdleTimeoutInput').value),pre_roll_s:Number($('studioPreRollInput').value),block_length_s:Number($('studioBlockLenInput').value),rest_s:Number($('studioRestSInput').value),min_fps_gate:Number($('studioMinFpsInput').value),min_visible_hand_pct:Number($('studioMinVisInput').value)}).then(()=>readState(true)).catch(()=>{});
 $('profileName').oninput=updateProfileControls;
 $('profileForm').onsubmit=event=>{event.preventDefault();const name=$('profileName').value.trim();if(name)profileCommand('profile_create',{name})};
 $('profileSelect').onchange=()=>{const id=$('profileSelect').value;if(id&&id!==state?.profile?.id)profileCommand('profile_select',{id})};
@@ -1518,28 +1914,40 @@ for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','pr
 $('collectQuickProfileBtn').onclick=()=>{
  const name=$('collectQuickProfileName').value.trim();
  if(!name){notice('Enter a profile name first.',true);return;}
- profileCommand('profile_create',{name});
- $('collectQuickProfileName').value='';
+ if(!profileEditable()){notice('Stop the camera before creating a profile.',true);return;}
+ command('profile_create',{name}).then(()=>{$('collectQuickProfileName').value='';return readState(true);}).catch(()=>{});
 };
 $('collectConsentCheck').onchange=()=>{if(state)renderCollect(state);};
-$('collectConsentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{
- accepted:$('collectConsentCheck').checked,
- consent_version:state?.dataset?.consent_version||'1.0',
- self_reported:{handedness_self_report:$('collectQuickHand').value==='Auto'?'':$('collectQuickHand').value||''},
-});
+$('collectConsentAcceptBtn').onclick=()=>{
+ const rawHand=$('collectQuickHand')?.value||'';
+ const handReport=window.AirwriteCollectStudio
+  ?window.AirwriteCollectStudio.normalizeSelfReportedHandedness(rawHand)
+  :(rawHand==='Left'||rawHand==='Right'?rawHand:'');
+ command('dataset_consent_accept',{
+  accepted:$('collectConsentCheck').checked,
+  consent_version:state?.dataset?.consent_version||'1.0',
+  self_reported:{handedness_self_report:handReport},
+ }).then(()=>readState(true)).catch(()=>{});
+};
 $('collectQuickTrigger').onchange=()=>{
  const v=$('collectQuickTrigger').value;
- $('collectTrigger').value=v;
+ if($('collectTrigger'))$('collectTrigger').value=v;
+ held=false;
+ safeCommand('studio_settings',{trigger_mode:v});
+};
+$('collectTrigger').onchange=()=>{
+ const v=$('collectTrigger').value;
+ if($('collectQuickTrigger'))$('collectQuickTrigger').value=v;
  held=false;
  safeCommand('studio_settings',{trigger_mode:v});
 };
 $('collectQuickHand').onchange=()=>safeCommand('studio_settings',{preferred_handedness:$('collectQuickHand').value});
-$('collectQuickMirror').onchange=()=>safeCommand('studio_settings',{mirror:$('collectQuickMirror').checked});
+$('collectQuickMirror').onchange=()=>{$('collectQuickMirror').checked=true;safeCommand('studio_settings',{mirror:true});};
 $('collectQuickFingerOnly').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('collectQuickFingerOnly').checked?'FINGER_ONLY':'FULL_SKELETON'});
 $('collectQuickGuideMode').onchange=()=>{
  const gm=$('collectQuickGuideMode').value;
  $('collectGuideMode').value=gm;
- if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true));
+ if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true)).catch(()=>{});
  else safeCommand('studio_settings',{guide_mode:gm});
 };
 $('collectPreviewToggleBtn').onclick=()=>{
@@ -1551,6 +1959,67 @@ $('collectSummaryToggleBtn').onclick=()=>{
  collectSummaryExpanded=!collectSummaryExpanded;
  if(state)renderCollect(state);
 };
+let collectCoverageCat='lowercase', collectCoverageKey='';
+function renderCollectCoverage(s,col,ds){
+ const grid=$('collectCoverageGrid');
+ if(!grid)return;
+ const counts=(col?.cumulative_counts_by_target||ds?.counts_by_target||{});
+ const ui=window.AirwriteCollectStudio;
+ if(ui){
+  const sum=ui.formatCharacterCoverageSummary(counts);
+  setText('collectCoverageSummaryText',sum.summaryText);
+ }
+ for(const tab of document.querySelectorAll('.cov-tab-btn')){
+  tab.setAttribute('aria-pressed',String(tab.dataset.cat===collectCoverageCat));
+ }
+ const listMap={
+  lowercase:ui?.CHAR_SETS?.LOWERCASE_AZ||'abcdefghijklmnopqrstuvwxyz'.split(''),
+  uppercase:ui?.CHAR_SETS?.UPPERCASE_AZ||'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
+  digits:ui?.CHAR_SETS?.DIGITS_09||'0123456789'.split(''),
+  symbols:ui?.CHAR_SETS?.SYMBOLS_COMMON||['.',',','?','!','-','+','=','*','/','(',')','@','#','&'],
+ };
+ const items=listMap[collectCoverageCat]||listMap.lowercase;
+ const curTarget=col?.prompt?.target_text||$('collectCustomTargetInput')?.value?.trim()||'';
+ const key=collectCoverageCat+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
+ if(key===collectCoverageKey)return;
+ collectCoverageKey=key;
+ const frag=document.createDocumentFragment();
+ for(const ch of items){
+  const n=Number(counts[ch]||0);
+  const tier=ui?ui.getCoverageTier(n):(n<=0?'empty':n<5?'low':'ready');
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.className=`cov-tile cov-${tier}${curTarget===ch?' cov-active':''}`;
+  btn.title=`Collect "${ch}" (${n} saved)`;
+  const sym=document.createElement('span');
+  sym.textContent=ch;
+  const cnt=document.createElement('small');
+  cnt.textContent=String(n);
+  btn.append(sym,cnt);
+  btn.onclick=()=>pickCoverageCharacter(ch);
+  frag.appendChild(btn);
+ }
+ grid.replaceChildren(frag);
+}
+function pickCoverageCharacter(ch){
+ if($('collectCustomTargetInput'))$('collectCustomTargetInput').value=ch;
+ selectStudioPreset('repeat_infinity');
+ if(state?.collect){
+  const repsRaw=$('collectTargetRepsInput')?.value.trim()||'';
+  stopCollectReplay();
+  command('collect_set_target',{
+   target_text:ch,
+   target_reps:repsRaw?Number(repsRaw):null,
+   stay_on_target:true,
+   guide_mode:$('collectGuideMode')?.value||'ghost',
+  }).then(()=>readState(true)).catch(()=>{});
+ }else{
+  notice(`Selected "${ch}" — click Start Session to record.`);
+ }
+}
+for(const tab of document.querySelectorAll('.cov-tab-btn')){
+ tab.onclick=()=>{collectCoverageCat=tab.dataset.cat||'lowercase';collectCoverageKey='';if(state)renderCollect(state);};
+}
 function selectStudioPreset(presetId){
  selectedPresetId=presetId;
  if(presetId==='repeat_infinity'){
@@ -1566,6 +2035,8 @@ function selectStudioPreset(presetId){
  }else if(presetId==='custom_list'){
   $('collectProtocol').value='PILOT';
   $('collectStayOnTargetCheck').checked=false;
+ }else if(['lowercase_az','uppercase_az','digits_09','symbols_common'].includes(presetId)){
+  $('collectStayOnTargetCheck').checked=false;
  }
  if(state)renderCollect(state);
 }
@@ -1573,6 +2044,29 @@ $('presetRepeatBtn').onclick=()=>selectStudioPreset('repeat_infinity');
 $('presetPilotBtn').onclick=()=>selectStudioPreset('quick_pilot');
 $('presetCoreBtn').onclick=()=>selectStudioPreset('full_core');
 $('presetCustomBtn').onclick=()=>selectStudioPreset('custom_list');
+for(const [bid,pid,catKey] of [
+ ['presetLowerBtn','lowercase_az','LOWERCASE_AZ'],
+ ['presetUpperBtn','uppercase_az','UPPERCASE_AZ'],
+ ['presetDigitsBtn','digits_09','DIGITS_09'],
+ ['presetSymbolsBtn','symbols_common','SYMBOLS_COMMON'],
+]){
+ const el=$(bid);
+ if(el){
+  el.onclick=()=>{
+   selectStudioPreset(pid);
+   if(state?.collect){
+    const repsRaw=$('collectTargetRepsInput')?.value.trim()||'';
+    stopCollectReplay();
+    command('collect_set_target',{
+     preset_id:catKey,
+     target_reps:repsRaw?Number(repsRaw):null,
+     stay_on_target:false,
+     guide_mode:$('collectGuideMode')?.value||'ghost',
+    }).then(()=>readState(true)).catch(()=>{});
+   }
+  };
+ }
+}
 
 $('collectStartBtn').onclick=()=>{
  const repsRaw=$('collectTargetRepsInput').value.trim();
@@ -1592,45 +2086,400 @@ $('collectStartBtn').onclick=()=>{
  const payload=window.AirwriteCollectStudio
   ?window.AirwriteCollectStudio.resolveCollectStartPayload(selectedPresetId,formState)
   :formState;
- command('collect_start',payload).then(()=>readState(true));
+ command('collect_start',payload).then(()=>{stopCollectReplay();return readState(true);}).catch(()=>{});
 };
-$('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>readState(true));
-$('collectExitBtn').onclick=()=>command('collect_exit',{}).then(()=>readState(true));
-$('collectConfirmBtn').onclick=()=>command('collect_confirm',{}).then(()=>readState(true));
-$('collectRedoBtn').onclick=()=>command('collect_redo',{}).then(()=>readState(true));
-$('collectDiscardBtn').onclick=()=>command('collect_discard',{}).then(()=>readState(true));
-$('collectNextTargetBtn').onclick=()=>command('collect_next_target',{}).then(()=>readState(true));
+$('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>{stopCollectReplay();return readState(true);}).catch(()=>{});
+$('collectExitBtn').onclick=()=>{stopCollectReplay();command('collect_exit',{}).then(()=>readState(true)).catch(()=>{});};
+$('collectConfirmBtn').onclick=()=>{stopCollectReplay();command('collect_confirm',{}).then(()=>readState(true)).catch(()=>{});};
+$('collectRedoBtn').onclick=()=>{stopCollectReplay();command('collect_redo',{}).then(()=>readState(true)).catch(()=>{});};
+$('collectDiscardBtn').onclick=()=>{stopCollectReplay();command('collect_discard',{}).then(()=>readState(true)).catch(()=>{});};
+$('collectNextTargetBtn').onclick=()=>{stopCollectReplay();command('collect_next_target',{}).then(()=>readState(true)).catch(()=>{});};
 $('collectPauseBtn').onclick=pause;
-$('collectRestBtn').onclick=()=>command('collect_rest',{}).then(()=>readState(true));
-$('collectRestDoneBtn').onclick=()=>command('collect_rest_done',{}).then(()=>readState(true));
+$('collectRestBtn').onclick=()=>command('collect_rest',{}).then(()=>readState(true)).catch(()=>{});
+$('collectRestDoneBtn').onclick=()=>command('collect_rest_done',{}).then(()=>readState(true)).catch(()=>{});
 $('collectStayOnTargetCheck').onchange=()=>{
  const on=$('collectStayOnTargetCheck').checked;
  const repsRaw=$('collectTargetRepsInput').value.trim();
- if(state?.collect)command('collect_studio_options',{stay_on_target:on,target_reps:repsRaw?Number(repsRaw):''}).then(()=>readState(true));
+ if(state?.collect)command('collect_studio_options',{stay_on_target:on,target_reps:repsRaw?Number(repsRaw):''}).then(()=>readState(true)).catch(()=>{});
  else safeCommand('studio_settings',{stay_on_target:on});
 };
 $('collectVariationNudgeCheck').onchange=()=>{
  const on=$('collectVariationNudgeCheck').checked;
- if(state?.collect)command('collect_studio_options',{variation_nudge:on}).then(()=>readState(true));
+ if(state?.collect)command('collect_studio_options',{variation_nudge:on}).then(()=>readState(true)).catch(()=>{});
  else safeCommand('studio_settings',{variation_nudge:on});
 };
 $('collectGuideMode').onchange=()=>{
  const gm=$('collectGuideMode').value;
- if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true));
+ $('collectQuickGuideMode').value=gm;
+ if(state?.collect)command('collect_studio_options',{guide_mode:gm}).then(()=>readState(true)).catch(()=>{});
  else safeCommand('studio_settings',{guide_mode:gm});
 };
 $('collectSetTargetBtn').onclick=()=>{
  const txt=$('collectCustomTargetInput').value.trim();
  if(!txt){notice('Enter a custom target text first.',true);return;}
  const repsRaw=$('collectTargetRepsInput').value.trim();
+ stopCollectReplay();
  command('collect_set_target',{
   target_text:txt,
   target_reps:repsRaw?Number(repsRaw):null,
   stay_on_target:$('collectStayOnTargetCheck').checked,
   guide_mode:$('collectGuideMode').value,
- }).then(()=>readState(true));
+ }).then(()=>readState(true)).catch(()=>{});
 };
-$('collectRepeatTargetBtn').onclick=()=>command('collect_repeat_target',{count:1}).then(()=>readState(true));
+$('collectRepeatTargetBtn').onclick=()=>command('collect_repeat_target',{count:1}).then(()=>readState(true)).catch(()=>{});
+
+async function trainingPost(op,payload={}){
+ try{
+  const res=await fetch('/api/training/'+op,{
+   method:'POST',
+   headers:{'Content-Type':'application/json','X-Airwrite':'1'},
+   body:JSON.stringify(payload),
+   keepalive:true,
+  });
+  const data=await res.json();
+  if(!res.ok){notice(data.error||data.hint||('Training error '+res.status),true);throw new Error(data.error||'Training error');}
+  if(data.training){trainingStateData={...(trainingStateData||{}),...data.training,ok:true};}
+  if(data.prediction){trainingStateData={...(trainingStateData||{}),last_prediction:data.prediction};}
+  if(data.cleaner){trainingStateData={...(trainingStateData||{}),last_clean_preview:data.cleaner};}
+  renderTrainingPanel(state||{});
+  return data;
+ }catch(err){throw err;}
+}
+async function refreshTrainingState(force=false){
+ if(trainingFetchInFlight)return;
+ const now=Date.now();
+ const minGap=trainingStateData?.training_job?.status==='TRAINING'?550:1400;
+ if(!force&&now-lastTrainingFetchAt<minGap)return;
+ trainingFetchInFlight=true;
+ lastTrainingFetchAt=now;
+ try{
+  const res=await fetch('/api/training/state',{cache:'no-store'});
+  if(!res.ok)return;
+  const d=await res.json();
+  trainingStateData=d;
+  if(state)renderTrainingPanel(state);
+ }catch(_e){}
+ finally{trainingFetchInFlight=false;}
+}
+let trainCoachKey='';
+function renderTrainCoverage(s,col,ds){
+ const grid=$('trainCoverageGrid');
+ if(!grid)return;
+ const counts=(trainingStateData?.counts_by_target||col?.cumulative_counts_by_target||ds?.counts_by_target||{});
+ const ui=window.AirwriteCollectStudio;
+ if(ui&&$('trainCoverageSummaryText')){
+  const sum=ui.formatCharacterCoverageSummary(counts);
+  setText('trainCoverageSummaryText',sum.summaryText);
+ }
+ for(const tab of document.querySelectorAll('.train-cov-tab-btn')){
+  tab.setAttribute('aria-pressed',String(tab.dataset.cat===trainCoverageCat));
+ }
+ const listMap={
+  lowercase:ui?.CHAR_SETS?.LOWERCASE_AZ||'abcdefghijklmnopqrstuvwxyz'.split(''),
+  uppercase:ui?.CHAR_SETS?.UPPERCASE_AZ||'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
+  digits:ui?.CHAR_SETS?.DIGITS_09||'0123456789'.split(''),
+  symbols:ui?.CHAR_SETS?.SYMBOLS_COMMON||['.',',','?','!','-','+','=','*','/','(',')','@','#','&'],
+ };
+ const items=listMap[trainCoverageCat]||listMap.lowercase;
+ const curTarget=col?.prompt?.target_text||$('trainTargetInput')?.value?.trim()||'';
+ const key=trainCoverageCat+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
+ if(key===trainCoverageKey)return;
+ trainCoverageKey=key;
+ const frag=document.createDocumentFragment();
+ for(const ch of items){
+  const n=Number(counts[ch]||0);
+  const tier=ui?ui.getCoverageTier(n):(n<=0?'empty':n<5?'low':'ready');
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.className=`cov-tile cov-${tier}${curTarget===ch?' cov-active':''}`;
+  btn.title=`Train "${ch}" (${n} saved)`;
+  const sym=document.createElement('span');sym.textContent=ch;
+  const cnt=document.createElement('small');cnt.textContent=String(n);
+  btn.append(sym,cnt);
+  btn.onclick=()=>pickTrainTarget(ch);
+  frag.appendChild(btn);
+ }
+ grid.replaceChildren(frag);
+}
+function pickTrainTarget(ch){
+ if($('trainTargetInput'))$('trainTargetInput').value=ch;
+ if(state?.collect){
+  command('collect_set_target',{
+   target_text:ch,
+   stay_on_target:$('trainStayOnTargetCheck')?$('trainStayOnTargetCheck').checked:true,
+  }).then(()=>{trainShowRaw=false;return Promise.all([readState(true),refreshTrainingState(true)]);}).catch(()=>{});
+ }else{
+  notice(`Selected target "${ch}" — start Drill Session when ready.`);
+ }
+}
+function renderTrainingPanel(s){
+ const tr=trainingStateData||{};
+ const cfg=tr.studio_config||{};
+ const col=s?.collect||null;
+ if($('trainNoiseStrength')&&document.activeElement!==$('trainNoiseStrength')){
+  $('trainNoiseStrength').value=cfg.noise_filter_strength||'balanced';
+ }
+ if($('trainProtectDiacriticsCheck'))$('trainProtectDiacriticsCheck').checked=cfg.protect_diacritics!==false;
+ if($('trainExcludeFlaggedCheck'))$('trainExcludeFlaggedCheck').checked=!!cfg.exclude_flagged;
+ if($('trainStorageKbPill'))setText('trainStorageKbPill',`DB: ${tr.storage_kb??0} KB`);
+
+ const tui=window.AirwriteTrainingUI;
+ const predObj=tr.last_prediction||s?.training_summary?.last_prediction||null;
+ if(tui){
+  const ps=tui.formatPredictionSummary(predObj);
+  if($('trainPredBadge'))setText('trainPredBadge',ps.topText);
+  if($('trainBranchBreakdown'))setText('trainBranchBreakdown',ps.branchText);
+  const pillsEl=$('trainPredPills');
+  if(pillsEl){
+   pillsEl.replaceChildren();
+   for(const item of (ps.pills||[])){
+    const sp=document.createElement('span');
+    sp.className='tag';
+    sp.style.textTransform='none';
+    sp.textContent=`${item.label}: ${item.pct}%`;
+    pillsEl.appendChild(sp);
+   }
+  }
+  const met=tui.formatBeforeAfterMetrics(tr);
+  if($('trainModelStatus'))setText('trainModelStatus',met.statusText);
+  if($('trainMetricsLine'))setText('trainMetricsLine',met.accuracyLine);
+  if($('trainConfusionLine'))setText('trainConfusionLine',met.confusionLine||'');
+  if($('trainModelRunBtn')){
+   $('trainModelRunBtn').disabled=!connected||!s?.profile||met.isTraining;
+   $('trainModelRunBtn').textContent=met.isTraining?'Training…':'Train / Improve';
+  }
+  if($('trainModelRollbackBtn'))$('trainModelRollbackBtn').disabled=!connected||!s?.profile||!met.canRollback||met.isTraining;
+  const coachEl=$('trainCoachContainer');
+  const qList=Array.isArray(tr.coach_questions)?tr.coach_questions:[];
+  const cKey=JSON.stringify(qList.map(x=>[x.id,x.question,(x.options||[]).map(o=>o.id)]));
+  if(coachEl&&cKey!==trainCoachKey){
+   trainCoachKey=cKey;
+   tui.renderCoachQuestionCards(coachEl,qList,(q,opt)=>{
+    trainingPost('coach/answer',{question_id:q.id,choice_id:opt.id,option:opt}).then(()=>Promise.all([refreshTrainingState(true),readState(true)])).catch(()=>{});
+   });
+  }
+ }
+ const cp=tr.last_clean_preview;
+ if($('trainCleanDiffMeta')){
+  if(cp&&Array.isArray(cp.removed_segments)){
+   const nRm=cp.removed_segments.length;
+   setText('trainCleanDiffMeta',nRm>0?(trainShowRaw?`Showing RAW uncleaned ink (${nRm} spike/hook segments retained).`:`Auto-Cleaned (${cp.strength||'balanced'}): removed ${nRm} artifact segment(s) shown in dashed red.`):'Clean ink — zero artifacts needed removal.');
+  }else{
+   setText('trainCleanDiffMeta','Auto-Clean ready · dashed red shows reversible removed hooks/spikes.');
+  }
+ }
+ if($('trainRestoreRawBtn'))$('trainRestoreRawBtn').disabled=!(cp&&Array.isArray(cp.raw_strokes)&&cp.raw_strokes.length);
+ if($('trainKeepCleanBtn'))$('trainKeepCleanBtn').disabled=!(cp&&Array.isArray(cp.raw_strokes)&&cp.raw_strokes.length);
+ renderTrainCoverage(s,col,s?.dataset);
+ if(currentStage==='train'&&$('trainStrokeCanvas'))drawTrainStrokeCanvas(s);
+}
+function renderTrain(s){
+ if(!s)return;
+ const col=s.collect, active=!!col, st=s.studio||{}, ds=s.dataset||{};
+ const consented=!!ds.recording_allowed;
+ const live=ownCamera()&&!!s.camera_ready&&!s.calibrating;
+ if($('stepTrainBtn'))$('stepTrainBtn').disabled=false;
+ if($('topTrainBtn'))$('topTrainBtn').disabled=false;
+
+ const badgeInfo=window.AirwriteCollectStudio
+  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,s.fps,s.enabled,s.camera_ready)
+  :{state:s.enabled?(s.camera_ready?'LIVE':'STARTING'):'OFF',text:s.enabled?'Camera LIVE':'Camera OFF',isLive:!!s.camera_ready,isBusy:false,isError:false};
+ const camBtn=$('trainCamToggleBtn'), camBadge=$('trainCamStatusBadge');
+ if(camBtn&&!camToggleBusy){
+  camBtn.disabled=!connected||!!s.tuning?.busy;
+  camBtn.textContent=s.enabled?'Turn Camera OFF':'Turn Camera ON';
+  camBtn.className='cam-pill '+(s.enabled?'live':'');
+ }
+ if(camBadge){
+  camBadge.textContent=badgeInfo.text;
+  camBadge.className='tag';
+  camBadge.style.background=badgeInfo.isLive?'#e2eee5':badgeInfo.isError?'#faefeb':badgeInfo.isBusy?'#fef3c7':'';
+  camBadge.style.color=badgeInfo.isLive?'#1f4c3e':badgeInfo.isError?'#9e4536':badgeInfo.isBusy?'#92400e':'';
+ }
+ if($('trainQuickTrackingMode')&&document.activeElement!==$('trainQuickTrackingMode'))$('trainQuickTrackingMode').value=st.tracking_mode||'LOCKED_HAND';
+ if($('trainQuickCapStrategyWrap'))$('trainQuickCapStrategyWrap').hidden=(st.tracking_mode||'LOCKED_HAND')!=='COLOR_CAP_FINGER';
+ if($('trainQuickCapStrategy')&&document.activeElement!==$('trainQuickCapStrategy'))$('trainQuickCapStrategy').value=st.cap_assist_strategy||'CAP_HYBRID';
+ if($('trainQuickFinger')&&document.activeElement!==$('trainQuickFinger'))$('trainQuickFinger').value=s.finger||'index';
+ const curTrigger=col?.trigger_type||(st.dataset_trigger||'HOLD_SPACE');
+ if($('trainQuickTrigger')){
+  if(document.activeElement!==$('trainQuickTrigger'))$('trainQuickTrigger').value=curTrigger;
+  $('trainQuickTrigger').disabled=active;
+ }
+ const tWarn=$('trainTrackingWarnBanner'), tFix=$('trainFixPinchBtn');
+ const tStatus=st.tracking_status||s.tracking_status||'OK';
+ if(tWarn){
+  const showWarn=tStatus==='PINCH_REQUIRES_HAND_SKELETON'||tStatus==='CAP_UNCALIBRATED';
+  tWarn.hidden=!showWarn;
+  tWarn.textContent=tStatus==='PINCH_REQUIRES_HAND_SKELETON'?'PINCH needs skeleton':'Cap uncalibrated';
+  if(tFix)tFix.hidden=tStatus!=='PINCH_REQUIRES_HAND_SKELETON'||active;
+ }
+ if($('trainConsentBar'))$('trainConsentBar').hidden=!s.profile||consented;
+ if($('trainConsentAcceptBtn'))$('trainConsentAcceptBtn').disabled=!connected||!s.profile||!$('trainConsentCheck')?.checked;
+
+ if($('trainPreviewBox'))$('trainPreviewBox').hidden=!trainPreviewExpanded;
+ if($('trainPreviewToggleBtn')){
+  $('trainPreviewToggleBtn').textContent=trainPreviewExpanded?'Hide Preview':'Show Preview';
+  $('trainPreviewToggleBtn').setAttribute('aria-expanded',String(trainPreviewExpanded));
+ }
+ if($('trainStartSessionBtn')){$('trainStartSessionBtn').hidden=active;$('trainStartSessionBtn').disabled=!connected||!s.profile||!consented||!live||!!s.practice;}
+ if($('trainExitSessionBtn'))$('trainExitSessionBtn').hidden=!active;
+ if($('trainSessionStatusTag'))setText('trainSessionStatusTag',active?col.phase:(!s.profile?'Select Profile':!consented?'Consent Needed':!live?'Camera Off':'Ready'));
+
+ const p=col?.prompt||{};
+ const rev=col?.flagged_review||{};
+ const q=col?.quality||{};
+ if($('trainTargetCardText'))setText('trainTargetCardText',active?(p.target_text||'—'):($('trainTargetInput')?.value?.trim()||'a'));
+ if($('trainTargetCountBadge'))setText('trainTargetCountBadge',active?`Attempt #${(col.current_target_count||0)+1}`:'Attempt #1');
+ if($('trainTargetHint'))setText('trainTargetHint',active?(rev.active?`FLAGGED (${(rev.reasons||[]).join(', ')}): confirm or redo.`:(p.instruction||'Write the target cleanly, then press Enter or release trigger.')):'Click Turn Camera ON & Start Drill Session (zero calibration needed).');
+ if($('trainConfirmBtn'))$('trainConfirmBtn').disabled=!(active&&(col.phase==='RECORDING'||rev.active));
+ if($('trainRedoBtn'))$('trainRedoBtn').disabled=!(active&&(col.phase==='RECORDING'||rev.active||col.saved_samples>0));
+ if($('trainDiscardBtn'))$('trainDiscardBtn').disabled=!(active&&(col.phase==='RECORDING'||rev.active));
+ if($('trainNextBtn'))$('trainNextBtn').disabled=!active||col?.phase==='REST'||col?.phase==='COMPLETED';
+ if($('trainPauseBtn')){$('trainPauseBtn').disabled=!connected||!s.enabled;$('trainPauseBtn').textContent=s.state==='PAUSED'?'Resume (P)':'Pause (P)';}
+
+ if($('trainFpsPill'))setText('trainFpsPill',`FPS: ${q.measured_fps!==undefined&&q.measured_fps!==null?q.measured_fps:(s.enabled?s.fps.toFixed(1):'—')}`);
+ if($('trainVisPill'))setText('trainVisPill',`Vis: ${q.visible_hand_pct!==undefined&&q.visible_hand_pct!==null?q.visible_hand_pct:'—'}%`);
+ if($('trainSamplesPill'))setText('trainSamplesPill',`Samples: ${col?.saved_samples??0}`);
+
+ const strip=Array.isArray(col?.filmstrip)?col.filmstrip:[];
+ const stripKey=JSON.stringify(strip.map(x=>[x.sample_id,x.seq_num,x.discarded,x.confirmed]));
+ if(stripKey!==trainFilmstripKey&&window.AirwriteStudioUI&&$('trainFilmstrip')){
+  trainFilmstripKey=stripKey;
+  window.AirwriteStudioUI.renderFilmstripCards($('trainFilmstrip'),strip,{
+   onReplay:(item)=>{setStage('collect');if(state?.collect)replayCollectSample(state.collect,item);},
+   onRedo:(item)=>{command('collect_redo',{sample_id:item.sample_id}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});},
+   onDiscard:(item)=>{command('collect_discard',{sample_id:item.sample_id}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});},
+  });
+ }
+ const savedNow=col?.saved_samples??-1;
+ const needPoll=currentStage==='train'&&((savedNow!==lastTrainSavedSeen)||(trainingStateData?.training_job?.status==='TRAINING'));
+ lastTrainSavedSeen=savedNow;
+ if(currentStage==='train'){
+  renderTrainingPanel(s);
+  refreshTrainingState(needPoll).catch(()=>{});
+ }
+}
+
+if($('trainBackBoardBtn'))$('trainBackBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
+if($('trainCamToggleBtn'))$('trainCamToggleBtn').onclick=()=>toggleCameraFast(true);
+if($('trainPreviewToggleBtn'))$('trainPreviewToggleBtn').onclick=()=>{trainPreviewExpanded=!trainPreviewExpanded;if(state)renderTrain(state);readState(true).catch(()=>{});};
+if($('trainOverlay'))$('trainOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('trainOverlay')));
+if($('trainQuickTrackingMode'))$('trainQuickTrackingMode').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('trainQuickTrackingMode').value});
+if($('trainQuickCapStrategy'))$('trainQuickCapStrategy').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('trainQuickCapStrategy').value,tracking_mode:'COLOR_CAP_FINGER'});
+if($('trainQuickFinger'))$('trainQuickFinger').onchange=()=>safeCommand('studio_settings',{pen_finger:$('trainQuickFinger').value,track_selected_finger:true});
+if($('trainQuickTrigger'))$('trainQuickTrigger').onchange=()=>{held=false;safeCommand('studio_settings',{trigger_mode:$('trainQuickTrigger').value});};
+if($('trainFixPinchBtn'))$('trainFixPinchBtn').onclick=()=>{held=false;safeCommand('studio_settings',{trigger_mode:'HOLD_SPACE'});};
+if($('trainNoiseStrength'))$('trainNoiseStrength').onchange=()=>trainingPost('settings',{noise_filter_strength:$('trainNoiseStrength').value}).catch(()=>{});
+if($('trainProtectDiacriticsCheck'))$('trainProtectDiacriticsCheck').onchange=()=>trainingPost('settings',{protect_diacritics:$('trainProtectDiacriticsCheck').checked}).catch(()=>{});
+if($('trainExcludeFlaggedCheck'))$('trainExcludeFlaggedCheck').onchange=()=>trainingPost('settings',{exclude_flagged:$('trainExcludeFlaggedCheck').checked}).catch(()=>{});
+if($('trainConsentCheck'))$('trainConsentCheck').onchange=()=>{if(state)renderTrain(state);};
+if($('trainConsentAcceptBtn'))$('trainConsentAcceptBtn').onclick=()=>{
+ command('dataset_consent_accept',{accepted:!!$('trainConsentCheck')?.checked,consent_version:state?.dataset?.consent_version||'1.0'}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
+};
+if($('trainStartSessionBtn'))$('trainStartSessionBtn').onclick=()=>{
+ const tgt=$('trainTargetInput')?.value?.trim()||'a';
+ command('collect_start',{
+  protocol_id:'PILOT',
+  trigger:$('trainQuickTrigger')?.value||'HOLD_SPACE',
+  guide_mode:'ghost',
+  stay_on_target:$('trainStayOnTargetCheck')?$('trainStayOnTargetCheck').checked:true,
+  custom_target:tgt,
+ }).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
+};
+if($('trainExitSessionBtn'))$('trainExitSessionBtn').onclick=()=>command('collect_exit',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
+if($('trainTargetApplyBtn'))$('trainTargetApplyBtn').onclick=()=>{
+ const tgt=$('trainTargetInput')?.value?.trim()||'';
+ if(!tgt){notice('Enter a letter or word first.',true);return;}
+ if(state?.collect){
+  command('collect_set_target',{target_text:tgt,stay_on_target:$('trainStayOnTargetCheck')?$('trainStayOnTargetCheck').checked:true}).then(()=>{trainShowRaw=false;return Promise.all([readState(true),refreshTrainingState(true)]);}).catch(()=>{});
+ }else{
+  notice(`Ready to drill "${tgt}" — click Start Drill Session.`);
+ }
+};
+if($('trainStayOnTargetCheck'))$('trainStayOnTargetCheck').onchange=()=>{
+ const on=$('trainStayOnTargetCheck').checked;
+ if(state?.collect)command('collect_studio_options',{stay_on_target:on}).then(()=>readState(true)).catch(()=>{});
+ else safeCommand('studio_settings',{stay_on_target:on});
+};
+for(const btn of document.querySelectorAll('.train-cat-preset-btn')){
+ btn.onclick=()=>{
+  const pid=btn.dataset.catset;
+  if(state?.collect){
+   command('collect_set_target',{preset_id:pid,stay_on_target:false}).then(()=>{trainShowRaw=false;return Promise.all([readState(true),refreshTrainingState(true)]);}).catch(()=>{});
+  }else{
+   command('collect_start',{protocol_id:pid,trigger:$('trainQuickTrigger')?.value||'HOLD_SPACE',stay_on_target:false,guide_mode:'ghost'}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
+  }
+ };
+}
+for(const tab of document.querySelectorAll('.train-cov-tab-btn')){
+ tab.onclick=()=>{trainCoverageCat=tab.dataset.cat||'lowercase';trainCoverageKey='';if(state)renderTrain(state);};
+}
+if($('trainConfirmBtn'))$('trainConfirmBtn').onclick=()=>{trainShowRaw=false;command('collect_confirm',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});};
+if($('trainRedoBtn'))$('trainRedoBtn').onclick=()=>{trainShowRaw=false;command('collect_redo',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});};
+if($('trainDiscardBtn'))$('trainDiscardBtn').onclick=()=>{trainShowRaw=false;command('collect_discard',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});};
+if($('trainNextBtn'))$('trainNextBtn').onclick=()=>{trainShowRaw=false;command('collect_next_target',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});};
+if($('trainPauseBtn'))$('trainPauseBtn').onclick=pause;
+if($('trainRestoreRawBtn'))$('trainRestoreRawBtn').onclick=()=>{
+ trainShowRaw=true;
+ if(state)renderTrainingPanel(state);
+ const cp=trainingStateData?.last_clean_preview;
+ trainingPost('clean_feedback',{action:'restore',removed_count:(cp?.removed_segments||[]).length}).catch(()=>{});
+};
+if($('trainKeepCleanBtn'))$('trainKeepCleanBtn').onclick=()=>{
+ trainShowRaw=false;
+ if(state)renderTrainingPanel(state);
+ const cp=trainingStateData?.last_clean_preview;
+ trainingPost('clean_feedback',{action:'keep',removed_count:(cp?.removed_segments||[]).length}).catch(()=>{});
+};
+if($('trainModelRunBtn'))$('trainModelRunBtn').onclick=()=>{
+ trainingPost('train',{}).then(()=>{
+  notice('Training dual-stream model on background thread…');
+  setTimeout(()=>refreshTrainingState(true).catch(()=>{}),300);
+ }).catch(()=>{});
+};
+if($('trainModelRollbackBtn'))$('trainModelRollbackBtn').onclick=()=>{
+ trainingPost('rollback',{}).then(()=>notice('Rolled back to previous active model version.')).catch(()=>{});
+};
+let browserCamStream=null, browserCamTimer=null, browserCamInFlight=false, browserCamCanvas=null;
+function stopBrowserWebcam(){
+ if(browserCamTimer){clearInterval(browserCamTimer);browserCamTimer=null;}
+ if(browserCamStream){browserCamStream.getTracks().forEach(t=>t.stop());browserCamStream=null;}
+ if($('browserCamVideo'))$('browserCamVideo').srcObject=null;
+ browserCamInFlight=false;
+}
+if($('browserCamToggle'))$('browserCamToggle').onchange=async()=>{
+ if(!$('browserCamToggle').checked){stopBrowserWebcam();return;}
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+  $('browserCamToggle').checked=false;
+  notice('Browser getUserMedia is unavailable in this browser context.',true);
+  return;
+ }
+ try{
+  const vid=$('browserCamVideo');
+  browserCamStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:320},height:{ideal:240},facingMode:'user'},audio:false});
+  vid.srcObject=browserCamStream;
+  if(!browserCamCanvas){browserCamCanvas=document.createElement('canvas');browserCamCanvas.width=320;browserCamCanvas.height=240;}
+  const bctx=browserCamCanvas.getContext('2d');
+  browserCamTimer=setInterval(async()=>{
+   if(!browserCamStream||browserCamInFlight||vid.readyState<2)return;
+   browserCamInFlight=true;
+   try{
+    bctx.drawImage(vid,0,0,320,240);
+    const dataUrl=browserCamCanvas.toDataURL('image/jpeg',0.65);
+    await fetch('/api/process_frame',{
+     method:'POST',
+     headers:{'Content-Type':'application/json','X-Airwrite':'1'},
+     body:JSON.stringify({client,image_data_url:dataUrl,timestamp_s:Date.now()/1000}),
+    });
+   }catch(_e){}finally{browserCamInFlight=false;}
+  },50);
+  notice('Browser webcam fallback active (/api/process_frame).');
+ }catch(err){
+  stopBrowserWebcam();
+  $('browserCamToggle').checked=false;
+  notice('Browser webcam access denied or failed: '+(err.message||err),true);
+ }
+};
 // Mouse clicks should not leave Start/Stop focused, where the next Space would
 // activate that button. Keyboard navigation retains its normal focus behavior.
 document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});
@@ -1654,36 +2503,42 @@ document.addEventListener('keydown',event=>{
   return;
  }
  if(event.repeat)return;
- if(currentStage==='collect'&&state?.collect&&window.AirwriteCollectStudio){
-  const act=window.AirwriteCollectStudio.collectKeyboardAction(event.key,{
-   inCollectStage:true,
-   isEditable:false,
-   hasModifiers:event.ctrlKey||event.metaKey||event.altKey,
-   collectActive:!!state.collect,
-   canConfirm:!$('collectConfirmBtn').disabled,
-   canRedo:!$('collectRedoBtn').disabled,
-   canDiscard:!$('collectDiscardBtn').disabled,
-   canNextTarget:!$('collectNextTargetBtn').disabled,
-  });
-  if(act){
-   event.preventDefault();
-   if(act==='pause_toggle'){pause();}
-   else{command(act,{}).then(()=>readState(true));}
-   return;
+ if((currentStage==='collect'||currentStage==='train')&&!(event.ctrlKey||event.metaKey||event.altKey)){
+  const inCollect=currentStage==='collect';
+  if(state?.collect&&window.AirwriteCollectStudio){
+   const act=window.AirwriteCollectStudio.collectKeyboardAction(event.key,{
+    inCollectStage:true,
+    isEditable:false,
+    hasModifiers:false,
+    collectActive:!!state.collect,
+    canConfirm:inCollect?!$('collectConfirmBtn').disabled:!$('trainConfirmBtn').disabled,
+    canRedo:inCollect?!$('collectRedoBtn').disabled:!$('trainRedoBtn').disabled,
+    canDiscard:inCollect?!$('collectDiscardBtn').disabled:!$('trainDiscardBtn').disabled,
+    canNextTarget:inCollect?!$('collectNextTargetBtn').disabled:!$('trainNextBtn').disabled,
+   });
+   if(act){
+    event.preventDefault();
+    if(act==='pause_toggle'){pause();}
+    else{stopCollectReplay();trainShowRaw=false;command(act,{}).then(()=>Promise.all([readState(true),currentStage==='train'?refreshTrainingState(true):Promise.resolve()])).catch(()=>{});}
+    return;
+   }
   }
+  const blocked=window.AirwriteTrainingUI
+   ?window.AirwriteTrainingUI.isTrainBlockingBoardHotkey(event.key,{inCollectStage:inCollect,inTrainStage:currentStage==='train',isEditable:false,hasModifiers:false})
+   :(window.AirwriteCollectStudio
+    ?window.AirwriteCollectStudio.isCollectBlockingBoardHotkey(event.key,{inCollectStage:true,isEditable:false,hasModifiers:false})
+    :(key==='enter'||key==='r'||key==='d'||key==='n'||key==='s'||key==='f'||key==='t'));
+  if(blocked){event.preventDefault();return;}
  }
- if(event.key==='Enter'){if(currentStage==='collect'&&state?.collect){event.preventDefault();command('collect_next_target',{}).then(()=>readState(true));return;}event.preventDefault();safeCommand('word_complete');return}
- if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
+ if(event.key==='Enter'){if(currentStage==='board'&&!state?.collect){event.preventDefault();safeCommand('word_complete');}return}
+ if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();if(!state?.practice&&!state?.collect)safeCommand(key==='y'||event.shiftKey?'redo':'undo');return}
  if(event.ctrlKey||event.metaKey||event.altKey)return;
  if(event.isComposing||event.keyCode===229)return;
- if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice){if(event.shiftKey){if(state?.profile)calibrate();}else if(currentStage==='board'){safeCommand('clear');}}}
- else if(key==='s'){if(currentStage==='collect'&&state?.collect){event.preventDefault()}else{event.preventDefault();save()}}
- else if(key==='r'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectRedoBtn').disabled)command('collect_redo',{}).then(()=>readState(true));}
- else if(key==='d'&&state?.collect&&!state.practice){event.preventDefault();if(!$('collectDiscardBtn').disabled)command('collect_discard',{}).then(()=>readState(true));}
- else if(key==='f'&&state&&!state.practice){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}\n  else if(key==='f'&&currentStage==='collect'&&state?.collect){event.preventDefault();safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
- else if(key==='t'&&state&&!state.practice){
-  if(currentStage==='collect'&&state?.collect){event.preventDefault();return;}
-    if(window.AirwriteTypography&&!window.AirwriteTypography.shouldHandleHotkeyT(event,document.activeElement))return;
+ if(key==='p')pause();else if(key==='c'){event.preventDefault();if(!state?.practice&&!state?.collect){if(event.shiftKey){if(state?.profile)calibrate();}else if(currentStage==='board'){safeCommand('clear');}}}
+ else if(key==='s'){if(currentStage==='board'&&!state?.collect){event.preventDefault();save();}}
+ else if(key==='f'&&currentStage==='board'&&state&&!state.practice&&!state.collect){const fingers=['thumb','index','middle','ring','little'];safeCommand('settings',{pen_finger:fingers[(fingers.indexOf(state.finger)+1)%fingers.length]})}
+ else if(key==='t'&&currentStage==='board'&&state&&!state.practice&&!state.collect){
+  if(window.AirwriteTypography&&!window.AirwriteTypography.shouldHandleHotkeyT(event,document.activeElement))return;
   const modes=['INK','FONT','COMPARE','OVERLAY'];
   const cur=(state.view_mode||'INK').toUpperCase();
   const next=modes[(modes.indexOf(cur)+1)%modes.length];
@@ -1719,45 +2574,14 @@ function updateQcActionButtons(){
 }
 function drawQcReplayFrame(relIdx){
  const canvas=$('qcReplayCanvas');
- const ctx=canvas.getContext('2d');
- ctx.clearRect(0,0,canvas.width,canvas.height);
+ drawReplayCanvas(canvas,qcReplayData,relIdx,false);
  if(!qcReplayData||!Array.isArray(qcReplayData.frames)||!qcReplayData.frames.length){
   setText('qcTimeLabel','Frame 0/0 (0.00s)');
   return;
  }
  const frames=qcReplayData.frames;
  const curIdx=Math.max(0,Math.min(frames.length-1,Number(relIdx)||0));
- const sx=canvas.width/Math.max(1,qcReplayData.canvas_width||960);
- const sy=canvas.height/Math.max(1,qcReplayData.canvas_height||540);
- for(let i=1;i<=curIdx;i++){
-  const a=frames[i-1],b=frames[i];
-  if(!a.filtered_xy||!b.filtered_xy)continue;
-  ctx.beginPath();
-  ctx.moveTo(a.filtered_xy[0]*sx,a.filtered_xy[1]*sy);
-  ctx.lineTo(b.filtered_xy[0]*sx,b.filtered_xy[1]*sy);
-  if(!b.valid){ctx.strokeStyle='#ef4444';ctx.setLineDash([3,3]);}
-  else if(b.pen_state==='INK'){ctx.strokeStyle='#38bdf8';ctx.setLineDash([]);}
-  else{ctx.strokeStyle='#64748b';ctx.setLineDash([4,4]);}
-  ctx.lineWidth=b.pen_state==='INK'?2.5:1.2;
-  ctx.stroke();
- }
- ctx.setLineDash([]);
- for(const bd of (qcReplayData.letter_boundaries||[])){
-  const match=frames.find(f=>f.frame_idx===bd.frame_idx&&f.filtered_xy);
-  if(!match)continue;
-  const bx=match.filtered_xy[0]*sx,by=match.filtered_xy[1]*sy;
-  ctx.fillStyle='#f59e0b';
-  ctx.beginPath();ctx.arc(bx,by,4,0,Math.PI*2);ctx.fill();
-  ctx.font='11px sans-serif';
-  ctx.fillText(String(bd.char||'?'),bx+5,Math.max(12,by-5));
- }
  const cur=frames[curIdx];
- if(cur&&cur.filtered_xy){
-  ctx.fillStyle=cur.valid?'#22c55e':'#ef4444';
-  ctx.beginPath();
-  ctx.arc(cur.filtered_xy[0]*sx,cur.filtered_xy[1]*sy,5,0,Math.PI*2);
-  ctx.fill();
- }
  setText('qcTimeLabel',`Frame ${curIdx+1}/${frames.length} (${(cur?.rel_t||0).toFixed(2)}s)`);
 }
 async function loadQcReplay(){
@@ -1834,8 +2658,8 @@ async function submitQcRevision(payload){
   session_id:qcReplayData.session_id,
   sample_id:qcReplayData.sample_id,
   ...payload,
- });
- await refreshQcDashboard(true);
+ }).catch(()=>{});
+ await refreshQcDashboard(true).catch(()=>{});
 }
 $('qcRefreshBtn').onclick=()=>refreshQcDashboard(true);
 $('qcRecognizeCheck').onchange=()=>refreshQcDashboard(true);

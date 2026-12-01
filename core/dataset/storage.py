@@ -327,9 +327,8 @@ class DatasetStorage:
         revs.append(rev_entry)
 
         # Keep original old.target_text untouched so the original label is never lost.
-        # Preserve guide_mode and condition_tags from the old sample
-        guide_mode_old = old.guide_mode if hasattr(old, 'guide_mode') else None
-        condition_tags_old = dict(old.condition_tags) if hasattr(old, 'condition_tags') else {}
+        guide_mode_old = str(getattr(old, "guide_mode", "none") or "none")
+        condition_tags_old = dict(getattr(old, "condition_tags", {}) or {})
         updated = DatasetSample(
             sample_id=old.sample_id,
             target_text=old.target_text,
@@ -691,6 +690,44 @@ class DatasetStorage:
         if not self.writers_dir.is_dir():
             return []
         return sorted(p.name for p in self.writers_dir.iterdir() if p.is_dir())
+
+    def writer_target_counts(
+        self,
+        writer_id: str,
+        *,
+        include_synthetic: bool = True,
+        exclude_session_id: str | None = None,
+    ) -> dict[str, int]:
+        """Count non-discarded samples per target text for a writer from JSON manifests."""
+        wid = validate_safe_id(writer_id, "writer_id")
+        sparent = self._writer_dir(wid) / "sessions"
+        counts: dict[str, int] = {}
+        if not sparent.is_dir():
+            return counts
+        for sdir in sparent.iterdir():
+            if not sdir.is_dir():
+                continue
+            if exclude_session_id and sdir.name == exclude_session_id:
+                continue
+            mpath = sdir / "manifest.json"
+            if not mpath.is_file():
+                continue
+            try:
+                man = json.loads(mpath.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not include_synthetic and man.get("data_origin") == "SYNTHETIC":
+                continue
+            for smp in man.get("samples", []):
+                if not isinstance(smp, dict) or smp.get("discarded"):
+                    continue
+                eff = str(smp.get("target_text") or "")
+                for rev in smp.get("label_revisions", []):
+                    if isinstance(rev, dict) and rev.get("action") == "WRONG_TEXT" and rev.get("corrected_text") is not None:
+                        eff = str(rev.get("corrected_text"))
+                if eff:
+                    counts[eff] = counts.get(eff, 0) + 1
+        return counts
 
     def delete_writer(self, writer_id: str) -> dict[str, Any]:
         """Remove EVERY file and index/manifest entry belonging to writer_id."""

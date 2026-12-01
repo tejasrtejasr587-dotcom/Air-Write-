@@ -114,6 +114,19 @@
       ctx.beginPath();
       ctx.arc(tx, ty, Math.max(3, Math.round(radius * 0.4)), 0, Math.PI * 2);
       ctx.fill();
+      if (cap && cap.enabled && typeof ctx.fillText === 'function') {
+        const confPct = Math.round(Number(cap.conf || 0) * 100);
+        const label = cap.source === 'cap'
+          ? `CAP ${confPct}%`
+          : (cap.source === 'cap_uncalibrated' ? 'CAP UNCAL' : 'CAP FALLBACK');
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        const padX = Math.max(4, Math.min(w - 68, tx + radius + 6));
+        const padY = Math.max(14, Math.min(h - 6, ty - 4));
+        ctx.fillStyle = cap.source === 'cap' ? '#15803d' : '#b45309';
+        ctx.fillRect(padX - 3, padY - 10, Math.min(82, label.length * 6.5 + 8), 14);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(label, padX, padY);
+      }
       ctx.restore();
     } else if (ring.show_x && typeof ctx.moveTo === 'function') {
       const cx = w - 24;

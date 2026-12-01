@@ -12,6 +12,7 @@ import numpy as np
 from airwrite.config import Config
 from core.dataset.card import compute_dataset_card
 from core.dataset.config import DatasetConfig
+from core.dataset.prompts import build_character_coverage
 from core.dataset.replay import config_from_session, replay_filtered
 from core.dataset.schema import (
     DATASET_SCHEMA_VERSION,
@@ -454,6 +455,7 @@ def compute_dataset_dashboard(
                 all_summaries.append(summ)
 
     counts_by_session: dict[str, dict[str, Any]] = {}
+    counts_by_target: Counter[str] = Counter()
     letters_isolated = {chr(c): 0 for c in range(ord("a"), ord("z") + 1)}
     letters_in_text = {chr(c): 0 for c in range(ord("a"), ord("z") + 1)}
     bigram_counts: Counter[str] = Counter()
@@ -505,6 +507,8 @@ def compute_dataset_dashboard(
             if smp.discarded:
                 continue
             eff = effective_target_text(smp)
+            if eff:
+                counts_by_target[eff] += 1
             if smp.label_type == "LETTER" and len(eff) == 1 and eff.lower() in letters_isolated:
                 if eff.islower():
                     letters_isolated[eff] += 1
@@ -536,6 +540,8 @@ def compute_dataset_dashboard(
         "counts_by_class": card["counts_by_class"],
         "counts_by_writer": card["counts_by_writer"],
         "counts_by_session": counts_by_session,
+        "counts_by_target": dict(counts_by_target),
+        "coverage_summary": build_character_coverage(dict(counts_by_target)),
         "counts_by_condition": card["counts_by_condition"],
         "coverage_heatmap": {
             "letters_isolated": letters_isolated,

@@ -1,13 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  CHAR_SETS,
+  CHARACTER_PRESETS,
   STUDIO_PRESETS,
   parseCustomTargetList,
   resolveCollectStartPayload,
   formatCameraLifecycleBadge,
   isPreviewVisible,
   collectKeyboardAction,
+  isCollectBlockingBoardHotkey,
+  normalizeSelfReportedHandedness,
   summarizeCollectStats,
+  getCoverageTier,
+  formatCharacterCoverageSummary,
 } = require('../airwrite/collect_studio_ui.js');
 
 test('STUDIO_PRESETS includes all four presets with Repeat One Target (infinity)', () => {
@@ -47,9 +53,11 @@ test('formatCameraLifecycleBadge shows explicit lifecycle state, FPS, and backen
   assert.equal(formatCameraLifecycleBadge({ lifecycle_state: 'ERROR' }, 0, false, false).isError, true);
 });
 
-test('isPreviewVisible disables preview encoding in collect mode unless expanded', () => {
+test('isPreviewVisible disables preview encoding in collect and train modes unless expanded', () => {
   assert.equal(isPreviewVisible({ stage: 'collect', collectPreviewExpanded: false }), false);
   assert.equal(isPreviewVisible({ stage: 'collect', collectPreviewExpanded: true }), true);
+  assert.equal(isPreviewVisible({ stage: 'train', trainPreviewExpanded: false }), false);
+  assert.equal(isPreviewVisible({ stage: 'train', trainPreviewExpanded: true }), true);
   assert.equal(isPreviewVisible({ stage: 'board', boardPreviewVisible: true }), true);
   assert.equal(isPreviewVisible({ stage: 'calibration' }), true);
 });
@@ -84,4 +92,47 @@ test('summarizeCollectStats reflects schema version, idle dropped frames, and wr
   assert.equal(st.idleFramesDropped, 120);
   assert.match(st.summaryLine, /Schema v2/);
   assert.match(st.summaryLine, /120 idle frames skipped/);
+});
+
+test('normalizeSelfReportedHandedness maps Auto to empty string while keeping Left/Right (H1)', () => {
+  assert.equal(normalizeSelfReportedHandedness('Auto'), '');
+  assert.equal(normalizeSelfReportedHandedness('Left'), 'Left');
+  assert.equal(normalizeSelfReportedHandedness('Right'), 'Right');
+  assert.equal(normalizeSelfReportedHandedness('Ambidextrous'), 'Ambidextrous');
+  assert.equal(normalizeSelfReportedHandedness('unknown'), '');
+});
+
+test('isCollectBlockingBoardHotkey blocks Enter/s/f/t/r/d/n leaks in collect stage (M6)', () => {
+  const inCollect = { inCollectStage: true, isEditable: false, hasModifiers: false };
+  for (const k of ['Enter', 'r', 'd', 'n', 's', 'f', 't', 'S', 'F', 'T']) {
+    assert.equal(isCollectBlockingBoardHotkey(k, inCollect), true);
+  }
+  assert.equal(isCollectBlockingBoardHotkey('s', { inCollectStage: false, isEditable: false, hasModifiers: false }), false);
+  assert.equal(isCollectBlockingBoardHotkey('s', { inCollectStage: true, isEditable: true, hasModifiers: false }), false);
+  assert.equal(isCollectBlockingBoardHotkey('s', { inCollectStage: true, isEditable: false, hasModifiers: true }), false);
+});
+
+test('CHARACTER_PRESETS and coverage helpers cover full a-z, A-Z, 0-9, and symbols sets', () => {
+  assert.equal(CHAR_SETS.LOWERCASE_AZ.length, 26);
+  assert.equal(CHAR_SETS.UPPERCASE_AZ.length, 26);
+  assert.equal(CHAR_SETS.DIGITS_09.length, 10);
+  assert.equal(CHAR_SETS.SYMBOLS_COMMON.length, 14);
+  assert.deepEqual(CHARACTER_PRESETS.map((p) => p.id), ['lowercase_az', 'uppercase_az', 'digits_09', 'symbols_common']);
+
+  const lcPayload = resolveCollectStartPayload('lowercase_az', { trigger: 'HOLD_SPACE' });
+  assert.equal(lcPayload.protocol_id, 'LOWERCASE_AZ');
+  assert.equal(lcPayload.stay_on_target, false);
+
+  assert.equal(getCoverageTier(0), 'empty');
+  assert.equal(getCoverageTier(1), 'low');
+  assert.equal(getCoverageTier(4), 'low');
+  assert.equal(getCoverageTier(5), 'ready');
+
+  const summary = formatCharacterCoverageSummary({ a: 5, b: 2, A: 1, '7': 3, '?': 6 });
+  assert.equal(summary.lowercaseCovered, 2);
+  assert.equal(summary.lowercaseTotal, 26);
+  assert.equal(summary.uppercaseCovered, 1);
+  assert.equal(summary.digitsCovered, 1);
+  assert.equal(summary.symbolsCovered, 1);
+  assert.match(summary.summaryText, /a–z 2\/26/);
 });

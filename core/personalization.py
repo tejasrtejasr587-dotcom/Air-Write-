@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import numpy as np
 
-from airwrite.config import Config
+from airwrite.config import Config, normalize_cap_strategy, normalize_tracking_mode
 from airwrite.filters import OneEuro2D, map_reach
 
 PROFILE_SCHEMA_VERSION = 3
@@ -95,13 +95,13 @@ class PersonalProfile:
     # Step 7 fields
     handedness: str = "Right"
     writing_language: str = "en"
-    tracking_mode: str = "HAND"
+    tracking_mode: str = "LOCKED_HAND"
     preferred_pen_finger: str = "index"
     pen_trigger: str = "space"
     lighting_tag: str = "normal"
     notes: str = ""
     is_assisted: bool = False
-    camera_fingerprint: dict = field(default_factory=lambda: {"camera_id": 0, "width": 640, "height": 480, "fps": 30.0, "mode": "HAND"})
+    camera_fingerprint: dict = field(default_factory=lambda: {"camera_id": 0, "width": 640, "height": 480, "fps": 30.0, "mode": "LOCKED_HAND"})
     short_calibration: dict | None = None
     full_calibration: dict | None = None
     keep_samples: bool = False
@@ -120,6 +120,8 @@ class PersonalProfile:
     cap_mode: bool = False
     cap_color_target: dict | None = None
     cap_conf_threshold: float = 0.55
+    cap_assist_strategy: str = "CAP_HYBRID"
+    cap_color_preset: str | None = None
     pinch_pair: tuple[str, str] = ("thumb", "index")
     pinch_on: float = 0.28
     pinch_off: float = 0.38
@@ -133,6 +135,7 @@ class PersonalProfile:
     stay_on_target: bool = False
     variation_nudge: bool = False
     palm_scale: float = 0.0
+    reach_quad: tuple[tuple[float, float], ...] | None = None
 
     def to_config(self) -> Config:
         """Build a Config from this profile, validated."""
@@ -145,6 +148,8 @@ class PersonalProfile:
             pinch_on=float(self.pinch_on),
             pinch_off=float(self.pinch_off),
             reach_box=self.reach_box,
+            reach_quad=self.reach_quad,
+            baseline_palm_scale=float(self.palm_scale or 0.0),
             mirror=True,
             coordinate_space="mirrored_capture",
             min_cutoff=self.min_cutoff,
@@ -159,8 +164,11 @@ class PersonalProfile:
             bone_thickness=int(self.bone_thickness),
             trail_length=int(self.trail_length),
             non_active_opacity=float(self.non_active_opacity),
+            tracking_mode=normalize_tracking_mode(self.tracking_mode),
             cap_mode=bool(self.cap_mode),
             cap_conf_threshold=float(self.cap_conf_threshold),
+            cap_assist_strategy=normalize_cap_strategy(self.cap_assist_strategy),
+            cap_color_preset=self.cap_color_preset,
         )
 
     def to_dict(self) -> dict:
@@ -191,7 +199,8 @@ class PersonalProfile:
         handedness = str(data.get("handedness", data.get("hand", "Right")))
         pen_trigger = str(data.get("pen_trigger", data.get("trigger_mode", "space")))
         preferred_pen_finger = str(data.get("preferred_pen_finger", "index" if data.get("index_only", True) else "index"))
-        tracking_mode = str(data.get("tracking_mode", "HAND"))
+        tracking_mode = normalize_tracking_mode(str(data.get("tracking_mode", "LOCKED_HAND")))
+        cap_assist_strategy = normalize_cap_strategy(str(data.get("cap_assist_strategy", "CAP_HYBRID")))
         camera_fingerprint = data.get("camera_fingerprint", {
             "camera_id": 0,
             "width": int(data.get("camera_width", 640)),
@@ -270,6 +279,8 @@ class PersonalProfile:
             cap_mode=bool(data.get("cap_mode", False)),
             cap_color_target=data.get("cap_color_target"),
             cap_conf_threshold=float(data.get("cap_conf_threshold", 0.55)),
+            cap_assist_strategy=cap_assist_strategy,
+            cap_color_preset=data.get("cap_color_preset"),
             pinch_pair=tuple(str(x) for x in data.get("pinch_pair", ("thumb", "index"))),
             pinch_on=float(data.get("pinch_on", 0.28)),
             pinch_off=float(data.get("pinch_off", 0.38)),
@@ -283,6 +294,11 @@ class PersonalProfile:
             stay_on_target=bool(data.get("stay_on_target", False)),
             variation_nudge=bool(data.get("variation_nudge", False)),
             palm_scale=float(data.get("palm_scale", 0.0)),
+            reach_quad=(
+                tuple((float(pt[0]), float(pt[1])) for pt in data["reach_quad"])
+                if data.get("reach_quad") is not None
+                else None
+            ),
         )
 
     def save(self, path: str | Path) -> None:

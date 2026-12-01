@@ -166,8 +166,9 @@ def infer_pointing_finger(detection_or_landmarks: Any) -> dict[str, Any]:
 
 
 def _circular_hue_diff(hue_arr: np.ndarray, target_h: float) -> np.ndarray:
-    diff = np.abs(hue_arr - target_h)
-    return np.minimum(diff, 180.0 - diff)
+    from core.cap_tracker import circular_hue_diff
+
+    return circular_hue_diff(hue_arr, target_h)
 
 
 def calibrate_cap_color(
@@ -176,53 +177,9 @@ def calibrate_cap_color(
     palm_scale: float = 0.20,
 ) -> dict[str, Any]:
     """Sample local HSV & Lab statistics around the active fingertip for Colored Cap Assist."""
-    if bgr_frame is None or tip_xy is None:
-        return {"status": "invalid", "reason": "Live camera frame and fingertip required."}
-    if bgr_frame.ndim != 3 or bgr_frame.shape[2] < 3:
-        return {"status": "invalid", "reason": "Expected 3-channel BGR image."}
-    tx, ty = float(tip_xy[0]), float(tip_xy[1])
-    if not (math.isfinite(tx) and math.isfinite(ty) and 0.0 <= tx <= 1.0 and 0.0 <= ty <= 1.0):
-        return {"status": "invalid", "reason": "Fingertip coordinates outside normalized frame."}
+    from core.cap_tracker import calibrate_cap_color_patch
 
-    import cv2
-
-    h_img, w_img = bgr_frame.shape[:2]
-    cx = int(round(tx * (w_img - 1)))
-    cy = int(round(ty * (h_img - 1)))
-    half = max(5, min(20, int(round(10.0 * max(palm_scale, 0.08) / 0.20))))
-    x0, x1 = max(0, cx - half), min(w_img, cx + half + 1)
-    y0, y1 = max(0, cy - half), min(h_img, cy + half + 1)
-    patch = bgr_frame[y0:y1, x0:x1]
-    if patch.size == 0:
-        return {"status": "invalid", "reason": "Empty calibration patch."}
-
-    hsv_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
-    lab_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB).astype(np.float32)
-
-    hsv_med = [float(np.median(hsv_patch[:, :, i])) for i in range(3)]
-    lab_med = [float(np.median(lab_patch[:, :, i])) for i in range(3)]
-    bgr_med = [int(round(float(np.median(patch[:, :, i])))) for i in range(3)]
-
-    h_mad = float(np.median(_circular_hue_diff(hsv_patch[:, :, 0], hsv_med[0])))
-    s_mad = float(np.median(np.abs(hsv_patch[:, :, 1] - hsv_med[1])))
-    v_mad = float(np.median(np.abs(hsv_patch[:, :, 2] - hsv_med[2])))
-    ab_mad = max(
-        float(np.median(np.abs(lab_patch[:, :, 1] - lab_med[1]))),
-        float(np.median(np.abs(lab_patch[:, :, 2] - lab_med[2]))),
-    )
-
-    return {
-        "status": "ok",
-        "hsv_center": [round(x, 2) for x in hsv_med],
-        "lab_center": [round(x, 2) for x in lab_med],
-        "hsv_tol": [
-            round(max(12.0, min(30.0, 3.0 * h_mad + 12.0)), 2),
-            round(max(45.0, min(110.0, 3.0 * s_mad + 45.0)), 2),
-            round(max(55.0, min(120.0, 3.0 * v_mad + 55.0)), 2),
-        ],
-        "lab_tol": round(max(22.0, min(55.0, 3.0 * ab_mad + 22.0)), 2),
-        "hex_preview": f"#{bgr_med[2]:02x}{bgr_med[1]:02x}{bgr_med[0]:02x}",
-    }
+    return calibrate_cap_color_patch(bgr_frame, tip_xy, palm_scale=palm_scale)
 
 
 def detect_colored_cap_roi(
@@ -237,65 +194,15 @@ def detect_colored_cap_roi(
 
     Returns (cap_xy_norm, cap_conf, roi_box_norm). Never raises on empty ROI.
     """
-    if bgr_frame is None or tip_xy is None or not target_color or target_color.get("status") != "ok":
-        return None, 0.0, None
-    tx, ty = float(tip_xy[0]), float(tip_xy[1])
-    if not (math.isfinite(tx) and math.isfinite(ty)):
-        return None, 0.0, None
+    from core.cap_tracker import detect_colored_cap_roi as _detect_roi
 
-    import cv2
-
-    h_img, w_img = bgr_frame.shape[:2]
-    side = max(24, min(96, int(round(base_roi_px * max(palm_scale, 0.08) / 0.20))))
-    half = side // 2
-    cx = int(round(max(0.0, min(1.0, tx)) * (w_img - 1)))
-    cy = int(round(max(0.0, min(1.0, ty)) * (h_img - 1)))
-    x0, x1 = max(0, cx - half), min(w_img, cx + half)
-    y0, y1 = max(0, cy - half), min(h_img, cy + half)
-    roi_box = [x0 / max(1, w_img), y0 / max(1, h_img), x1 / max(1, w_img), y1 / max(1, h_img)]
-    patch = bgr_frame[y0:y1, x0:x1]
-    if patch.size == 0:
-        return None, 0.0, roi_box
-
-    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
-    lab = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB).astype(np.float32)
-
-    hc, sc, vc = [float(v) for v in target_color["hsv_center"]]
-    ht, st, vt = [float(v) for v in target_color["hsv_tol"]]
-    _, ac, bc = [float(v) for v in target_color["lab_center"]]
-    lab_tol = float(target_color.get("lab_tol", 28.0))
-
-    h_ok = _circular_hue_diff(hsv[:, :, 0], hc) <= ht
-    s_ok = np.abs(hsv[:, :, 1] - sc) <= st
-    v_ok = np.abs(hsv[:, :, 2] - vc) <= vt
-    ab_dist = np.sqrt((lab[:, :, 1] - ac) ** 2 + (lab[:, :, 2] - bc) ** 2)
-    lab_ok = ab_dist <= lab_tol
-
-    mask = (h_ok & s_ok & v_ok & lab_ok).astype(np.uint8)
-    count = int(np.count_nonzero(mask))
-    if count < 6:
-        return None, 0.0, roi_box
-
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    if num_labels <= 1:
-        return None, 0.0, roi_box
-    best_idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    area = int(stats[best_idx, cv2.CC_STAT_AREA])
-    if area < 6:
-        return None, 0.0, roi_box
-
-    bx_roi, by_roi = float(centroids[best_idx][0]), float(centroids[best_idx][1])
-    gx = (x0 + bx_roi) / max(1.0, float(w_img - 1))
-    gy = (y0 + by_roi) / max(1.0, float(h_img - 1))
-    bw = max(1, int(stats[best_idx, cv2.CC_STAT_WIDTH]))
-    bh = max(1, int(stats[best_idx, cv2.CC_STAT_HEIGHT]))
-    fill_ratio = float(area / (bw * bh))
-    area_ratio = float(area / max(1, patch.shape[0] * patch.shape[1]))
-    mean_ab = float(np.mean(ab_dist[labels == best_idx]))
-    color_score = max(0.0, 1.0 - mean_ab / max(lab_tol, 1e-6))
-    size_score = min(1.0, area_ratio / 0.06)
-    conf = round(max(0.0, min(1.0, 0.55 * color_score + 0.30 * size_score + 0.15 * fill_ratio)), 4)
-    return (round(float(gx), 6), round(float(gy), 6)), conf, roi_box
+    return _detect_roi(
+        bgr_frame,
+        tip_xy,
+        palm_scale,
+        target_color,
+        base_roi_px=base_roi_px,
+    )
 
 
 def fuse_tip_with_cap(

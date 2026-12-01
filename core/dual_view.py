@@ -397,7 +397,10 @@ class RecognitionScheduler:
 
     def close(self):
         self._closed = True
-        self.executor.shutdown(wait=False, cancel_futures=True)
+        try:
+            self.executor.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            self.executor.shutdown(wait=False)
 
     def get_state(self, word_id: int) -> Optional[RecognitionState]:
         return self._states.get(word_id)

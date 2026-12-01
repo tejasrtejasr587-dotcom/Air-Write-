@@ -58,11 +58,11 @@ class PenController:
         self.dropout_frames = 0
         return PenEvent(reset_filter=True)
 
-    def update(self, valid: bool, trigger: bool) -> PenEvent:
+    def update(self, valid: bool, trigger: bool, *, hard_break: bool = False) -> PenEvent:
         if self.state == State.PAUSED:
             return PenEvent()
         if not valid:
-            if self.state == State.WRITING and trigger:
+            if not hard_break and self.state == State.WRITING and trigger:
                 self.dropout_frames += 1
                 if self.dropout_frames < self.config.recovery_frames:
                     self.previous_trigger = trigger

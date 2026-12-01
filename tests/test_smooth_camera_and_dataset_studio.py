@@ -526,3 +526,260 @@ def test_tracking_never_blocks_on_slow_disk_writer_with_bounded_queue(tmp_path):
     assert rec.save_generation >= 1
     assert len(storage.load_session("w_slow", "s_slow_01").samples) == 8
     rec.close()
+
+
+def test_v2_codec_long_session_and_wide_coords_roundtrip(tmp_path):
+    from core.dataset.codec import extract_npz_summary
+    from core.dataset.schema import CameraFingerprint, ConsentMetadata, DatasetSession, DatasetSessionMetadata, PenStateQuality
+
+    storage = DatasetStorage(tmp_path / "ds_long")
+    consent = storage.save_consent("w_long", accepted=True, timestamp=90.0)
+    lm = np.zeros((3, 21, 3), dtype=np.float32)
+    lm[0, 0] = [4.0, -4.0, 0.25]
+    lm[1, 8] = [0.5, 0.5, -0.1]
+    lm[2, 8] = [0.6, 0.7, 0.0]
+    sess = DatasetSession(
+        metadata=DatasetSessionMetadata(
+            schema_version=2,
+            session_id="s_long_01",
+            writer_id="w_long",
+            protocol_id="PILOT",
+            created_at=100.0,
+            hand="Right",
+            mirror_state=True,
+            trigger_type="HOLD_SPACE",
+            pen_state_quality=PenStateQuality.EXACT.value,
+            camera_fingerprint=CameraFingerprint(
+                device_name="SynthCam",
+                actual_width=640,
+                actual_height=480,
+                actual_fps=30.0,
+            ),
+            software_version="test",
+            config_hash="0" * 64,
+            consent=ConsentMetadata(version=consent.consent_version, timestamp=consent.timestamp, writer_id="w_long"),
+            data_origin=DataOrigin.SYNTHETIC.value,
+            has_world_landmarks=True,
+        ),
+        t=np.array([100.0, 5000.0, 15100.0], dtype=np.float64),
+        frame_age_ms=np.zeros(3, dtype=np.float32),
+        measured_fps=np.full(3, 30.0, dtype=np.float32),
+        seconds_since_rest=np.zeros(3, dtype=np.float32),
+        landmarks_raw=lm,
+        world_landmarks=lm * 1.5,
+        handedness=np.array(["Right", "Right", "Right"], dtype="U8"),
+        confidence=np.ones(3, dtype=np.float32),
+        tracking_valid=np.ones(3, dtype=bool),
+        invalid_reason=np.array([Reason.OK.value, Reason.OK.value, Reason.OK.value], dtype="U20"),
+        trigger_signal=np.zeros(3, dtype=np.float32),
+        pen_state=np.array(["TRANSIT", "INK", "TRANSIT"], dtype="U8"),
+    )
+    sess_dir = storage.save_session(sess)
+    with np.load(sess_dir / "session.npz", allow_pickle=False) as npz:
+        n_f, n_v, dur_s = extract_npz_summary(npz)
+        assert n_f == 3 and n_v == 3
+        assert dur_s == pytest.approx(15000.0, abs=1e-3)
+
+    loaded = storage.load_session("w_long", "s_long_01")
+    assert loaded.t.tolist() == pytest.approx([100.0, 5000.0, 15100.0], abs=1e-6)
+    assert loaded.landmarks_raw[0, 0].tolist() == pytest.approx([4.0, -4.0, 0.25], abs=1e-3)
+
+
+def test_resume_preserves_custom_target_queue_and_label_revision_metadata(tmp_path):
+    storage = DatasetStorage(tmp_path / "ds_custom_resume")
+    storage.save_consent("w_cust", accepted=True, timestamp=10.0)
+    clock = FakeClock(50.0)
+    dcfg = DatasetConfig(idle_timeout_s=0.10, pre_roll_s=0.10)
+    rec = DatasetRecorder(
+        storage,
+        writer_id="w_cust",
+        session_id="s_cust_01",
+        plan=build_session_plan("PILOT", seed=1, config=dcfg),
+        config=dcfg,
+        clock=clock,
+        wall_clock=clock,
+        skip_anchor=True,
+        data_origin=DataOrigin.SYNTHETIC.value,
+        async_save=False,
+    )
+    rec.set_custom_targets(["alpha", "beta", "gamma"], reps=3, guide_mode="baseline", replace_queue=True)
+    for j in range(4):
+        _feed_rec(rec, clock, 1.0 / 30.0, 0.35 + 0.02 * j, 0.50, valid=True, space=True)
+    for _ in range(5):
+        _feed_rec(rec, clock, 1.0 / 30.0, 0.45, 0.50, valid=True, space=False)
+
+    assert len(rec._samples) == 1
+    first_smp_id = rec._samples[0].sample_id
+    rec.close()
+
+    rev = storage.revise_sample_label("w_cust", "s_cust_01", first_smp_id, action="CORRECT", timestamp=120.0)
+    assert rev.guide_mode == "baseline"
+    assert rev.condition_tags
+
+    resumed = DatasetRecorder.resume(storage, "w_cust", "s_cust_01", clock=clock, wall_clock=clock, async_save=False)
+    assert [p.target_text for p in resumed._prompts] == ["alpha", "beta", "gamma"]
+    resumed.close()
+
+
+def test_camera_start_detector_failure_stops_without_retry_loop(tmp_path):
+    calls = 0
+
+    def failing_detector(_cfg):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("detector boom")
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    cfg = Config(dataset_data_root=str(tmp_path / "ds"))
+    runtime = WebRuntime(
+        cfg,
+        capture_factory=lambda idx: SlowFakeCapture(idx, open_delay=0.0, close_delay=0.0),
+        detector_factory=failing_detector,
+        profile_library=lib,
+        dataset_root=tmp_path / "ds",
+    )
+    runtime.start()
+    try:
+        runtime.command({"action": "camera_start", "client": "c1"})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and runtime.enabled:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert runtime.enabled is False
+        assert calls == 1
+        assert runtime.error is not None and "detector boom" in runtime.error
+    finally:
+        runtime.close()
+
+
+def test_collect_trigger_sync_and_mid_session_trigger_lock(tmp_path):
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("WriterA")
+    lib.select(entry["id"])
+
+    class OkDet:
+        def __init__(self, _cfg):
+            pass
+
+        def detect(self, _f, _t):
+            return [_det(0.5, 0.5)]
+
+        def close(self):
+            return None
+
+    cfg = Config(dataset_data_root=str(tmp_path / "ds"))
+    runtime = WebRuntime(
+        cfg,
+        capture_factory=lambda idx: SlowFakeCapture(idx, open_delay=0.0, close_delay=0.0),
+        detector_factory=OkDet,
+        profile_library=lib,
+        dataset_root=tmp_path / "ds",
+    )
+    runtime.start()
+    try:
+        runtime.command({"action": "dataset_consent_accept", "client": "c1", "accepted": True})
+        runtime.command({"action": "start", "client": "c1"})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not runtime.snapshot()["camera_ready"]:
+            time.sleep(0.01)
+        assert runtime.snapshot()["camera_ready"] is True
+
+        runtime.command({"action": "collect_start", "client": "c1", "protocol_id": "PILOT", "trigger": "PINCH"})
+        snap = runtime.snapshot()
+        assert snap["studio"]["dataset_trigger"] == "PINCH"
+        assert snap["collect"]["trigger_type"] == "PINCH"
+
+        with pytest.raises(ValueError, match="Finish & Exit Collect Data"):
+            runtime.command({"action": "studio_settings", "client": "c1", "trigger_mode": "HOLD_SPACE"})
+
+        runtime.command({"action": "collect_exit", "client": "c1"})
+        assert runtime.snapshot()["studio"]["dataset_trigger"] == "HOLD_SPACE"
+    finally:
+        runtime.close()
+
+
+def test_recognition_scheduler_close_fallback_without_cancel_futures():
+    from core.dual_view import RecognitionScheduler, WindowsInkProvider
+
+    class LegacyExecutor:
+        def __init__(self):
+            self.calls = []
+
+        def shutdown(self, wait=True, **kwargs):
+            self.calls.append((wait, kwargs))
+            if "cancel_futures" in kwargs:
+                raise TypeError("unexpected keyword argument 'cancel_futures'")
+
+    sched = RecognitionScheduler(WindowsInkProvider())
+    sched.executor.shutdown(wait=False)
+    legacy = LegacyExecutor()
+    sched.executor = legacy
+    sched.close()
+    assert legacy.calls == [(False, {"cancel_futures": True}), (False, {})]
+
+
+def test_compact_v2_size_reduction_and_zero_velocity_or_media_files(tmp_path):
+    from core.dataset import (
+        FORBIDDEN_MEDIA_EXTENSIONS,
+        DatasetConfig,
+        DatasetRecorder,
+        DatasetStorage,
+        TriggerType,
+        build_session_plan,
+    )
+
+    cfg = DatasetConfig(anchor_hold_seconds=0.1, idle_timeout_s=0.12, trigger=TriggerType.HOLD_SPACE.value)
+    storage = DatasetStorage(tmp_path / "ds", config=cfg)
+    clock = FakeClock(50.0)
+    storage.save_consent("w_comp", accepted=True, consent_version=cfg.consent_version, timestamp=clock())
+    plan = build_session_plan("LOWERCASE_AZ", seed=0, session_index=0, config=cfg)
+    rec = DatasetRecorder(
+        storage,
+        writer_id="w_comp",
+        session_id="s_comp_01",
+        plan=plan,
+        config=cfg,
+        hand="Right",
+        clock=clock,
+        wall_clock=clock,
+        skip_anchor=True,
+        async_save=False,
+    )
+    for k in range(3):
+        for i in range(35):
+            t = clock.advance(1.0 / 30.0)
+            cx = 0.25 + (i / 35.0) * 0.4
+            cy = 0.40 + 0.08 * math.sin(i * 0.25)
+            rec.observe_frame(
+                TrackResult(True, Reason.OK, (cx, cy), 0.20, math.inf, t, cap_xy=(cx, cy), cap_conf=0.88),
+                _det(cx, cy),
+                space_held=True,
+                raw_2d_xy=(cx * 960.0, cy * 640.0),
+                display_2d_xy=(cx * 960.0, cy * 640.0),
+            )
+        rec.observe_frame(TrackResult(True, Reason.OK, (0.65, 0.40), 0.20, math.inf, clock.advance(0.03)), None, space_held=False)
+        rec.observe_frame(TrackResult(True, Reason.OK, (0.65, 0.40), 0.20, math.inf, clock.advance(0.20)), None, space_held=False)
+    rec.close()
+
+    sess = storage.load_session("w_comp", "s_comp_01")
+    npz_path = Path(storage._session_dir("w_comp", "s_comp_01")) / "session.npz"
+    v1_path = tmp_path / "legacy_v1.npz"
+    np.savez_compressed(
+        v1_path,
+        landmarks_raw=sess.landmarks_raw,
+        t=sess.t,
+        tracking_valid=sess.tracking_valid,
+        confidence=sess.confidence,
+        pen_state=sess.pen_state,
+    )
+    assert npz_path.stat().st_size < v1_path.stat().st_size
+
+    with np.load(npz_path) as zf:
+        keys = set(zf.files)
+    assert not any("vel" in k.lower() for k in keys)
+
+    media_files = [
+        p for p in (tmp_path / "ds").rglob("*")
+        if p.is_file() and p.suffix.lower() in FORBIDDEN_MEDIA_EXTENSIONS
+    ]
+    assert media_files == []
