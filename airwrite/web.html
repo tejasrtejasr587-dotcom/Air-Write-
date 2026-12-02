@@ -474,6 +474,7 @@
       <label style="font-size:11px;color:var(--muted);">Track <select id="collectQuickTrackingMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="LOCKED_HAND">Locked Hand</option><option value="ANYONE_HAND">Anyone&apos;s Hand</option><option value="COLOR_CAP_FINGER">Colored Cap</option></select></label>
       <label id="collectQuickCapStrategyWrap" hidden style="font-size:11px;color:var(--muted);">Cap <select id="collectQuickCapStrategy" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="CAP_HYBRID">Hybrid</option><option value="CAP_ONLY">Cap Only</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Trigger <select id="collectQuickTrigger" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="HOLD_SPACE">Hold Space</option><option value="TOGGLE_SPACE">Toggle Space</option><option value="PINCH">Pinch</option></select></label>
+      <span id="collectQuickTriggerHint" class="supporting" style="font-size:11px;color:#b45309;white-space:nowrap;" hidden>Finish &amp; Exit session to change trigger</span>
       <label style="font-size:11px;color:var(--muted);">Hand <select id="collectQuickHand" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Guide <select id="collectQuickGuideMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="ghost">Ghost Target</option><option value="baseline">Baseline</option><option value="none">None</option></select></label>
       <label class="check" style="font-size:11px;"><input id="collectQuickFingerOnly" type="checkbox" checked> Finger-Only</label>
@@ -2000,11 +2001,13 @@ function renderCollect(s){
  if($('collectQuickTrigger')){
   if(document.activeElement!==$('collectQuickTrigger'))$('collectQuickTrigger').value=curTrigger;
   $('collectQuickTrigger').disabled=active;
-  $('collectQuickTrigger').title=active?'Finish & Exit Collect Data before changing trigger mode':'Select trigger mode';
+  $('collectQuickTrigger').title=active?'Finish & Exit session to change trigger':'Select trigger mode';
  }
+ if($('collectQuickTriggerHint'))$('collectQuickTriggerHint').hidden=!active;
  if($('collectTrigger')){
   if(document.activeElement!==$('collectTrigger'))$('collectTrigger').value=curTrigger;
   $('collectTrigger').disabled=active;
+  $('collectTrigger').title=active?'Finish & Exit session to change trigger':'Select trigger mode';
  }
  if($('collectQuickHand')&&document.activeElement!==$('collectQuickHand'))$('collectQuickHand').value=st.hand||'Right';
  if($('collectQuickTrackingMode')&&document.activeElement!==$('collectQuickTrackingMode'))$('collectQuickTrackingMode').value=st.tracking_mode||'LOCKED_HAND';
@@ -2520,9 +2523,11 @@ for(const [bid,pid,catKey] of [
 
 $('collectStartBtn').onclick=()=>{
  const repsRaw=$('collectTargetRepsInput').value.trim();
+ const trigVal=$('collectQuickTrigger')?.value||$('collectTrigger').value;
+ if($('collectTrigger'))$('collectTrigger').value=trigVal;
  const formState={
   protocol_id:$('collectProtocol').value,
-  trigger:$('collectTrigger').value,
+  trigger:trigVal,
   guide_mode:$('collectGuideMode').value,
   distance_tag:$('collectDistance').value,
   lighting_tag:$('collectLighting').value,
@@ -2933,28 +2938,50 @@ if($('browserCamToggle'))$('browserCamToggle').onchange=async()=>{
   notice('Browser webcam access denied or failed: '+(err.message||err),true);
  }
 };
-// Mouse clicks should not leave Start/Stop focused, where the next Space would
-// activate that button. Keyboard navigation retains its normal focus behavior.
+function isTextEditableElement(el){
+ if(!el)return false;
+ const tag=el.tagName?el.tagName.toUpperCase():'';
+ if(tag==='TEXTAREA')return true;
+ if(tag==='INPUT'){
+  const tp=String(el.type||'text').toLowerCase();
+  return !['button','submit','reset','checkbox','radio','range','color'].includes(tp);
+ }
+ if(el.isContentEditable)return true;
+ if(el.getAttribute&&(el.getAttribute('role')==='textbox'||el.getAttribute('contenteditable')==='true'))return true;
+ return false;
+}
+function isToggleTriggerMode(){
+ const activeCollect=state?.collect?.trigger_type;
+ const domStageTrig=currentStage==='collect'
+  ?($('collectQuickTrigger')?.value||$('collectTrigger')?.value)
+  :(currentStage==='train'?$('trainQuickTrigger')?.value:$('trigger')?.value);
+ const raw=activeCollect||state?.trigger||state?.studio?.trigger_mode||domStageTrig||'';
+ return String(raw).toLowerCase()==='toggle_space';
+}
+// Mouse clicks and select changes should not leave toolbar controls holding focus where Space triggers them.
 document.addEventListener('click',event=>{if(event.detail>0)event.target.closest('button')?.blur()});
+document.addEventListener('change',event=>{
+ const el=event.target;
+ if(!el||!el.tagName)return;
+ const tag=el.tagName.toUpperCase();
+ if(tag==='SELECT'||(tag==='INPUT'&&!isTextEditableElement(el)))el.blur();
+});
 document.addEventListener('keydown',event=>{
- const isEditable=el=>{
-  if(!el)return false;
-  const tag=el.tagName?el.tagName.toUpperCase():'';
-  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return true;
-  if(el.isContentEditable)return true;
-  if(el.getAttribute&&(el.getAttribute('role')==='textbox'||el.getAttribute('contenteditable')==='true'))return true;
-  return false;
- };
- if(isEditable(event.target)||isEditable(document.activeElement))return;
+ if(isTextEditableElement(event.target)||isTextEditableElement(document.activeElement))return;
  const key=event.key.toLowerCase();
  if(event.code==='Space'){
-  if(event.target.tagName==='BUTTON')return;
   event.preventDefault();
-  if(!event.repeat&&!held&&state?.enabled&&(!state.practice||state.practice.recording)){
+  if(document.activeElement&&(document.activeElement.tagName==='BUTTON'||document.activeElement.tagName==='SELECT'))document.activeElement.blur();
+  if(event.repeat)return;
+  if(!state?.enabled||(state.practice&&!state.practice.recording))return;
+  if(isToggleTriggerMode()){
+   safeCommand('space',{held:true});
+  }else if(!held){
    held=true;safeCommand('space',{held:true});
   }
   return;
  }
+ if(document.activeElement&&document.activeElement.tagName==='SELECT')return;
  if(event.repeat)return;
  if((currentStage==='collect'||currentStage==='train')&&!(event.ctrlKey||event.metaKey||event.altKey)){
   const inCollect=currentStage==='collect';
@@ -2999,7 +3026,12 @@ document.addEventListener('keydown',event=>{
  }
  else if(key==='escape'&&(state?.calibrating||currentStage==='calibration')){resetCorners();if(wizardUI)wizardUI.controller.sendAction('cancel');}
 });
-document.addEventListener('keyup',event=>{if(event.code==='Space'&&held){held=false;if(state?.trigger!=='toggle_space')safeCommand('space',{held:false})}});
+document.addEventListener('keyup',event=>{
+ if(event.code!=='Space')return;
+ if(!isTextEditableElement(event.target)&&!isTextEditableElement(document.activeElement))event.preventDefault();
+ if(isToggleTriggerMode()){held=false;return;}
+ if(held){held=false;safeCommand('space',{held:false});}
+});
 function lostFocus(){held=false;if(state?.owner===client&&state.enabled)safeCommand('pause')}
 window.addEventListener('blur',lostFocus);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')lostFocus()});

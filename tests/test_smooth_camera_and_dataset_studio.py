@@ -1268,3 +1268,116 @@ def test_collect_instant_start_resume_and_skip_anchor(tmp_path):
         assert snap_resumed["collect"]["phase"] == RecorderPhase.PROMPT_READY.value
     finally:
         rt.close()
+
+
+def test_toggle_space_syncs_collect_and_never_collapses_on_keyup(tmp_path):
+    from core.dataset import RecorderPhase
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("ToggleUser")
+    lib.select(entry["id"])
+
+    tip_pos = {"x": 0.40}
+
+    class MovingDet:
+        def detect(self, _frame, _ts):
+            x = tip_pos["x"]
+            lm = np.zeros((21, 3), dtype=np.float32)
+            lm[0] = [x, 0.64, 0.0]
+            lm[5] = [x - 0.02, 0.50, 0.0]
+            lm[9] = [x, 0.50, 0.0]
+            lm[13] = [x + 0.03, 0.50, 0.0]
+            lm[17] = [x + 0.06, 0.50, 0.0]
+            lm[6] = [x, 0.41, -0.01]
+            lm[7] = [x, 0.39, -0.01]
+            lm[8] = [x, 0.37, -0.02]
+            lm[4] = [x - 0.14, 0.54, 0.0]
+            return [Detection(landmarks=lm, confidence=0.95, handedness="Right")]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    class StreamCap:
+        def __init__(self, _idx):
+            self.actual_width, self.actual_height, self.actual_fps = 320, 240, 30.0
+            self.opened, self.released, self.error = True, False, None
+
+        def start(self):
+            return self
+
+        def take(self):
+            if self.released:
+                return None
+            time.sleep(0.015)
+            return time.monotonic(), np.full((240, 320, 3), 120, dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+        def close(self, timeout=1.0):
+            self.release()
+
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space", recovery_frames=1),
+        capture_factory=StreamCap,
+        detector_factory=lambda _c: MovingDet(),
+        profile_library=lib,
+        dataset_root=tmp_path / "ds",
+    )
+    rt.start()
+    try:
+        rt.command({"action": "dataset_consent_accept", "client": "c1", "accepted": True})
+        rt.command({"action": "start", "client": "c1"})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            s = rt.snapshot()
+            if s["camera_ready"] and s["finger_detected"] and s["state"] == "HOVER":
+                break
+            time.sleep(0.01)
+        assert rt.snapshot()["state"] == "HOVER"
+
+        # Start Collect with TOGGLE_SPACE while runtime previously had HOLD_SPACE -> must sync BOTH
+        rt.command({
+            "action": "collect_start",
+            "client": "c1",
+            "protocol_id": "PILOT",
+            "trigger": "TOGGLE_SPACE",
+            "custom_target": "a",
+            "skip_anchor": True,
+        })
+        snap0 = rt.snapshot()
+        assert snap0["trigger"] == "toggle_space"
+        assert snap0["collect"]["trigger_type"] == "TOGGLE_SPACE"
+        assert snap0["collect"]["phase"] == RecorderPhase.PROMPT_READY.value
+
+        # Keydown #1 toggles WRITING ON
+        rt.command({"action": "space", "client": "c1", "held": True})
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and rt.snapshot()["state"] != "WRITING":
+            time.sleep(0.01)
+        assert rt.snapshot()["state"] == "WRITING"
+
+        # Even if a keyup (held=False) arrives while moving, TOGGLE_SPACE MUST stay WRITING (no single-dot collapse)
+        rt.command({"action": "space", "client": "c1", "held": False})
+        for step in range(10):
+            tip_pos["x"] = 0.42 + step * 0.025
+            time.sleep(0.025)
+        mid_snap = rt.snapshot()
+        assert rt.worker.is_alive()
+        assert mid_snap["state"] == "WRITING"
+        assert mid_snap["active"] is not None and len(mid_snap["active"]) >= 6
+
+        # Keydown #2 toggles WRITING OFF cleanly -> HOVER with a full multi-point stroke
+        rt.command({"action": "space", "client": "c1", "held": True})
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and rt.snapshot()["state"] != "HOVER":
+            time.sleep(0.01)
+        after_snap = rt.snapshot()
+        assert rt.worker.is_alive()
+        assert after_snap["state"] == "HOVER"
+        assert after_snap["strokes"] == 1 and after_snap["ink"] and len(after_snap["ink"][0]) >= 6
+    finally:
+        rt.close()

@@ -169,4 +169,7 @@ test('Canvas Studio CSS/HTML keeps PiP collapse, light/dark tokens, and zero mis
   assert.match(html, /class="pip-meta[^"]*"\s+hidden/);
   assert.match(html, /id="collectHealthFps"[^>]*hidden/);
   assert.match(html, /id="trainFpsPill"[^>]*hidden/);
+  assert.ok(ids.has('collectQuickTriggerHint'));
+  assert.match(html, /Finish &amp; Exit session to change trigger/);
+  assert.match(jsAll, /function isToggleTriggerMode\(\)/);
 });

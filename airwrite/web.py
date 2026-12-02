@@ -92,7 +92,7 @@ from core.dual_view import (
 )
 from core.line_aligner import Mark
 from core.typography import TypographyConfig, list_available_fonts
-from .filters import preview_point
+from .filters import map_reach, preview_point
 from .session import InkSession
 from .pen_controller import State
 from .tracker import HandTracker, LatestFrameCapture, MediaPipeDetector, Reason, highres_monotonic
@@ -1398,12 +1398,21 @@ class WebRuntime:
                     wall_clock=self.wall_clock,
                 )
                 recorder.skip_anchor()
-                collect_cfg = recorder.app_config
+                trig = str(recorder.config.trigger).upper()
+                trig_mode = "pinch" if trig == "PINCH" else ("toggle_space" if trig == "TOGGLE_SPACE" else "space")
+                collect_cfg = replace(self.config, trigger_mode=trig_mode)
+                recorder.app_config = collect_cfg
             else:
                 proto = str(payload.get("protocol_id", "PILOT")).upper()
                 seed = int(payload.get("seed", 0))
                 sess_idx = int(payload.get("session_index", len(self.dataset_storage.list_sessions(writer_id=wid))))
-                trig = str(payload.get("trigger", self.dataset_config.trigger)).upper()
+                raw_trig = str(payload.get("trigger", self.dataset_config.trigger)).strip().upper()
+                trig = {
+                    "SPACE": "HOLD_SPACE",
+                    "HOLD_SPACE": "HOLD_SPACE",
+                    "TOGGLE_SPACE": "TOGGLE_SPACE",
+                    "PINCH": "PINCH",
+                }.get(raw_trig, raw_trig)
                 dist_tag = str(payload.get("distance_tag", "normal"))
                 light_tag = str(payload.get("lighting_tag", getattr(self.profile_settings, "lighting_tag", "normal")))
                 stay_on = bool(payload.get("stay_on_target", self.dataset_config.stay_on_target))
@@ -1432,6 +1441,7 @@ class WebRuntime:
                 trig_mode = "pinch" if trig == "PINCH" else ("toggle_space" if trig == "TOGGLE_SPACE" else "space")
                 collect_cfg = replace(self.config, trigger_mode=trig_mode)
                 fp = self._capture_fingerprint_locked()
+                pipe_snap = dict(self._pipeline_snapshot_locked(), trigger_mode=trig_mode, dataset_trigger=trig)
                 recorder = DatasetRecorder(
                     self.dataset_storage,
                     writer_id=wid,
@@ -1450,7 +1460,7 @@ class WebRuntime:
                     target_reps=tgt_reps,
                     guide_mode=guide_mode,
                     variation_nudge=var_nudge,
-                    pipeline_snapshot=self._pipeline_snapshot_locked(),
+                    pipeline_snapshot=pipe_snap,
                     cleaner_config=self.training_studio.cleaner_config(wid),
                 )
                 custom_tgts = payload.get("custom_targets")
@@ -1466,6 +1476,8 @@ class WebRuntime:
                 elif isinstance(custom_tgt, str) and custom_tgt.strip():
                     recorder.set_custom_target(custom_tgt, reps=tgt_reps, stay_on_target=stay_on, guide_mode=guide_mode)
             self.session.interrupt()
+            self.space_held = False
+            self._toggle_space_held = False
             self.collect_free_session = self.session
             if self._pre_collect_dataset_config is None:
                 self._pre_collect_dataset_config = self.dataset_config
@@ -1483,23 +1495,31 @@ class WebRuntime:
             self.message = "Collect Data closed. Earlier samples were persisted safely."
         elif action == "collect_skip_anchor":
             self.collect.skip_anchor()
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
             self.message = "Anchor skipped. Ready to record."
         elif action == "collect_confirm":
             self.collect.confirm_sample()
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
         elif action == "collect_redo":
             self.collect.redo_sample(sample_id=payload.get("sample_id"))
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
             self.message = "Sample reset for redo."
         elif action == "collect_discard":
             self.collect.discard_sample(sample_id=payload.get("sample_id"))
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
@@ -1527,6 +1547,8 @@ class WebRuntime:
                     stay_on_target=bool(stay) if stay is not None else None,
                     guide_mode=payload.get("guide_mode"),
                 )
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
@@ -1537,6 +1559,8 @@ class WebRuntime:
             self.message = f"Queued +{cnt} extra repeat(s) of current target."
         elif action == "collect_next_target":
             self.collect.next_target()
+            self.space_held = False
+            self._toggle_space_held = False
             self.session.interrupt()
             self.session.canvas.clear()
             self.session.resume()
@@ -1728,6 +1752,12 @@ class WebRuntime:
         if self.collect is not None:
             prev_idx = self.collect._prompt_index
             prev_saved = len(self.collect._samples)
+            active_raw_pt = (self.tip_xy if (tip_src == "cap" or cap_only) else None) or track.point_xy
+            raw_2d_pt = (
+                map_reach(active_raw_pt, self.config, palm_scale=track.palm_scale)
+                if (track.valid and active_raw_pt is not None)
+                else self.session.cursor
+            )
             self.collect.observe_frame(
                 track,
                 det,
@@ -1738,7 +1768,7 @@ class WebRuntime:
                 cap_conf=cap_conf if cap_xy is not None else None,
                 toggle_active_override=(self._toggle_space_held if self.config.trigger_mode == "toggle_space" else None),
                 return_state=False,
-                raw_2d_xy=(event.point if (event is not None and event.append) else self.session.cursor),
+                raw_2d_xy=raw_2d_pt,
                 display_2d_xy=self.session.cursor,
             )
             if self.collect._prompt_index != prev_idx or len(self.collect._samples) != prev_saved:
@@ -2301,11 +2331,16 @@ class WebRuntime:
             elif action == "space":
                 if not isinstance(payload.get("held"), bool):
                     raise ValueError("held must be true or false")
-                prev_eff = self._toggle_space_held if c.trigger_mode == "toggle_space" else self.space_held
-                self.space_held = payload["held"]
-                if c.trigger_mode == "toggle_space" and self.space_held:
-                    self._toggle_space_held = not self._toggle_space_held
-                eff_space = self._toggle_space_held if c.trigger_mode == "toggle_space" else self.space_held
+                if c.trigger_mode == "toggle_space":
+                    prev_eff = self._toggle_space_held
+                    if payload["held"]:
+                        self._toggle_space_held = not self._toggle_space_held
+                        self.space_held = self._toggle_space_held
+                    eff_space = self._toggle_space_held
+                else:
+                    prev_eff = self.space_held
+                    self.space_held = payload["held"]
+                    eff_space = self.space_held
                 if not eff_space:
                     if session.pen.state == State.WRITING:
                         session.apply(session.pen.update(True, False))
