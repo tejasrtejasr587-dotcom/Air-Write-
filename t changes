@@ -1,0 +1,17 @@
+ airwrite/collect_studio_ui.js                  | 170 [32m+++++++[m
+ airwrite/config.py                             |  10 [32m+[m[31m-[m
+ airwrite/tracker.py                            |  72 [32m++[m[31m-[m
+ airwrite/web.html                              | 661 [32m++++++++++++++++++++[m[31m-----[m
+ airwrite/web.py                                | 325 [32m+++++++++[m[31m---[m
+ core/camera_lifecycle.py                       | 275 [32m++++++++++[m
+ core/dataset/__init__.py                       |  22 [32m+[m
+ core/dataset/codec.py                          | 374 [32m++++++++++++++[m
+ core/dataset/config.py                         |  17 [32m+[m[31m-[m
+ core/dataset/privacy.py                        |   9 [32m+[m[31m-[m
+ core/dataset/recorder.py                       | 440 [32m++++++++++++++[m[31m--[m
+ core/dataset/schema.py                         |  51 [32m+[m[31m-[m
+ core/dataset/storage.py                        | 331 [32m++++++++++[m[31m---[m
+ docs/upgrade_report.md                         |  55 [32m++[m
+ tests/test_collect_studio_ui.js                |  87 [32m++++[m
+ tests/test_smooth_camera_and_dataset_studio.py | 528 [32m++++++++++++++++++++[m
+ 16 files changed, 3087 insertions(+), 340 deletions(-)

@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="250" viewBox="0 0 820 250" role="img" aria-label="Hour-of-Day x IDE Heatmap">
+<rect x="0.00" y="0.00" width="820.00" height="250.00" rx="8.00" fill="#1E1E1E" stroke="#3C3C3C" stroke-width="1.00"/>
+<text x="24.00" y="34.00" font-family="Georgia, &quot;Times New Roman&quot;, serif" font-size="18" font-weight="700" fill="#E6E6E6">Hour-of-Day x IDE Heatmap</text>
+<text x="24.00" y="54.00" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="12" fill="#A0A0A0">Hours (00-23) bucketed from recorded ISO local offset; ide=null mapped to Unknown</text>
+<text x="118.42" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">00</text>
+<text x="147.25" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">01</text>
+<text x="176.08" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">02</text>
+<text x="204.92" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">03</text>
+<text x="233.75" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">04</text>
+<text x="262.58" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">05</text>
+<text x="291.42" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">06</text>
+<text x="320.25" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">07</text>
+<text x="349.08" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">08</text>
+<text x="377.92" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">09</text>
+<text x="406.75" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">10</text>
+<text x="435.58" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">11</text>
+<text x="464.42" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">12</text>
+<text x="493.25" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">13</text>
+<text x="522.08" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">14</text>
+<text x="550.92" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">15</text>
+<text x="579.75" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">16</text>
+<text x="608.58" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">17</text>
+<text x="637.42" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">18</text>
+<text x="666.25" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">19</text>
+<text x="695.08" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">20</text>
+<text x="723.92" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">21</text>
+<text x="752.75" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">22</text>
+<text x="781.58" y="224.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#A0A0A0">23</text>
+<text x="94.00" y="102.00" text-anchor="end" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="11" font-weight="600" fill="#E6E6E6">vscode</text>
+<rect x="105.00" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 00:00 — 0 entries</title></rect>
+<rect x="133.83" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 01:00 — 0 entries</title></rect>
+<rect x="162.67" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 02:00 — 0 entries</title></rect>
+<rect x="191.50" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 03:00 — 0 entries</title></rect>
+<rect x="220.33" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 04:00 — 0 entries</title></rect>
+<rect x="249.17" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 05:00 — 0 entries</title></rect>
+<rect x="278.00" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 06:00 — 0 entries</title></rect>
+<rect x="306.83" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 07:00 — 0 entries</title></rect>
+<rect x="335.67" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 08:00 — 0 entries</title></rect>
+<rect x="364.50" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 09:00 — 0 entries</title></rect>
+<rect x="393.33" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 10:00 — 0 entries</title></rect>
+<rect x="422.17" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 11:00 — 0 entries</title></rect>
+<rect x="451.00" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 12:00 — 0 entries</title></rect>
+<rect x="479.83" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 13:00 — 0 entries</title></rect>
+<rect x="508.67" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 14:00 — 0 entries</title></rect>
+<rect x="537.50" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 15:00 — 0 entries</title></rect>
+<rect x="566.33" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 16:00 — 0 entries</title></rect>
+<rect x="595.17" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 17:00 — 0 entries</title></rect>
+<rect x="624.00" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 18:00 — 0 entries</title></rect>
+<rect x="652.83" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 19:00 — 0 entries</title></rect>
+<rect x="681.67" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 20:00 — 0 entries</title></rect>
+<rect x="710.50" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 21:00 — 0 entries</title></rect>
+<rect x="739.33" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 22:00 — 0 entries</title></rect>
+<rect x="768.17" y="77.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>vscode 23:00 — 0 entries</title></rect>
+<text x="94.00" y="146.00" text-anchor="end" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="11" font-weight="600" fill="#E6E6E6">antigravity</text>
+<rect x="105.00" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 00:00 — 0 entries</title></rect>
+<rect x="133.83" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 01:00 — 0 entries</title></rect>
+<rect x="162.67" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 02:00 — 0 entries</title></rect>
+<rect x="191.50" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 03:00 — 0 entries</title></rect>
+<rect x="220.33" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 04:00 — 0 entries</title></rect>
+<rect x="249.17" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 05:00 — 0 entries</title></rect>
+<rect x="278.00" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 06:00 — 0 entries</title></rect>
+<rect x="306.83" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 07:00 — 0 entries</title></rect>
+<rect x="335.67" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 08:00 — 0 entries</title></rect>
+<rect x="364.50" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 09:00 — 0 entries</title></rect>
+<rect x="393.33" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 10:00 — 0 entries</title></rect>
+<rect x="422.17" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 11:00 — 0 entries</title></rect>
+<rect x="451.00" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 12:00 — 0 entries</title></rect>
+<rect x="479.83" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 13:00 — 0 entries</title></rect>
+<rect x="508.67" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 14:00 — 0 entries</title></rect>
+<rect x="537.50" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#858585" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 15:00 — n=1, mean=unrated</title></rect>
+<text x="550.92" y="146.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">1</text>
+<rect x="566.33" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 16:00 — 0 entries</title></rect>
+<rect x="595.17" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 17:00 — 0 entries</title></rect>
+<rect x="624.00" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 18:00 — 0 entries</title></rect>
+<rect x="652.83" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 19:00 — 0 entries</title></rect>
+<rect x="681.67" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 20:00 — 0 entries</title></rect>
+<rect x="710.50" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 21:00 — 0 entries</title></rect>
+<rect x="739.33" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 22:00 — 0 entries</title></rect>
+<rect x="768.17" y="121.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>antigravity 23:00 — 0 entries</title></rect>
+<text x="94.00" y="190.00" text-anchor="end" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="11" font-weight="600" fill="#E6E6E6">Unknown</text>
+<rect x="105.00" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 00:00 — 0 entries</title></rect>
+<rect x="133.83" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 01:00 — 0 entries</title></rect>
+<rect x="162.67" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 02:00 — 0 entries</title></rect>
+<rect x="191.50" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 03:00 — 0 entries</title></rect>
+<rect x="220.33" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 04:00 — 0 entries</title></rect>
+<rect x="249.17" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 05:00 — 0 entries</title></rect>
+<rect x="278.00" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 06:00 — 0 entries</title></rect>
+<rect x="306.83" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 07:00 — 0 entries</title></rect>
+<rect x="335.67" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 08:00 — 0 entries</title></rect>
+<rect x="364.50" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 09:00 — 0 entries</title></rect>
+<rect x="393.33" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 10:00 — 0 entries</title></rect>
+<rect x="422.17" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 11:00 — 0 entries</title></rect>
+<rect x="451.00" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 12:00 — 0 entries</title></rect>
+<rect x="479.83" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 13:00 — 0 entries</title></rect>
+<rect x="508.67" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 14:00 — 0 entries</title></rect>
+<rect x="537.50" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 15:00 — 0 entries</title></rect>
+<rect x="566.33" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 16:00 — 0 entries</title></rect>
+<rect x="595.17" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 17:00 — 0 entries</title></rect>
+<rect x="624.00" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 18:00 — 0 entries</title></rect>
+<rect x="652.83" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 19:00 — 0 entries</title></rect>
+<rect x="681.67" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 20:00 — 0 entries</title></rect>
+<rect x="710.50" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 21:00 — 0 entries</title></rect>
+<rect x="739.33" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 22:00 — 0 entries</title></rect>
+<rect x="768.17" y="165.00" width="26.83" height="42.00" rx="2.00" fill="#252526" stroke="#3C3C3C" stroke-width="0.80"><title>Unknown 23:00 — 0 entries</title></rect>
+</svg>

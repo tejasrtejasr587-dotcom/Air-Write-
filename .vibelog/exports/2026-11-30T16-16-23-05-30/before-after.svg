@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="320" viewBox="0 0 560 320" role="img" aria-label="Before vs. After LESSONS.md">
+<rect x="0.00" y="0.00" width="560.00" height="320.00" rx="8.00" fill="#1E1E1E" stroke="#3C3C3C" stroke-width="1.00"/>
+<text x="24.00" y="34.00" font-family="Georgia, &quot;Times New Roman&quot;, serif" font-size="18" font-weight="700" fill="#E6E6E6">Before vs. After LESSONS.md</text>
+<text x="24.00" y="54.00" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="12" fill="#A0A0A0">Correlational comparison (not causal)</text>
+<rect x="24.00" y="72.00" width="512.00" height="224.00" rx="4.00" fill="#252526" stroke="#3C3C3C" stroke-width="1.00"/>
+<text x="280.00" y="172.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="13" fill="#A0A0A0">Insufficient data: requires &gt;= 5 entries/side (before=0, after=0)</text>
+</svg>

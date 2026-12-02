@@ -31,7 +31,6 @@
   </nav>
   <div class="topbar-right">
     <span id="topTrackingStatusPill" class="status-pill" data-tone="off"><span id="topStatusIcon" aria-hidden="true">○</span><span id="topStatusLabel">Camera Off</span></span>
-    <span id="topFpsPill" class="fps-pill tabular-nums">— fps</span>
     <button id="start" type="button" class="primary cta-44">Start camera</button>
     <button id="drawerToggleBtn" type="button" class="icon-btn" aria-expanded="false" aria-controls="studioDrawer" title="Open Studio Inspector drawer">⚙ Studio</button>
     <button id="themeToggleBtn" type="button" class="icon-btn" aria-label="Toggle light or dark theme" title="Switch Light / Dark theme">◐</button>
@@ -385,6 +384,7 @@
         </div>
         <label class="check"><input id="browserCamToggle" type="checkbox"> Browser Webcam Fallback (getUserMedia)</label>
         <video id="browserCamVideo" autoplay playsinline muted hidden></video>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-secondary);"><span>Capture rate</span><span id="topFpsPill" class="fps-pill tabular-nums">— fps</span></div>
         <p id="timing" class="supporting">Start the camera to measure tracking.</p>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <button id="measure" type="button" disabled>Measure 10 seconds</button>

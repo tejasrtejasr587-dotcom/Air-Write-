@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320" role="img" aria-label="Error Delta Histogram">
+<rect x="0.00" y="0.00" width="760.00" height="320.00" rx="8.00" fill="#1E1E1E" stroke="#3C3C3C" stroke-width="1.00"/>
+<text x="24.00" y="34.00" font-family="Georgia, &quot;Times New Roman&quot;, serif" font-size="18" font-weight="700" fill="#E6E6E6">Error Delta Histogram</text>
+<text x="24.00" y="54.00" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="12" fill="#A0A0A0">Distribution of (errors_added - errors_fixed) centered at 0</text>
+<rect x="56.00" y="76.00" width="676.00" height="196.00" fill="#252526" stroke="#3C3C3C" stroke-width="1.00"/>
+<line x1="394.00" y1="76.00" x2="394.00" y2="272.00" stroke="#A0A0A0" stroke-width="1.00" stroke-dasharray="3 3"/>
+<text x="86.73" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">&lt;= -5</text>
+<text x="148.18" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">-4</text>
+<text x="209.64" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">-3</text>
+<text x="271.09" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">-2</text>
+<text x="332.55" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">-1</text>
+<rect x="374.03" y="76.00" width="39.95" height="196.00" rx="2.00" fill="#858585"/>
+<text x="394.00" y="71.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="11" font-weight="600" fill="#E6E6E6">1</text>
+<text x="394.00" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">0</text>
+<text x="455.45" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">+1</text>
+<text x="516.91" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">+2</text>
+<text x="578.36" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">+3</text>
+<text x="639.82" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">+4</text>
+<text x="701.27" y="290.00" text-anchor="middle" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, sans-serif" font-size="10" fill="#E6E6E6">&gt;= +5</text>
+</svg>

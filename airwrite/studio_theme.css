@@ -214,22 +214,39 @@ input[type="number"] {
   position: sticky;
   top: 0;
   z-index: 40;
-  height: var(--topbar-h);
+  height: 56px;
+  min-height: 56px;
+  max-height: 56px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
   padding: 0 18px;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.studio-topbar button,
+.studio-topbar .status-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .topbar-left,
 .topbar-right {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  white-space: nowrap;
+}
+
+.topbar-right {
+  flex-shrink: 0;
 }
 
 .brand-lockup {
@@ -280,6 +297,8 @@ input[type="number"] {
 .nav-workspace {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   background: var(--bg-surface-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
@@ -313,6 +332,7 @@ input[type="number"] {
 .status-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 5px 11px;
   border-radius: var(--radius-pill);
@@ -322,6 +342,24 @@ input[type="number"] {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#topTrackingStatusPill {
+  width: 118px;
+  min-width: 118px;
+  justify-content: center;
+  text-align: center;
+}
+
+.topbar-left .status-pill {
+  min-width: 114px;
+}
+
+#start {
+  min-width: 118px;
+  justify-content: center;
+  text-align: center;
 }
 
 .status-pill[data-tone="writing"] {
@@ -1424,9 +1462,10 @@ footer.studio-footer {
 
 @media (max-width: 860px) {
   .studio-topbar {
-    height: auto;
-    flex-wrap: wrap;
-    padding: 8px 12px;
+    height: 56px;
+    flex-wrap: nowrap;
+    padding: 0 10px;
+    gap: 6px;
   }
   .pip-camera-card {
     position: static;

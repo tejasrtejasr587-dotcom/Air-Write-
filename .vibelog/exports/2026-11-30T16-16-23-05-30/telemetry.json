@@ -1,0 +1,909 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-30T16:16:24+05:30",
+  "theme": "ide-sync",
+  "summary": {
+    "totalEntries": 1,
+    "scoredEntries": 0,
+    "overallMeanScore": null,
+    "vagueCount": 1,
+    "retryCount": 0,
+    "totalErrorsFixed": 0,
+    "totalErrorsAdded": 0
+  },
+  "rolling": {
+    "windowDays": 7,
+    "referenceDateKey": "2026-11-30",
+    "latestRange": [
+      "2026-11-24",
+      "2026-11-30"
+    ],
+    "priorRange": [
+      "2026-11-17",
+      "2026-11-23"
+    ],
+    "latestCount": 0,
+    "priorCount": 0,
+    "latestMean": null,
+    "priorMean": null,
+    "delta": null,
+    "pctChange": "n/a",
+    "latestEntryIds": [],
+    "priorEntryIds": []
+  },
+  "regressionAlert": {
+    "triggered": false,
+    "thresholdDrop": 10,
+    "minWindowEntries": 5,
+    "drop": null,
+    "reason": "Requires >= 5 scored entries per window (prior=0, latest=0)"
+  },
+  "beforeAfterLessons": {
+    "correlational": true,
+    "label": "Correlational comparison (not causal)",
+    "eligible": false,
+    "minEntriesPerSide": 5,
+    "lessonVersion": null,
+    "lessonTimestamp": null,
+    "beforeCount": 0,
+    "afterCount": 0,
+    "beforeMean": null,
+    "afterMean": null,
+    "delta": null,
+    "beforeEntryIds": [],
+    "afterEntryIds": []
+  },
+  "waterfall": {
+    "mode": "empty",
+    "beforeMean": 0,
+    "afterMean": 0,
+    "bars": [
+      {
+        "key": "base",
+        "label": "Base",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "retries",
+        "label": "Retries",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "errors_fixed",
+        "label": "Errors Fixed",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "errors_added",
+        "label": "Errors Added",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "clamp",
+        "label": "Clamp",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      }
+    ],
+    "netDelta": 0
+  },
+  "overallBreakdown": {
+    "mode": "empty",
+    "beforeMean": 0,
+    "afterMean": 0,
+    "bars": [
+      {
+        "key": "base",
+        "label": "Base",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "retries",
+        "label": "Retries",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "errors_fixed",
+        "label": "Errors Fixed",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "errors_added",
+        "label": "Errors Added",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      },
+      {
+        "key": "clamp",
+        "label": "Clamp",
+        "delta": 0,
+        "start": 0,
+        "end": 0
+      }
+    ],
+    "netDelta": 0
+  },
+  "pareto": {
+    "totalPointsLost": 0,
+    "items": []
+  },
+  "errorDeltaHistogram": {
+    "bins": [
+      {
+        "label": "<= -5",
+        "binIndex": 0,
+        "deltaValue": -5,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "-4",
+        "binIndex": 1,
+        "deltaValue": -4,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "-3",
+        "binIndex": 2,
+        "deltaValue": -3,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "-2",
+        "binIndex": 3,
+        "deltaValue": -2,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "-1",
+        "binIndex": 4,
+        "deltaValue": -1,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "0",
+        "binIndex": 5,
+        "deltaValue": 0,
+        "count": 1,
+        "entry_ids": [
+          "vl_2e392e33-90fd-40ea-acae-b2cc459351d9"
+        ]
+      },
+      {
+        "label": "+1",
+        "binIndex": 6,
+        "deltaValue": 1,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "+2",
+        "binIndex": 7,
+        "deltaValue": 2,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "+3",
+        "binIndex": 8,
+        "deltaValue": 3,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": "+4",
+        "binIndex": 9,
+        "deltaValue": 4,
+        "count": 0,
+        "entry_ids": []
+      },
+      {
+        "label": ">= +5",
+        "binIndex": 10,
+        "deltaValue": 5,
+        "count": 0,
+        "entry_ids": []
+      }
+    ]
+  },
+  "hourIdeHeatmap": {
+    "ides": [
+      "vscode",
+      "antigravity",
+      "Unknown"
+    ],
+    "hours": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "cells": [
+      [
+        {
+          "ide": "vscode",
+          "hour": 0,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 1,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 2,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 3,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 4,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 5,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 6,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 7,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 8,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 9,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 10,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 11,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 12,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 13,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 14,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 15,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 16,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 17,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 18,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 19,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 20,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 21,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 22,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "vscode",
+          "hour": 23,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        }
+      ],
+      [
+        {
+          "ide": "antigravity",
+          "hour": 0,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 1,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 2,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 3,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 4,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 5,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 6,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 7,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 8,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 9,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 10,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 11,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 12,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 13,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 14,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 15,
+          "count": 1,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": [
+            "vl_2e392e33-90fd-40ea-acae-b2cc459351d9"
+          ]
+        },
+        {
+          "ide": "antigravity",
+          "hour": 16,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 17,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 18,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 19,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 20,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 21,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 22,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "antigravity",
+          "hour": 23,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        }
+      ],
+      [
+        {
+          "ide": "Unknown",
+          "hour": 0,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 1,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 2,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 3,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 4,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 5,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 6,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 7,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 8,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 9,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 10,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 11,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 12,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 13,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 14,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 15,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 16,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 17,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 18,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 19,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 20,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 21,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 22,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        },
+        {
+          "ide": "Unknown",
+          "hour": 23,
+          "count": 0,
+          "scoredCount": 0,
+          "meanScore": null,
+          "entry_ids": []
+        }
+      ]
+    ]
+  },
+  "entries": [
+    {
+      "schema_version": 1,
+      "entry_id": "vl_2e392e33-90fd-40ea-acae-b2cc459351d9",
+      "event_type": "session_start",
+      "timestamp": "2026-11-30T15:11:05+05:30",
+      "event_timestamp": "2026-11-30T15:11:05+05:30",
+      "started_at": "2026-11-30T15:11:05+05:30",
+      "ended_at": null,
+      "updated_at": null,
+      "duration_sec": null,
+      "session_id": "sess_9283fe4c-7c02-4685-991a-2813796636b8",
+      "retry_chain_id": null,
+      "ide": "antigravity",
+      "model": null,
+      "workspace_name": "Air-Write--main",
+      "active_file": null,
+      "language": null,
+      "capture_source": "session",
+      "git": {
+        "branch": "feature/step-6b",
+        "head_before": "2c83fa0e3964f64858a29807e1aae52c0aad0afa",
+        "head_after": null,
+        "dirty_baseline": true,
+        "untracked_before": [
+          "airwrite/collect_studio_ui.js",
+          "core/camera_lifecycle.py",
+          "core/dataset/codec.py",
+          "tests/test_collect_studio_ui.js",
+          "tests/test_smooth_camera_and_dataset_studio.py",
+          "try_list.py"
+        ],
+        "untracked_after": [],
+        "files_touched": [],
+        "lines_added": null,
+        "lines_removed": null
+      },
+      "diagnostics": {
+        "before": [],
+        "after": [],
+        "errors_fixed": 0,
+        "errors_added": 0,
+        "error_codes_added": []
+      },
+      "prompt": "",
+      "output": null,
+      "prompt_chars": 0,
+      "output_chars": 0,
+      "rating": null,
+      "score": null,
+      "score_breakdown": null,
+      "flags": {
+        "vague": true,
+        "retry": false
+      },
+      "tags": [],
+      "lesson_version": null,
+      "screenshot_paths": [],
+      "notes": []
+    }
+  ]
+}

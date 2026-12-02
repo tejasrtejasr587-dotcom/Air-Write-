@@ -1,0 +1,27 @@
+VIBELOG SESSION SUMMARY
+=======================
+
+THE SHORT VERSION
+Sessions recorded: 1 (rated: 0)
+Average score: not enough rated sessions yet
+Not enough recent history yet to compare two weekly windows.
+
+WHAT YOU FIXED
+No cleared errors were recorded across 1 session(s) yet.
+
+WHAT HURT YOUR SCORE
+No major errors or repeated attempts hurt your score.
+
+YOUR PATTERNS
+- Very short prompts recorded: 1 out of 1 session(s).
+- Repeated follow-up prompts recorded: 0 out of 1 session(s).
+- Rated sessions: 0 out of 1. Rate sessions to track score changes.
+
+ONE THING TO TRY
+Start your next session with the file name and desired test outcome.
+
+LESSONS.MD STATUS
+Not enough sessions before and after adding LESSONS.md to compare yet.
+
+Full data: telemetry.json
+Charts:    this export folder (.svg and .png files)
