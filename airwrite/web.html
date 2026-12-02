@@ -316,6 +316,7 @@
 
         <div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb (4)</option><option value="index" selected>Index finger (8)</option><option value="middle">Middle finger (12)</option><option value="ring">Ring finger (16)</option><option value="little">Little finger (20)</option></select></div>
         <div class="field"><label for="boardTrackingMode">TRACKING MODE</label><select id="boardTrackingMode"><option value="LOCKED_HAND">1. Standard Hand (Locked)</option><option value="ANYONE_HAND">2. Anyone&apos;s Hand (Open)</option><option value="COLOR_CAP_FINGER">3. Color Finger / Marker Cap</option></select></div>
+        <div class="field"><label for="trackingAnchorSelect">POINTER ANCHOR</label><select id="trackingAnchorSelect"><option value="stabilized_tip" selected>Whole-Hand Stabilized Finger</option><option value="whole_hand">Whole Hand (Palm/Knuckle)</option></select></div>
         <div class="field" hidden><label for="trackingModeSelect">MODE SYNC</label><select id="trackingModeSelect"><option value="LOCKED_HAND">LOCKED_HAND</option><option value="ANYONE_HAND">ANYONE_HAND</option><option value="COLOR_CAP_FINGER">COLOR_CAP_FINGER</option></select></div>
         <div class="field"><label for="handPrefSelect">PREFERRED HAND (Anti-Hijack Note: locks hand, not identity)</label><select id="handPrefSelect"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto (First Locked)</option></select></div>
 
@@ -343,9 +344,9 @@
           </div>
         </div>
 
-        <div class="field"><label for="overlayModeSelect">OVERLAY VISUAL STYLE</label><select id="overlayModeSelect"><option value="FINGER_ONLY">Finger-Only Chain</option><option value="TIP_ONLY">Tip Only + Trail</option><option value="MULTI_COLOR_FINGERS">Multi-Color 5 Fingers</option><option value="FULL_SKELETON">Full Hand Skeleton</option></select></div>
+        <div class="field"><label for="overlayModeSelect">OVERLAY VISUAL STYLE</label><select id="overlayModeSelect"><option value="FULL_SKELETON" selected>Full Hand Skeleton</option><option value="FINGER_ONLY">Finger-Only Chain</option><option value="TIP_ONLY">Tip Only + Trail</option><option value="MULTI_COLOR_FINGERS">Multi-Color 5 Fingers</option></select></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <label class="check"><input id="toolbarFingerOnlyCheck" type="checkbox" checked> Finger-Only Overlay</label>
+          <label class="check"><input id="toolbarFingerOnlyCheck" type="checkbox"> Finger-Only Overlay</label>
           <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;">Tip Color <input id="fingerColorPicker" type="color" value="#38bdf8"><input id="toolbarFingerColorInput" type="color" value="#38bdf8" hidden></label>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;">
@@ -1698,7 +1699,7 @@ let collectFilmstripKey='', collectReplayTimer=null, collectReplayData=null, col
 function renderStudio(s){
  const st=s.studio||{};
  const busy=!!s.practice;
- const overlayMode=st.overlay_mode||'FINGER_ONLY';
+ const overlayMode=st.overlay_mode||'FULL_SKELETON';
  $('toolbarFingerOnlyCheck').checked=overlayMode!=='FULL_SKELETON';
  $('toolbarFingerOnlyCheck').disabled=busy;
  if(document.activeElement!==$('toolbarFingerColorInput'))$('toolbarFingerColorInput').value=st.finger_color||'#38bdf8';
@@ -1731,11 +1732,14 @@ function renderStudio(s){
  if($('feelFastBtn'))$('feelFastBtn').setAttribute('aria-pressed',String(curBeta>=0.16));
  if($('pipTipBadge')){
   const cinfo=s.finger_overlay?.cap;
-  setText('pipTipBadge',cinfo?.source==='cap'?`CAP ${Math.round((cinfo.conf??0)*100)}%`:`${activeF.toUpperCase()} (${{thumb:4,index:8,middle:12,ring:16,little:20}[activeF]||8})`);
+  const anchorMode=st.tracking_anchor||'stabilized_tip';
+  setText('pipTipBadge',cinfo?.source==='cap'?`CAP ${Math.round((cinfo.conf??0)*100)}%`:(anchorMode==='whole_hand'?'PALM LOCK':`${activeF.toUpperCase()} (${{thumb:4,index:8,middle:12,ring:16,little:20}[activeF]||8})`));
  }
  $('detectFingerBtn').disabled=!connected||!ownCamera()||!s.camera_ready||busy;
  if(document.activeElement!==$('overlayModeSelect'))$('overlayModeSelect').value=overlayMode;
  $('overlayModeSelect').disabled=busy;
+ if($('trackingAnchorSelect')&&document.activeElement!==$('trackingAnchorSelect'))$('trackingAnchorSelect').value=st.tracking_anchor||'stabilized_tip';
+ if($('trackingAnchorSelect'))$('trackingAnchorSelect').disabled=busy;
  if(document.activeElement!==$('fingerColorPicker'))$('fingerColorPicker').value=st.finger_color||'#38bdf8';
  $('fingerColorPicker').disabled=busy;
  if(document.activeElement!==$('tipRadiusRange'))$('tipRadiusRange').value=String(st.tip_radius??10);
@@ -1953,7 +1957,7 @@ function renderCollect(s){
   if(colFix)colFix.hidden=colTStatus!=='PINCH_REQUIRES_HAND_SKELETON'||active;
  }
  if($('collectQuickGuideMode')&&document.activeElement!==$('collectQuickGuideMode'))$('collectQuickGuideMode').value=(col?col.guide_mode:st.guide_mode)||'ghost';
- if($('collectQuickFingerOnly'))$('collectQuickFingerOnly').checked=(st.overlay_mode||'FINGER_ONLY')!=='FULL_SKELETON';
+ if($('collectQuickFingerOnly'))$('collectQuickFingerOnly').checked=(st.overlay_mode||'FULL_SKELETON')!=='FULL_SKELETON';
  if($('collectQuickMirror')){$('collectQuickMirror').checked=!!s.mirror;$('collectQuickMirror').disabled=true;$('collectQuickMirror').title='Capture mirroring is mandatory.';}
 
  setText('collectWriterBadge',ds.writer_id||'—');
@@ -2199,6 +2203,7 @@ $('handFingerRingBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'ri
 $('handFingerLittleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'little',track_selected_finger:true});
 $('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState(true)).catch(()=>{});
 $('overlayModeSelect').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('overlayModeSelect').value});
+if($('trackingAnchorSelect'))$('trackingAnchorSelect').onchange=()=>safeCommand('studio_settings',{tracking_anchor:$('trackingAnchorSelect').value});
 $('fingerColorPicker').onchange=()=>safeCommand('studio_settings',{finger_color:$('fingerColorPicker').value});
 $('tipRadiusRange').onchange=()=>safeCommand('studio_settings',{tip_radius:Number($('tipRadiusRange').value)});
 $('boneThicknessRange').onchange=()=>safeCommand('studio_settings',{bone_thickness:Number($('boneThicknessRange').value)});

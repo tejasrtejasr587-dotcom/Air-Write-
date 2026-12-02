@@ -110,7 +110,8 @@ class PersonalProfile:
     # Part 2 & Part 4 customization fields (numeric timing/threshold defaults UNVALIDATED)
     mirror_state: bool = True
     track_selected_finger: bool = False
-    overlay_mode: str = "FINGER_ONLY"
+    overlay_mode: str = "FULL_SKELETON"
+    tracking_anchor: str = "stabilized_tip"
     finger_color: str = "#38bdf8"
     multi_finger_colors: tuple[str, ...] = ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899")
     tip_radius: int = 10
@@ -165,6 +166,7 @@ class PersonalProfile:
             trail_length=int(self.trail_length),
             non_active_opacity=float(self.non_active_opacity),
             tracking_mode=normalize_tracking_mode(self.tracking_mode),
+            tracking_anchor=str(self.tracking_anchor or "stabilized_tip"),
             cap_mode=bool(self.cap_mode),
             cap_conf_threshold=float(self.cap_conf_threshold),
             cap_assist_strategy=normalize_cap_strategy(self.cap_assist_strategy),
@@ -269,7 +271,8 @@ class PersonalProfile:
             dataset_writer_id=data.get("dataset_writer_id"),
             mirror_state=bool(data.get("mirror_state", True)),
             track_selected_finger=bool(data.get("track_selected_finger", False)),
-            overlay_mode=str(data.get("overlay_mode", "FINGER_ONLY")),
+            overlay_mode=str(data.get("overlay_mode", "FULL_SKELETON")),
+            tracking_anchor=str(data.get("tracking_anchor", "stabilized_tip")),
             finger_color=str(data.get("finger_color", "#38bdf8")),
             multi_finger_colors=tuple(str(c) for c in data.get("multi_finger_colors", ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899"))),
             tip_radius=int(data.get("tip_radius", 10)),

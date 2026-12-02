@@ -71,6 +71,33 @@
       ctx.restore();
     }
 
+    const palmAnchor = fingerOverlay.palm_anchor_xy;
+    const tip = fingerOverlay.tip_xy;
+    if (Array.isArray(palmAnchor) && palmAnchor.length === 2 && typeof ctx.moveTo === 'function') {
+      const px = palmAnchor[0] * w;
+      const py = palmAnchor[1] * h;
+      ctx.save();
+      if (fingerOverlay.tracking_anchor === 'whole_hand' && Array.isArray(tip) && tip.length === 2) {
+        ctx.strokeStyle = fingerOverlay.active_color || '#38bdf8';
+        ctx.globalAlpha = 0.7;
+        ctx.lineWidth = 1.6;
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(tip[0] * w, tip[1] * h);
+        ctx.stroke();
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      }
+      ctx.strokeStyle = fingerOverlay.active_color || '#38bdf8';
+      ctx.fillStyle = fingerOverlay.active_color || '#38bdf8';
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     const cap = fingerOverlay.cap;
     if (cap && cap.enabled && Array.isArray(cap.roi_box) && cap.roi_box.length === 4) {
       ctx.save();
@@ -86,7 +113,6 @@
       ctx.restore();
     }
 
-    const tip = fingerOverlay.tip_xy;
     const ring = fingerOverlay.ring_style || {};
     if (Array.isArray(tip) && tip.length === 2) {
       const tx = tip[0] * w;

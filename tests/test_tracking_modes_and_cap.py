@@ -595,3 +595,129 @@ def test_browser_webcam_process_frame_and_telemetry_counters(tmp_path):
         server.shutdown()
         server.server_close()
         runtime.close()
+
+
+def test_whole_hand_stabilization_carries_blur_spikes_and_triggers_antibridge_past_limit():
+    from airwrite.pen_controller import State
+    from airwrite.session import InkSession
+
+    cfg = Config(trigger_mode="space", tracking_anchor="stabilized_tip").validate()
+    tracker = HandTracker(cfg)
+    session = InkSession(cfg)
+
+    h0 = _make_hand((0.40, 0.50))
+    r0 = tracker.update([h0], 1.000, 1.000)
+    assert r0.valid and r0.palm_anchor_xy is not None
+    session.update(r0, space_held=False)
+    assert session.pen.state == State.HOVER
+
+    h1 = _make_hand((0.42, 0.50))
+    r1 = tracker.update([h1], 1.033, 1.033)
+    assert r1.valid and not r1.stabilized_carry
+    session.update(r1, space_held=True)
+    assert session.pen.state == State.WRITING
+    tip_rel_x = r1.point_xy[0] - r1.palm_anchor_xy[0]
+    tip_rel_y = r1.point_xy[1] - r1.palm_anchor_xy[1]
+
+    # 2 consecutive frames where fingertip suffers extreme blur spike while palm moves smoothly
+    for step, cx in enumerate((0.44, 0.46), start=2):
+        ts = 1.0 + step * 0.033
+        h_spike = _make_hand((cx, 0.50))
+        h_spike.landmarks[8, :2] = [0.88, 0.14]  # wild anatomical detachment/jump
+        tr = tracker.update([h_spike], ts, ts)
+        assert tr.valid and tr.stabilized_carry is True
+        expected_x = tr.palm_anchor_xy[0] + tip_rel_x
+        expected_y = tr.palm_anchor_xy[1] + tip_rel_y
+        assert abs(tr.point_xy[0] - expected_x) < 1e-5
+        assert abs(tr.point_xy[1] - expected_y) < 1e-5
+        session.update(tr, space_held=True)
+        assert session.pen.state == State.WRITING
+
+    # 3rd consecutive spiked frame (> 2 frames carry limit) -> hard_break Anti-Bridge SUSPENDED
+    h_spike3 = _make_hand((0.48, 0.50))
+    h_spike3.landmarks[8, :2] = [0.88, 0.14]
+    tr3 = tracker.update([h_spike3], 1.132, 1.132)
+    assert not tr3.valid and tr3.hard_break is True
+    session.update(tr3, space_held=True)
+    assert session.pen.state == State.SUSPENDED
+    assert session.pen.require_fresh_trigger is True
+
+
+def test_whole_hand_palm_anchor_immune_to_tip_curl_and_runtime_default_full_skeleton(tmp_path):
+    cfg = Config(trigger_mode="space", tracking_anchor="whole_hand", track_selected_finger=True).validate()
+    assert cfg.overlay_mode == "FULL_SKELETON"
+    tracker = HandTracker(cfg)
+
+    h1 = _make_hand((0.45, 0.52))
+    r1 = tracker.update([h1], 1.000, 1.000)
+    assert r1.valid and r1.tracking_anchor == "whole_hand"
+    expected1 = 0.65 * h1.landmarks[5, :2] + 0.35 * np.array(r1.palm_anchor_xy)
+    assert r1.point_xy[0] == pytest.approx(float(expected1[0]), abs=1e-5)
+    assert r1.point_xy[1] == pytest.approx(float(expected1[1]), abs=1e-5)
+
+    # Curl/jitter fingertip wildly on frame 2 -> whole_hand pointer stays glued smoothly to palm/knuckle
+    h2 = _make_hand((0.48, 0.51))
+    h2.landmarks[8, :2] = [0.92, 0.88]
+    r2 = tracker.update([h2], 1.033, 1.033)
+    assert r2.valid and r2.tracking_anchor == "whole_hand"
+    expected2 = 0.65 * h2.landmarks[5, :2] + 0.35 * np.array(r2.palm_anchor_xy)
+    assert r2.point_xy[0] == pytest.approx(float(expected2[0]), abs=1e-5)
+    assert r2.point_xy[1] == pytest.approx(float(expected2[1]), abs=1e-5)
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("AnchorUser")
+    lib.select(entry["id"])
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space"),
+        profile_library=lib,
+        detector_factory=lambda _c: None,
+        capture_factory=lambda _idx: None,
+        dataset_root=tmp_path / "ds",
+    )
+    try:
+        snap0 = rt.snapshot()
+        assert snap0["studio"]["overlay_mode"] == "FULL_SKELETON"
+        assert snap0["studio"]["tracking_anchor"] == "stabilized_tip"
+        res = rt.command({"action": "studio_settings", "client": "c1", "tracking_anchor": "whole_hand"})
+        assert res["studio"]["tracking_anchor"] == "whole_hand"
+    finally:
+        rt.close()
+
+
+def test_whole_hand_antibridge_on_multiframe_loss_and_overlap():
+    from airwrite.pen_controller import State
+    from airwrite.session import InkSession
+
+    cfg = Config(trigger_mode="space", tracking_anchor="whole_hand", hijack_iou=0.15).validate()
+    tracker = HandTracker(cfg)
+    session = InkSession(cfg)
+
+    h1 = _make_hand((0.50, 0.50))
+    session.update(tracker.update([h1], 1.000, 1.000), space_held=False)
+    session.update(tracker.update([_make_hand((0.51, 0.50))], 1.033, 1.033), space_held=True)
+    assert session.pen.state == State.WRITING
+
+    # Overlapping second hand (IoU > 0.15) suspends writing & requires fresh trigger
+    h_ov = _make_hand((0.52, 0.50), handedness="Left")
+    for k in range(3):
+        ts = 1.066 + k * 0.033
+        r_ov = tracker.update([h1, h_ov], ts, ts)
+        assert not r_ov.valid and r_ov.reason == Reason.HIJACK_OVERLAP
+        session.update(r_ov, space_held=True)
+    assert session.pen.state == State.SUSPENDED
+    assert session.pen.require_fresh_trigger is True
+
+    # Recover trigger release -> fresh stroke -> multi-frame hand loss suspends cleanly
+    for k in range(cfg.recovery_frames + 1):
+        ts = 1.200 + k * 0.033
+        session.update(tracker.update([_make_hand((0.51, 0.50))], ts, ts), space_held=False)
+    session.update(tracker.update([_make_hand((0.52, 0.50))], 1.350, 1.350), space_held=True)
+    assert session.pen.state == State.WRITING
+
+    for k in range(cfg.recovery_frames):
+        ts = 1.383 + k * 0.033
+        r_lost = tracker.update([], ts, ts)
+        assert not r_lost.valid and r_lost.reason == Reason.NO_HAND
+        session.update(r_lost, space_held=True)
+    assert session.pen.state == State.SUSPENDED
+    assert session.pen.require_fresh_trigger is True

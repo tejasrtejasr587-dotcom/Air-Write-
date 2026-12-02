@@ -9,8 +9,17 @@ import time
 import sys
 from dataclasses import replace
 import numpy as np
-from .config import Config, normalize_tracking_mode
+from .config import Config, normalize_tracking_anchor, normalize_tracking_mode
 from .pen_controller import PinchTrigger
+
+
+_FINGER_CHAINS: dict[str, tuple[int, int, int, int]] = {
+    "thumb": (1, 2, 3, 4),
+    "index": (5, 6, 7, 8),
+    "middle": (9, 10, 11, 12),
+    "ring": (13, 14, 15, 16),
+    "little": (17, 18, 19, 20),
+}
 
 
 class Reason(str, Enum):
@@ -40,6 +49,44 @@ class TrackResult:
     hard_break: bool = False
     finger_warning: str | None = None
     reacquired: bool = False
+    tracking_anchor: str = "stabilized_tip"
+    palm_anchor_xy: tuple[float, float] | None = None
+    stabilized_carry: bool = False
+
+
+def compute_palm_frame(landmarks: np.ndarray, config: Config) -> tuple[np.ndarray, float, bool]:
+    """Return (5-point rigid palm anchor XY, raw palm scale, has_rigid_knuckles)."""
+    xy = np.asarray(landmarks[:, :2], dtype=np.float64)
+    p0 = xy[config.wrist]
+    p9 = xy[config.middle_mcp]
+    raw_scale = float(np.linalg.norm(p9 - p0))
+    mcp_ok = (
+        raw_scale > np.finfo(float).eps
+        and not np.allclose(xy[5], 0.0)
+        and not np.allclose(xy[13], 0.0)
+        and not np.allclose(xy[17], 0.0)
+        and float(np.linalg.norm(xy[5] - xy[17])) > 0.05 * raw_scale
+    )
+    if mcp_ok:
+        indices = [i for i in getattr(config, "palm_anchor_indices", (0, 5, 9, 13, 17)) if 0 <= i < xy.shape[0]]
+        anchor = np.mean(xy[indices], axis=0) if indices else (p0 + p9) / 2.0
+        return anchor.astype(np.float64), raw_scale, True
+    return ((p0 + p9) / 2.0).astype(np.float64), raw_scale, False
+
+
+def _is_tip_anatomically_dislocated(lm_xy: np.ndarray, finger: str, scale: float) -> bool:
+    """True when fingertip separates implausibly far from its MCP/PIP/DIP chain."""
+    mcp, pip, dip, tip = _FINGER_CHAINS.get(finger, (5, 6, 7, 8))
+    if scale <= np.finfo(float).eps:
+        return True
+    if float(np.linalg.norm(lm_xy[tip] - lm_xy[pip])) / scale > 1.45:
+        return True
+    if float(np.linalg.norm(lm_xy[tip] - lm_xy[mcp])) / scale > 2.15:
+        return True
+    if not np.allclose(lm_xy[dip], 0.0) and float(np.linalg.norm(lm_xy[dip] - lm_xy[pip])) <= 1.2 * scale:
+        if float(np.linalg.norm(lm_xy[tip] - lm_xy[dip])) / scale > 0.90:
+            return True
+    return False
 
 
 def check_index_middle_disambiguation(landmarks: np.ndarray, pen_finger: str) -> str | None:
@@ -111,15 +158,24 @@ class HandTracker:
         self.tip_offset = None
         self.tip_timestamp = None
         self.tip_index = None
+        self._tip_rel = None
+        self._carry_frames = 0
+        self._smoothed_palm_scale = None
         self.last_detection = None
         self._reacquire_hint = None  # (centroid, scale, lost_ts, handedness)
 
+    def _clear_active_lock(self) -> None:
+        self.centroid = None
+        self.tip_offset = self.tip_timestamp = self.tip_index = None
+        self._tip_rel = None
+        self._carry_frames = 0
+        self._smoothed_palm_scale = None
+        self.last_detection = None
+
     def reset_lock(self) -> None:
         """Clear current hand/tip lock cleanly (used on mode/hand changes)."""
-        self.centroid = None
         self.invalid_since = None
-        self.tip_offset = self.tip_timestamp = self.tip_index = None
-        self.last_detection = None
+        self._clear_active_lock()
         self._reacquire_hint = None
 
     def set_tracking_mode(self, mode: str) -> str:
@@ -150,6 +206,9 @@ class HandTracker:
                 self._reacquire_hint = (prev_c.copy(), prev_scale, float(now), str(prev_det.handedness or ""))
             self.centroid = None
             self.tip_offset = self.tip_timestamp = self.tip_index = None
+            self._tip_rel = None
+            self._carry_frames = 0
+            self._smoothed_palm_scale = None
         mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
         return TrackResult(
             False,
@@ -163,13 +222,42 @@ class HandTracker:
             finger_warning=finger_warning,
         )
 
+    @staticmethod
+    def _is_index_curled(hand: Detection, config: Config, tip: np.ndarray, lm: np.ndarray) -> bool:
+        if hand.landmarks.shape[1] >= 3 and not np.allclose(hand.landmarks[:, 2], 0):
+            return bool(
+                np.linalg.norm(hand.landmarks[config.index_tip, :3] - hand.landmarks[config.wrist, :3])
+                <= np.linalg.norm(hand.landmarks[config.index_pip, :3] - hand.landmarks[config.wrist, :3])
+            )
+        if np.linalg.norm(tip - lm[config.wrist]) <= np.linalg.norm(lm[config.index_pip] - lm[config.wrist]):
+            tip_dir = tip - lm[config.index_pip]
+            palm_dir = lm[config.middle_mcp] - lm[config.wrist]
+            return float(np.dot(tip_dir, palm_dir)) <= 0.0
+        return False
+
+    def _pinch_ratio(self, config: Config, lm: np.ndarray, scale: float, *, selected_idx: int | None = None, tip_override: np.ndarray | None = None) -> float:
+        pair_a, pair_b = getattr(config, "pinch_pair", ("thumb", "index"))
+        idx_a = config.fingers.get(pair_a, config.thumb_tip)
+        idx_b = config.fingers.get(pair_b, config.index_tip)
+        pt_a = tip_override if (tip_override is not None and idx_a == selected_idx) else lm[idx_a]
+        pt_b = tip_override if (tip_override is not None and idx_b == selected_idx) else lm[idx_b]
+        return float(np.linalg.norm(pt_a - pt_b) / scale)
+
+    def _record_palm_state(self, palm_anchor: np.ndarray, scale: float, now: float, hand: Detection) -> None:
+        self.centroid = palm_anchor.copy()
+        self._smoothed_palm_scale = scale
+        self.invalid_since = None
+        self.last_detection = hand
+        self._reacquire_hint = (self.centroid.copy(), scale, float(now), str(hand.handedness or ""))
+
     def update(self, detections: list[Detection], timestamp: float, now: float) -> TrackResult:
         c = self.config
         mode = normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND"))
+        anchor_mode = normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip"))
         previous = self.last_timestamp
         if not math.isfinite(timestamp) or not math.isfinite(now):
             # Do not poison the last good timestamp with NaN/inf input.
-            return TrackResult(False, Reason.STALE, None, 0.0, math.inf, timestamp, tracking_mode=mode)
+            return TrackResult(False, Reason.STALE, None, 0.0, math.inf, timestamp, tracking_mode=mode, tracking_anchor=anchor_mode)
         if previous is not None and timestamp <= previous:
             return self.invalid(Reason.STALE, timestamp, now)
         self.last_timestamp = timestamp
@@ -178,10 +266,9 @@ class HandTracker:
         if previous is not None and (timestamp - previous) * 1000 > c.stale_ms:
             # Even a fresh new frame cannot bridge a processing/capture outage.
             return self.invalid(Reason.STALE, timestamp, now)
-        # If no callbacks occurred during a long invalid period, expire before selection.
+        # If no callbacks occurred during a long invalid period, expire before selection (preserving reacquire hint).
         if self.invalid_since is not None and (now - self.invalid_since) * 1000 >= c.lock_release_ms:
-            self.centroid = None
-            self.tip_offset = self.tip_timestamp = self.tip_index = None
+            self._clear_active_lock()
         if not detections:
             return self.invalid(Reason.NO_HAND, timestamp, now)
         usable = [d for d in detections if d.landmarks.ndim == 2 and
@@ -191,7 +278,7 @@ class HandTracker:
             return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
 
         def center(d):
-            return (d.landmarks[c.wrist, :2] + d.landmarks[c.middle_mcp, :2]) / 2
+            return compute_palm_frame(d.landmarks, c)[0]
 
         reacquired = False
         if self.centroid is None:
@@ -217,8 +304,7 @@ class HandTracker:
                 matched = None
                 if hint is not None and reacq_win > 0.0 and (now - hint[2]) <= reacq_win and len(confident) == 1:
                     cand = confident[0]
-                    c_xy = center(cand)
-                    c_scale = float(np.linalg.norm(cand.landmarks[c.middle_mcp, :2] - cand.landmarks[c.wrist, :2]))
+                    c_xy, c_scale, _ = compute_palm_frame(cand.landmarks, c)
                     if (
                         float(np.linalg.norm(c_xy - hint[0])) <= reacq_rad
                         and hint[1] > 1e-6
@@ -243,54 +329,98 @@ class HandTracker:
                 return self.invalid(Reason.JUMP, timestamp, now)
         if not math.isfinite(hand.confidence) or hand.confidence < c.confidence:
             return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+        palm_anchor, raw_scale, has_rigid_palm = compute_palm_frame(hand.landmarks, c)
         if self.centroid is None:
-            self.centroid = center(hand).copy()
+            self.centroid = palm_anchor.copy()
         if any(d is not hand and bbox_iou(hand.bbox, d.bbox) > c.hijack_iou for d in usable):
             return self.invalid(Reason.HIJACK_OVERLAP, timestamp, now)
-        lm = hand.landmarks[:, :2]
-        scale = float(np.linalg.norm(lm[c.middle_mcp] - lm[c.wrist]))
-        if scale <= np.finfo(float).eps:
+        lm = hand.landmarks[:, :2].astype(np.float64)
+        if raw_scale <= np.finfo(float).eps:
             return self.invalid(Reason.LOW_CONFIDENCE, timestamp, now)
+        alpha_s = float(getattr(c, "palm_scale_alpha", 0.25))
+        scale = raw_scale if self._smoothed_palm_scale is None else ((1.0 - alpha_s) * self._smoothed_palm_scale + alpha_s * raw_scale)
+
+        active_finger = c.pen_finger if getattr(c, "track_selected_finger", False) else "index"
+        mcp_idx = _FINGER_CHAINS.get(active_finger, (5, 6, 7, 8))[0]
+
+        if anchor_mode == "whole_hand":
+            w_palm = float(getattr(c, "whole_hand_palm_weight", 0.35))
+            point = (1.0 - w_palm) * lm[mcp_idx] + w_palm * palm_anchor
+            if np.any(point < 0) or np.any(point > 1):
+                return self.invalid(Reason.NO_HAND, timestamp, now)
+            ratio = self._pinch_ratio(c, lm, scale)
+            self._carry_frames = 0
+            self._record_palm_state(palm_anchor, scale, now, hand)
+            return TrackResult(
+                True,
+                Reason.OK,
+                tuple(map(float, point)),
+                scale,
+                ratio,
+                timestamp,
+                tracking_mode=mode,
+                tracking_source="mediapipe",
+                finger_warning=None,
+                reacquired=reacquired,
+                tracking_anchor="whole_hand",
+                palm_anchor_xy=tuple(map(float, palm_anchor)),
+            )
+
         selected = c.fingers[c.pen_finger]
         tip = lm[selected]
-        if np.any(tip < 0) or np.any(tip > 1):
-            return self.invalid(Reason.NO_HAND, timestamp, now)
-        f_warn = check_index_middle_disambiguation(hand.landmarks, c.pen_finger)
-        if selected == c.index_tip:
-            if hand.landmarks.shape[1] >= 3 and not np.allclose(hand.landmarks[:, 2], 0):
-                if np.linalg.norm(hand.landmarks[selected, :3] - hand.landmarks[c.wrist, :3]) <= np.linalg.norm(hand.landmarks[c.index_pip, :3] - hand.landmarks[c.wrist, :3]):
-                    return self.invalid(Reason.ANATOMY, timestamp, now, finger_warning=f_warn)
-            else:
-                if np.linalg.norm(tip - lm[c.wrist]) <= np.linalg.norm(lm[c.index_pip] - lm[c.wrist]):
-                    tip_dir = tip - lm[c.index_pip]
-                    palm_dir = lm[c.middle_mcp] - lm[c.wrist]
-                    if np.dot(tip_dir, palm_dir) <= 0:
-                        return self.invalid(Reason.ANATOMY, timestamp, now, finger_warning=f_warn)
-        # Anatomical comparison only: translation is removed to distinguish finger
-        # teleportation from whole-hand motion. The OUTPUT remains absolute image XY.
-        offset = (tip - center(hand)) / scale
+        output_tip = tip if getattr(c, "track_selected_finger", False) else lm[c.index_tip]
+        f_warn = check_index_middle_disambiguation(hand.landmarks, active_finger if getattr(c, "track_selected_finger", False) else c.pen_finger)
+        tip_oob = bool(np.any(tip < 0) or np.any(tip > 1) or np.any(output_tip < 0) or np.any(output_tip > 1))
+        tip_curled = (selected == c.index_tip) and (not tip_oob) and self._is_index_curled(hand, c, tip, lm)
+        chain_bad = has_rigid_palm and (not tip_oob) and _is_tip_anatomically_dislocated(lm, active_finger, scale)
+
+        # Compare fingertip displacement relative to rigid 5-point palm anchor.
+        offset = (tip - palm_anchor) / scale
+        vel_jump = False
         if self.tip_offset is not None and self.tip_index == selected:
             dt = timestamp - previous if previous is not None else 1 / c.reference_fps
             allowed = c.max_tip_jump_palm * max(1.0, dt * c.reference_fps)
-            if np.linalg.norm(offset - self.tip_offset) > allowed:
-                return self.invalid(Reason.TIP_JUMP, timestamp, now)
-        pair_a, pair_b = getattr(c, "pinch_pair", ("thumb", "index"))
-        idx_a = c.fingers.get(pair_a, c.thumb_tip)
-        idx_b = c.fingers.get(pair_b, c.index_tip)
-        ratio = float(np.linalg.norm(lm[idx_a] - lm[idx_b]) / scale)
-        # Keep default landmark-8 behavior unless track_selected_finger is explicitly opted in.
-        point = tip if getattr(c, "track_selected_finger", False) else lm[c.index_tip]
-        if np.any(point < 0) or np.any(point > 1):
-            return self.invalid(Reason.NO_HAND, timestamp, now)
-        self.centroid = center(hand).copy()
-        self.tip_offset, self.tip_timestamp, self.tip_index = offset.copy(), timestamp, selected
-        self.invalid_since = None
-        self.last_detection = hand
-        self._reacquire_hint = (self.centroid.copy(), scale, float(now), str(hand.handedness or ""))
+            vel_jump = float(np.linalg.norm(offset - self.tip_offset)) > allowed
+
+        if tip_oob or tip_curled or chain_bad or vel_jump:
+            fail_reason = Reason.NO_HAND if tip_oob else (Reason.ANATOMY if (tip_curled or chain_bad) else Reason.TIP_JUMP)
+            carry_limit = int(getattr(c, "whole_hand_carry_frames", 2))
+            if has_rigid_palm and self._tip_rel is not None and self.tip_index == selected and self._carry_frames < carry_limit:
+                carried = palm_anchor + self._tip_rel
+                if not (np.any(carried < 0) or np.any(carried > 1)):
+                    self._carry_frames += 1
+                    ratio = self._pinch_ratio(c, lm, scale, selected_idx=selected, tip_override=carried)
+                    self._record_palm_state(palm_anchor, scale, now, hand)
+                    return TrackResult(
+                        True,
+                        Reason.OK,
+                        tuple(map(float, carried)),
+                        scale,
+                        ratio,
+                        timestamp,
+                        tracking_mode=mode,
+                        tracking_source="mediapipe",
+                        finger_warning=f_warn,
+                        reacquired=reacquired,
+                        tracking_anchor="stabilized_tip",
+                        palm_anchor_xy=tuple(map(float, palm_anchor)),
+                        stabilized_carry=True,
+                    )
+            exceeded = self._carry_frames > 0
+            self._carry_frames = 0
+            return self.invalid(fail_reason, timestamp, now, hard_break=exceeded, finger_warning=f_warn)
+
+        ratio = self._pinch_ratio(c, lm, scale)
+        self._carry_frames = 0
+        self.tip_offset = offset.copy()
+        self._tip_rel = (output_tip - palm_anchor).copy()
+        self.tip_timestamp = timestamp
+        self.tip_index = selected
+        self._record_palm_state(palm_anchor, scale, now, hand)
         return TrackResult(
             True,
             Reason.OK,
-            tuple(map(float, point)),
+            tuple(map(float, output_tip)),
             scale,
             ratio,
             timestamp,
@@ -298,6 +428,8 @@ class HandTracker:
             tracking_source="mediapipe",
             finger_warning=f_warn,
             reacquired=reacquired,
+            tracking_anchor="stabilized_tip",
+            palm_anchor_xy=tuple(map(float, palm_anchor)),
         )
 
 

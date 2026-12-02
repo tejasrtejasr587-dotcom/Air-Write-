@@ -9,6 +9,7 @@ from pathlib import Path
 
 TRACKING_MODES: tuple[str, ...] = ("LOCKED_HAND", "ANYONE_HAND", "COLOR_CAP_FINGER")
 CAP_ASSIST_STRATEGIES: tuple[str, ...] = ("CAP_HYBRID", "CAP_ONLY")
+TRACKING_ANCHORS: tuple[str, ...] = ("stabilized_tip", "whole_hand")
 
 
 def normalize_tracking_mode(value: str | None) -> str:
@@ -31,6 +32,16 @@ def normalize_cap_strategy(value: str | None) -> str:
     if raw in ("CAP_ONLY", "CAP"):
         return "CAP_ONLY"
     raise ValueError(f"Unsupported cap_assist_strategy: {value!r}")
+
+
+def normalize_tracking_anchor(value: str | None) -> str:
+    """Normalize pointer anchor mode ('stabilized_tip' | 'whole_hand')."""
+    raw = str(value or "stabilized_tip").strip().upper()
+    if raw in ("", "STABILIZED_TIP", "WHOLE_HAND_TIP", "TIP"):
+        return "stabilized_tip"
+    if raw in ("WHOLE_HAND", "WHOLE_HAND_PALM", "PALM", "KNUCKLE"):
+        return "whole_hand"
+    raise ValueError(f"Unsupported tracking_anchor: {value!r}")
 
 
 @dataclass
@@ -62,8 +73,8 @@ class Config:
     pinch_pair: tuple[str, str] = ("thumb", "index")
     pinch_on: float = 0.28
     pinch_off: float = 0.38
-    # Visual Finger-Only Overlay & Cap Assist (numeric bounds UNVALIDATED)
-    overlay_mode: str = "FINGER_ONLY"
+    # Visual Finger & Full-Hand Overlay + Cap Assist (numeric bounds UNVALIDATED)
+    overlay_mode: str = "FULL_SKELETON"
     finger_color: str = "#38bdf8"
     multi_finger_colors: tuple[str, ...] = ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899")
     tip_radius: int = 10  # UNVALIDATED
@@ -158,6 +169,11 @@ class Config:
     calibration_max_age_days: float = 30.0
     enforce_calibration_age: bool = True
     tracking_mode: str = "LOCKED_HAND"
+    tracking_anchor: str = "stabilized_tip"  # stabilized_tip (WHOLE_HAND_TIP) | whole_hand (WHOLE_HAND_PALM)
+    palm_anchor_indices: tuple[int, ...] = (0, 5, 9, 13, 17)
+    whole_hand_carry_frames: int = 2
+    palm_scale_alpha: float = 0.25
+    whole_hand_palm_weight: float = 0.35
     enforce_access_gate: bool = False
     dataset_data_root: str = "data/dataset"
     dataset_config_file: str | None = None
@@ -200,6 +216,11 @@ class Config:
             raise ValueError("Invalid non_active_opacity or cap_conf_threshold")
         normalize_tracking_mode(self.tracking_mode)
         normalize_cap_strategy(self.cap_assist_strategy)
+        normalize_tracking_anchor(self.tracking_anchor)
+        if not isinstance(self.whole_hand_carry_frames, int) or self.whole_hand_carry_frames < 0:
+            raise ValueError("whole_hand_carry_frames must be a non-negative integer")
+        if not 0.0 < float(self.palm_scale_alpha) <= 1.0 or not 0.0 <= float(self.whole_hand_palm_weight) <= 1.0:
+            raise ValueError("palm_scale_alpha in (0, 1] and whole_hand_palm_weight in [0, 1]")
         from core.eraser_pose import eraser_pose_config_from_config
 
         eraser_pose_config_from_config(self)
@@ -264,7 +285,7 @@ class Config:
                 x0, y0, x1, y1 = values["reach_box"]
                 values["reach_box"] = (1 - x1, y0, 1 - x0, y1)
             values["mirror"] = True
-        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors", "depth_scale_bounds"):
+        for key in ("reach_box", "ink_bgr", "background_bgr", "tuning_betas", "calibration_guide", "pinch_pair", "multi_finger_colors", "depth_scale_bounds", "palm_anchor_indices"):
             if key in values:
                 values[key] = tuple(values[key])
         if values.get("reach_quad") is not None:

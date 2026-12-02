@@ -78,7 +78,7 @@ def validate_hex_color(value: str, default: str = "#38bdf8") -> str:
 class FingerStyleConfig:
     """Visual styling and cap-assist settings (numeric bounds UNVALIDATED)."""
 
-    overlay_mode: str = OverlayMode.FINGER_ONLY.value
+    overlay_mode: str = OverlayMode.FULL_SKELETON.value
     finger_color: str = "#38bdf8"
     multi_finger_colors: tuple[str, ...] = tuple(DEFAULT_MULTI_FINGER_COLORS[k] for k in FINGER_ORDER)
     tip_radius: int = 10  # UNVALIDATED
@@ -229,6 +229,9 @@ def build_finger_overlay(
     trail: list[tuple[float, float]] | None = None,
     tip_xy_override: tuple[float, float] | None = None,
     cap_info: dict[str, Any] | None = None,
+    tracking_anchor: str = "stabilized_tip",
+    palm_anchor_xy: tuple[float, float] | None = None,
+    stabilized_carry: bool = False,
 ) -> dict[str, Any]:
     """Build deterministic JSON-serializable overlay primitives for UI and tests."""
     st_cfg = (style or FingerStyleConfig()).validate()
@@ -337,8 +340,13 @@ def build_finger_overlay(
                             "color": fcol,
                             "opacity": 1.0 if (is_act or mode == OverlayMode.MULTI_COLOR_FINGERS.value) else 0.7,
                             "is_tip": j_idx == FINGER_LANDMARK_MAP[fname],
+                            "is_anchor": is_act and ((j_idx == chain[0]) if tracking_anchor == "whole_hand" else (j_idx == FINGER_LANDMARK_MAP[fname])),
                         })
 
+    anchor_pt = (
+        [round(float(palm_anchor_xy[0]), 5), round(float(palm_anchor_xy[1]), 5)]
+        if palm_anchor_xy is not None else None
+    )
     trimmed_trail = (
         [[round(float(x), 5), round(float(y), 5)] for x, y in trail[-int(st_cfg.trail_length):]]
         if trail and st_cfg.trail_length > 0 else []
@@ -350,6 +358,9 @@ def build_finger_overlay(
         "active_tip_index": active_tip_idx,
         "active_chain_indices": list(active_chain),
         "active_color": active_color,
+        "tracking_anchor": str(tracking_anchor or "stabilized_tip"),
+        "palm_anchor_xy": anchor_pt,
+        "stabilized_carry": bool(stabilized_carry),
         "tip_radius": int(st_cfg.tip_radius),
         "bone_thickness": int(st_cfg.bone_thickness),
         "non_active_opacity": float(st_cfg.non_active_opacity),

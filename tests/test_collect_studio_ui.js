@@ -156,4 +156,11 @@ test('Canvas Studio CSS/HTML keeps PiP collapse, light/dark tokens, and zero mis
   const refs = new Set([...jsAll.matchAll(/\$\('([^']+)'\)/g)].map((m) => m[1]));
   const missing = [...refs].filter((id) => !ids.has(id));
   assert.deepEqual(missing, []);
+
+  const topbarMatch = html.match(/<header class="studio-topbar"[\s\S]*?<\/header>/);
+  assert.ok(topbarMatch);
+  assert.equal(/topFpsPill/.test(topbarMatch[0]), false);
+  assert.ok(ids.has('trackingAnchorSelect'));
+  assert.match(css, /flex-wrap:\s*nowrap/);
+  assert.match(css, /#topTrackingStatusPill\s*\{[\s\S]*?min-width:\s*118px/);
 });

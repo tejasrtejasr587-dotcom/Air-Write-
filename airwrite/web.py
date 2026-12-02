@@ -21,7 +21,7 @@ from uuid import uuid4
 import webbrowser
 import cv2
 import numpy as np
-from .config import Config, normalize_cap_strategy, normalize_tracking_mode
+from .config import Config, normalize_cap_strategy, normalize_tracking_anchor, normalize_tracking_mode
 from core.cap_tracker import (
     CAP_COLOR_PRESETS,
     CapTracker,
@@ -835,7 +835,7 @@ class WebRuntime:
 
     def _style_from_config_locked(self) -> FingerStyleConfig:
         return FingerStyleConfig(
-            overlay_mode=getattr(self.config, "overlay_mode", OverlayMode.FINGER_ONLY.value),
+            overlay_mode=getattr(self.config, "overlay_mode", OverlayMode.FULL_SKELETON.value),
             finger_color=getattr(self.config, "finger_color", "#38bdf8"),
             multi_finger_colors=tuple(getattr(self.config, "multi_finger_colors", ("#f97316", "#38bdf8", "#22c55e", "#a855f7", "#ec4899"))),
             tip_radius=int(getattr(self.config, "tip_radius", 10)),
@@ -858,6 +858,7 @@ class WebRuntime:
             "pen_finger": c.pen_finger,
             "track_selected_finger": bool(getattr(c, "track_selected_finger", False)),
             "tracking_mode": t_mode,
+            "tracking_anchor": normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip")),
             "tracking_status": t_status,
             "tracking_reason": t_reason,
             "finger_warning": self.last_finger_warning,
@@ -876,7 +877,7 @@ class WebRuntime:
             "min_cutoff": float(c.min_cutoff),
             "beta": float(c.beta),
             "d_cutoff": float(c.d_cutoff),
-            "overlay_mode": getattr(c, "overlay_mode", "FINGER_ONLY"),
+            "overlay_mode": getattr(c, "overlay_mode", "FULL_SKELETON"),
             "finger_color": getattr(c, "finger_color", "#38bdf8"),
             "multi_finger_colors": list(getattr(c, "multi_finger_colors", ())),
             "tip_radius": int(getattr(c, "tip_radius", 10)),
@@ -963,6 +964,7 @@ class WebRuntime:
             trail_length=int(getattr(stored, "trail_length", self.base_config.trail_length)),
             non_active_opacity=float(getattr(stored, "non_active_opacity", self.base_config.non_active_opacity)),
             tracking_mode=normalize_tracking_mode(getattr(stored, "tracking_mode", self.base_config.tracking_mode)),
+            tracking_anchor=normalize_tracking_anchor(getattr(stored, "tracking_anchor", self.base_config.tracking_anchor)),
             cap_mode=bool(getattr(stored, "cap_mode", self.base_config.cap_mode)),
             cap_conf_threshold=float(getattr(stored, "cap_conf_threshold", self.base_config.cap_conf_threshold)),
             cap_assist_strategy=normalize_cap_strategy(getattr(stored, "cap_assist_strategy", self.base_config.cap_assist_strategy)),
@@ -1077,6 +1079,7 @@ class WebRuntime:
             trail_length=int(config.trail_length),
             non_active_opacity=float(config.non_active_opacity),
             tracking_mode=normalize_tracking_mode(config.tracking_mode),
+            tracking_anchor=normalize_tracking_anchor(getattr(config, "tracking_anchor", "stabilized_tip")),
             cap_mode=bool(config.cap_mode),
             cap_color_target=self.cap_color_target,
             cap_conf_threshold=float(config.cap_conf_threshold),
@@ -1163,6 +1166,8 @@ class WebRuntime:
                 cfg_updates["cap_mode"] = False
         if "cap_assist_strategy" in payload:
             cfg_updates["cap_assist_strategy"] = normalize_cap_strategy(payload["cap_assist_strategy"])
+        if "tracking_anchor" in payload:
+            cfg_updates["tracking_anchor"] = normalize_tracking_anchor(payload["tracking_anchor"])
         if "cap_color_preset" in payload:
             p_raw = payload["cap_color_preset"]
             if p_raw in (None, "", "custom"):
@@ -1216,7 +1221,7 @@ class WebRuntime:
         self.trail.clear()
         self.session.filter.reset()
         self._infer_gen += 1
-        if any(k in cfg_updates for k in ("tracking_mode", "preferred_handedness", "cap_mode", "cap_assist_strategy", "cap_color_preset", "pen_finger")):
+        if any(k in cfg_updates for k in ("tracking_mode", "tracking_anchor", "preferred_handedness", "cap_mode", "cap_assist_strategy", "cap_color_preset", "pen_finger")):
             self.tracker.reset_lock()
             self.cap_tracker.reset()
 
@@ -1636,7 +1641,15 @@ class WebRuntime:
             "tracking_source": canon_src,
             "roi_box": roi_box,
         }
-        overlay_tip = self.tip_xy if (tip_src == "cap" or cap_only or getattr(self.config, "track_selected_finger", False)) else selected_mp_xy
+        active_anchor = normalize_tracking_anchor(getattr(track, "tracking_anchor", getattr(self.config, "tracking_anchor", "stabilized_tip")))
+        use_track_tip = bool(
+            tip_src == "cap"
+            or cap_only
+            or getattr(self.config, "track_selected_finger", False)
+            or active_anchor == "whole_hand"
+            or getattr(track, "stabilized_carry", False)
+        )
+        overlay_tip = self.tip_xy if use_track_tip else selected_mp_xy
         if track.valid and overlay_tip is not None and style.trail_length > 0:
             self.trail.append((float(overlay_tip[0]), float(overlay_tip[1])))
             if len(self.trail) > style.trail_length:
@@ -1659,6 +1672,9 @@ class WebRuntime:
             trail=self.trail,
             tip_xy_override=overlay_tip,
             cap_info=self.last_cap_info,
+            tracking_anchor=active_anchor,
+            palm_anchor_xy=getattr(track, "palm_anchor_xy", None),
+            stabilized_carry=bool(getattr(track, "stabilized_carry", False)),
         )
 
         eff_space = self._toggle_space_held if self.config.trigger_mode == "toggle_space" else self.space_held
