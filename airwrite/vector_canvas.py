@@ -2,7 +2,7 @@ from pathlib import Path
 from uuid import uuid4
 import cv2
 import numpy as np
-from core.line_aligner import Mark, classify, pack, WORD_PAUSE, BASELINE_Y, TARGET_X_HEIGHT
+from core.line_aligner import Mark, classify, pack, WORD_PAUSE, BASELINE_Y, TARGET_X_HEIGHT, LEFT_MARGIN, WORD_GAP
 from core.dual_view import (
     ViewMode,
     RecognitionStatus,
@@ -293,6 +293,69 @@ class VectorCanvas:
         self.invalidate()
         self._ensure_layout()
 
+    def append_suggested_word(self, text: str) -> int | None:
+        """Append a pre-aligned vector word onto the canvas right after existing words."""
+        from core.local_recognizer import render_text_strokes
+
+        clean = str(text or '').strip()
+        if not clean:
+            return None
+        self.end()
+        self.complete_word()
+        self._ensure_layout()
+        right_edge = LEFT_MARGIN
+        for s in self.strokes:
+            pts = self.layout[s.id][0] if s.id in self.layout else np.asarray(s.raw_points, dtype=float)
+            if len(pts):
+                right_edge = max(right_edge, float(pts[:, 0].max()) + WORD_GAP)
+        glyphs = render_text_strokes(
+            clean,
+            left_x=right_edge,
+            baseline_y=self.baseline,
+            x_height_px=TARGET_X_HEIGHT,
+        )
+        if not glyphs:
+            return None
+        wid = self.word_buffer.current_word_id if self.word_buffer.current_word_id is not None else 0
+        if any(s.word_id == wid for s in self.strokes):
+            wid = max((s.word_id for s in self.strokes), default=-1) + 1
+        old_packed = self.packed
+        prev_wb = self.word_buffer.snapshot()
+        now = self.clock()
+        added = []
+        for pts, is_dot in glyphs:
+            mark = Mark(
+                id=self.seq,
+                raw_points=tuple((round(float(x), 2), round(float(y), 2)) for x, y in pts),
+                word_id=wid,
+                accent=is_dot,
+                is_dot=is_dot,
+                ended=now,
+            )
+            self.seq += 1
+            self.strokes.append(mark)
+            added.append(mark)
+        self.word_buffer.trigger_complete(now)
+        new_packed = (self.packed | frozenset(m.id for m in added)) if self.enabled else self.packed
+        self.packed = new_packed
+        self._ensure_layout()
+        prev_st = self.recognition_states.get(wid)
+        new_st = RecognitionState(
+            word_id=wid,
+            status=RecognitionStatus.OK,
+            text=clean,
+            confidence=0.99,
+            provider='suggestion',
+            generation=(prev_st.generation + 1) if prev_st else 1,
+            user_edited=True,
+            candidates=((clean, 0.99),),
+        )
+        self.recognition_states[wid] = new_st
+        self.history.append(('word_batch', (old_packed, wid, added, prev_wb, prev_st, new_st)))
+        self.redo_strokes.clear()
+        self.invalidate()
+        return wid
+
     def commit(self):
         self.deadline = None
         self.complete_word()
@@ -330,6 +393,18 @@ class VectorCanvas:
                     st.status = old_status
                     st.user_edited = old_user_edited
                     st.generation += 1
+            elif op == 'word_batch':
+                old_packed, wid, added, prev_wb, prev_st, _new_st = value
+                ids_rm = {m.id for m in added}
+                self.strokes = [m for m in self.strokes if m.id not in ids_rm]
+                self.packed = old_packed
+                self.word_buffer.restore(prev_wb)
+                if prev_st is None:
+                    self.recognition_states.pop(wid, None)
+                else:
+                    self.recognition_states[wid] = prev_st
+                self.word_geometries.pop(wid, None)
+                self._ensure_layout()
             else:
                 s = self.strokes.pop()
                 self.word_buffer.remove_stroke(s.id)
@@ -356,6 +431,13 @@ class VectorCanvas:
                     st.status = RecognitionStatus.OK
                     st.user_edited = True
                     st.generation += 1
+            elif op == 'word_batch':
+                old_packed, wid, added, _prev_wb, _prev_st, new_st = value
+                self.strokes.extend(added)
+                self.word_buffer.trigger_complete(self.clock())
+                self.packed = (self.packed | frozenset(m.id for m in added)) if self.enabled else old_packed
+                self.recognition_states[wid] = new_st
+                self._ensure_layout()
             else:
                 self.strokes.append(value)
                 self.word_buffer.add_stroke(value.id, value.word_id, value.ended)

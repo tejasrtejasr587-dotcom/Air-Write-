@@ -1091,6 +1091,10 @@ class WebRuntime:
             cfg_updates["mirror"] = payload["mirror"]
         if "beta" in payload:
             cfg_updates["beta"] = float(payload["beta"])
+        if "min_cutoff" in payload:
+            cfg_updates["min_cutoff"] = float(payload["min_cutoff"])
+        if "d_cutoff" in payload:
+            cfg_updates["d_cutoff"] = float(payload["d_cutoff"])
         if "pen_finger" in payload:
             cfg_updates["pen_finger"] = str(payload["pen_finger"])
             if "track_selected_finger" not in payload:
@@ -2040,6 +2044,20 @@ class WebRuntime:
                     if word_marks:
                         learn_prov.confirm_and_learn(confirmed, geom, word_marks)
                     self.message = f"Confirmed '{confirmed}' and learned handwriting pattern."
+            elif action == 'insert_suggested_word':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before inserting a suggested word.')
+                suggested = str(payload.get('text', '')).strip()
+                if not suggested:
+                    raise ValueError('Suggested word text is required.')
+                wid = session.canvas.append_suggested_word(suggested)
+                if wid is not None:
+                    learn_prov = self.local_recognizer if hasattr(self.local_recognizer, 'store') else self.provider
+                    store = getattr(learn_prov, 'store', None)
+                    if store is not None:
+                        store.word_freq[suggested] = int(store.word_freq.get(suggested, 0)) + 1
+                        store.save()
+                    self.message = f"Inserted '{suggested}' onto the sentence line."
             elif action == 'typography_settings':
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing typography settings.')
@@ -2705,6 +2723,18 @@ class WebRuntime:
                 finger_overlay=self.last_finger_overlay,
             )
             t_status, t_reason = self._tracking_capability_status_locked(c)
+            from core.local_recognizer import suggest_next_words
+
+            last_word_txt = None
+            rec_map = self.session.canvas.recognition_states
+            if rec_map:
+                for wid_k in sorted(rec_map.keys(), reverse=True):
+                    txt_cand = getattr(rec_map[wid_k], "text", None)
+                    if txt_cand and str(txt_cand).strip():
+                        last_word_txt = str(txt_cand).strip()
+                        break
+            hw_store = getattr(self.local_recognizer, "store", None) if self.local_recognizer is not None else getattr(self.provider, "store", None)
+            next_suggestions = suggest_next_words(last_word_txt, hw_store, limit=3)
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
                         gate=gate,
                         board_unlocked=True,
@@ -2756,6 +2786,7 @@ class WebRuntime:
                             available=self.provider_available_cached[0],
                             reason=self.provider_available_cached[1],
                         ),
+                        next_word_suggestions=next_suggestions,
                         calibration_step=cal_state.get("step"),
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
 
@@ -3157,6 +3188,8 @@ ROUTE_GROUPS = {
         "/airwrite/wizard.js",
         "/wizard.css",
         "/airwrite/wizard.css",
+        "/studio_theme.css",
+        "/airwrite/studio_theme.css",
         "/studio_ui.js",
         "/airwrite/studio_ui.js",
         "/collect_studio_ui.js",
@@ -3193,7 +3226,7 @@ COMMAND_GROUPS = {
     },
     "C": {
         "space", "clear", "undo", "redo", "save",
-        "edit_word_text", "align_toggle", "line_mode", "align_now",
+        "edit_word_text", "insert_suggested_word", "align_toggle", "line_mode", "align_now",
         "commit_word", "word_complete", "view_mode", "typography_settings",
         "practice_start", "practice_save", "practice_retry", "practice_next",
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
@@ -3309,6 +3342,9 @@ def make_server(runtime: WebRuntime, port: int):
             if route in ("/wizard.css", "/airwrite/wizard.css"):
                 css_file = Path(__file__).resolve().parent / "wizard.css"
                 return self.reply(200, css_file.read_bytes(), "text/css")
+            if route in ("/studio_theme.css", "/airwrite/studio_theme.css"):
+                css_file = Path(__file__).resolve().parent / "studio_theme.css"
+                return self.reply(200, css_file.read_bytes(), "text/css; charset=utf-8")
             if route.startswith("/assets/fonts/"):
                 filename = route.split("/assets/fonts/", 1)[1]
                 fonts_dir = (Path(__file__).resolve().parent.parent / "assets" / "fonts").resolve()

@@ -136,3 +136,24 @@ test('CHARACTER_PRESETS and coverage helpers cover full a-z, A-Z, 0-9, and symbo
   assert.equal(summary.symbolsCovered, 1);
   assert.match(summary.summaryText, /a–z 2\/26/);
 });
+
+test('Canvas Studio CSS/HTML keeps PiP collapse, light/dark tokens, and zero missing DOM refs', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const root = path.resolve(__dirname, '..');
+  const css = fs.readFileSync(path.join(root, 'airwrite', 'studio_theme.css'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'airwrite', 'web.html'), 'utf8');
+
+  assert.match(css, /:root\s*\{/);
+  assert.match(css, /\[data-theme="dark"\]\s*\{/);
+  assert.equal(/backdrop-filter\s*:/i.test(css), false);
+  assert.equal(isPreviewVisible({ stage: 'board', boardPreviewVisible: false }), false);
+  assert.equal(isPreviewVisible({ stage: 'board', boardPreviewVisible: true }), true);
+
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];
+  const jsAll = scripts.map((m) => m[1]).join('\n');
+  const refs = new Set([...jsAll.matchAll(/\$\('([^']+)'\)/g)].map((m) => m[1]));
+  const missing = [...refs].filter((id) => !ids.has(id));
+  assert.deepEqual(missing, []);
+});

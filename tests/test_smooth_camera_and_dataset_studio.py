@@ -783,3 +783,81 @@ def test_compact_v2_size_reduction_and_zero_velocity_or_media_files(tmp_path):
         if p.is_file() and p.suffix.lower() in FORBIDDEN_MEDIA_EXTENSIONS
     ]
     assert media_files == []
+
+
+def test_canvas_studio_css_theme_next_word_suggestions_and_feel_presets(tmp_path):
+    from airwrite.web import make_server
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("StudioCssUser")
+    lib.select(entry["id"])
+    runtime = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space"),
+        profile_library=lib,
+        capture_factory=lambda _i: None,
+        dataset_root=tmp_path / "ds",
+    )
+    server = make_server(runtime, 0)
+    base = f"http://127.0.0.1:{server.server_port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    runtime.start()
+    try:
+        st_css, css_bytes = _http_json(f"{base}/studio_theme.css")
+        css = css_bytes.decode("utf-8")
+        assert st_css == 200
+        assert "[data-theme=\"dark\"]" in css
+        assert "tabular-nums" in css
+        assert "backdrop-filter" not in css.lower()
+
+        st_html, html_bytes = _http_json(f"{base}/")
+        html = html_bytes.decode("utf-8")
+        assert st_html == 200
+        for req_id in (
+            'id="studioDrawer"',
+            'id="pipCameraCard"',
+            'id="pipCollapseBtn"',
+            'id="themeToggleBtn"',
+            'id="sentenceRibbon"',
+            'id="nextWordSuggestions"',
+            'id="feelSteadyBtn"',
+            'id="collectHealthHand"',
+            'id="mirror"',
+        ):
+            assert req_id in html
+        assert "transform: scaleX(-1)" not in html
+
+        # Snapshot exposes up to 3 next-word suggestions; insert_suggested_word creates undoable word
+        snap0 = runtime.snapshot()
+        sugs = snap0["next_word_suggestions"]
+        assert isinstance(sugs, list) and len(sugs) == 3
+
+        st_ins, res_ins = _http_json(
+            f"{base}/api/command",
+            method="POST",
+            body={"action": "insert_suggested_word", "client": "c1", "text": "hello"},
+        )
+        assert st_ins == 200
+        snap1 = runtime.snapshot()
+        assert snap1["strokes"] > 0
+        assert any(rec.get("text") == "hello" for rec in snap1["recognition_states"].values())
+        assert "world" in snap1["next_word_suggestions"]
+
+        # Single Undo reverts entire inserted suggested word cleanly
+        _http_json(f"{base}/api/command", method="POST", body={"action": "undo", "client": "c1"})
+        assert runtime.snapshot()["strokes"] == 0
+
+        # Feel preset tuning adjusts One-Euro parameters without resetting mirror
+        st_feel, res_feel = _http_json(
+            f"{base}/api/command",
+            method="POST",
+            body={"action": "studio_settings", "client": "c1", "min_cutoff": 0.55, "beta": 0.04, "d_cutoff": 1.0},
+        )
+        assert st_feel == 200
+        assert abs(res_feel["studio"]["min_cutoff"] - 0.55) < 1e-6
+        assert abs(res_feel["studio"]["beta"] - 0.04) < 1e-6
+        assert res_feel["studio"]["mirror_state"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()

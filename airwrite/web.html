@@ -2,72 +2,42 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Airwrite · Local studio</title>
+<title>AirWrite · Canvas Studio</title>
 <style>
-:root{color-scheme:light;--ink:#223b37;--muted:#70807b;--line:#dce4df;--paper:#fbfcf9;--green:#285f4e;--wash:#edf3ef}
-*{box-sizing:border-box}body{margin:0;background:#f2f4ef;color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}button,select,input{font:inherit}button,select{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #96b6a2;outline-offset:3px}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:9px 14px;font-weight:600;transition:background .15s}button:hover{background:var(--wash)}button:disabled{opacity:.4;cursor:default}button.primary{background:var(--green);border-color:var(--green);color:white}button.primary:hover{background:#1f4c3e}button.quiet{background:transparent}button.danger:hover{color:#9e4536;background:#faefeb}header{height:86px;max-width:1540px;margin:auto;padding:0 42px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:13px;align-items:center}.mark{width:37px;height:37px;border-radius:10px;background:var(--green);display:grid;place-items:center;color:white;font-family:Georgia,serif;font-size:29px;font-style:italic}.brand strong{font-size:21px;letter-spacing:-.7px}.brand small{margin-left:12px;padding-left:13px;border-left:1px solid #cbd5ce;color:var(--muted);font-size:12px}.local{color:#5c7065;font-size:12px;display:flex;align-items:center;gap:8px}.dot{width:7px;height:7px;border-radius:50%;background:#79a58a;display:inline-block}.shell{max-width:1540px;margin:auto;padding:12px 42px 30px}.intro{display:flex;align-items:end;justify-content:space-between;margin:0 0 26px}h1{font:normal 34px/1.2 Georgia,serif;letter-spacing:-.6px;margin:0 0 7px}.intro p{margin:0;color:var(--muted);font-size:14px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:22px}.panel{background:var(--paper);border:1px solid var(--line);border-radius:13px;overflow:hidden}.canvas-bar{padding:14px 18px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);gap:12px}.canvas-title{font-weight:600;display:flex;align-items:center;gap:10px}.tag{font-size:10px;letter-spacing:1px;text-transform:uppercase;background:var(--wash);border:1px solid var(--line);padding:3px 7px;border-radius:4px;color:#69806e}.actions{display:flex;gap:6px}.actions button{font-size:12px;padding:7px 10px}.canvas-area{position:relative;min-height:280px;background:white;display:flex;align-items:center;justify-content:center;aspect-ratio:3/2}.canvas-area>img{display:block;width:100%;height:100%;object-fit:contain}.empty{position:absolute;text-align:center;pointer-events:none;max-width:310px;padding:18px;color:#829088}.empty svg{width:54px;height:54px;color:#a8b7aa;margin-bottom:14px}.empty h2{font:normal 24px Georgia,serif;color:#718374;margin:0 0 8px}.empty p{font-size:13px;margin:0}.canvas-footer{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}.status{font-size:11px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:#557161;display:flex;align-items:center;gap:7px}.status .dot{background:#b0bcb3}.status.writing .dot{background:#3e9463}.sidebar{display:flex;flex-direction:column;gap:16px}.section-head{padding:15px 17px 11px;display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:13px}.preview{margin:0 12px;background:#e8ede6;aspect-ratio:4/3;border-radius:8px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center}.preview img{display:block;width:100%;height:100%;object-fit:contain}.preview-placeholder{position:absolute;display:flex;align-items:center;flex-direction:column;gap:10px;color:#849386;font-size:12px}.preview-placeholder svg{width:28px;height:28px}.calibration-target{position:absolute;width:12px;height:12px;border:2px solid white;background:#d45b3c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}.camera-actions{padding:12px;display:flex;gap:7px}.camera-actions button{flex:1;font-size:12px}.metrics{display:grid;grid-template-columns:1fr 1fr;margin:0 16px 15px;border-top:1px solid var(--line);padding-top:12px;gap:12px}.metric-label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}.metric-value{font-size:19px;font-weight:500;margin-top:2px}.metric-value span{font-size:11px;color:var(--muted);font-weight:400}.controls{padding:0 17px 17px}.field{margin-bottom:13px}.field label{display:block;font-size:11px;color:#738174;margin-bottom:5px}.field select{width:100%;border:1px solid var(--line);background:white;border-radius:6px;padding:8px 10px;color:var(--ink)}.check{display:flex;align-items:center;gap:8px;font-size:12px;color:#617665}.check input{accent-color:var(--green)}.help{padding:15px 17px;background:#eaf0e8;border-color:#d8e2d6}.help strong{font-size:12px}.help p{font-size:12px;color:#6d7c6c;margin:7px 0 0}.message{min-height:42px;padding:13px 2px;color:#5c7265;font-size:12px;display:flex;align-items:start;gap:8px}.message.error{color:#a24437}.keys{display:flex;gap:17px;flex-wrap:wrap;align-items:center;color:#849185;font-size:11px;margin-top:5px}kbd{display:inline-block;font:10px system-ui;background:#e7ece5;border:1px solid #d8e0d5;border-radius:4px;padding:1px 5px;margin-right:4px;color:#5c6d5d}footer{margin-top:25px;padding-top:17px;border-top:1px solid var(--line);display:flex;justify-content:space-between;color:#93a092;font-size:10px;letter-spacing:.3px}[hidden]{display:none!important}@media(min-width:1450px){.workspace{grid-template-columns:minmax(0,1fr) 340px}}@media(max-width:1000px){header{padding:0 22px}.shell{padding:10px 22px 25px}.workspace{grid-template-columns:minmax(0,1fr) 270px}.canvas-bar{flex-wrap:wrap}.intro h1{font-size:29px}.canvas-area{min-height:320px}}@media(max-width:740px){header{height:72px;padding:0 18px}.brand small{display:none}.shell{padding:8px 16px 22px}.intro{gap:14px;align-items:center}.intro p{font-size:12px}.intro h1{font-size:27px}.workspace{grid-template-columns:1fr}.sidebar{display:grid;grid-template-columns:1fr 1fr}.help{grid-column:1/-1}.canvas-area{min-height:230px}.canvas-footer{gap:10px}.local{font-size:10px}footer{gap:15px}.preview{aspect-ratio:1}.camera-actions{flex-wrap:wrap}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
-.writing-column{min-width:0;display:flex;flex-direction:column;gap:16px}.profile-panel{margin:0 0 22px;padding:18px 20px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:16px 30px}.profile-title{font-size:14px;margin:0 0 3px}.supporting{font-size:12px;color:var(--muted);margin:0}.profile-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px}.profile-controls .field{margin:0}.field input{width:100%;min-width:0;border:1px solid var(--line);background:white;border-radius:6px;padding:8px 10px;color:var(--ink)}.create-row{display:flex;gap:7px}.create-row button{font-size:12px;padding:8px 12px;white-space:nowrap}.folder-row{grid-column:1/-1;display:flex;align-items:baseline;gap:9px;min-width:0;border-top:1px solid var(--line);padding-top:12px;font-size:11px;color:var(--muted)}.folder-row span{flex-shrink:0}.folder-row code{overflow-wrap:anywhere;color:#4d685b;user-select:all;font:11px/1.6 ui-monospace,Consolas,monospace}.profile-rule{margin-top:8px;font-size:11px;color:#6d7c6c}.practice-panel{padding:18px 20px}.practice-top{display:flex;justify-content:space-between;align-items:start;gap:15px}.practice-top h2{font-size:15px;line-height:1.4;margin:0 0 3px}.practice-steps{display:flex;flex-wrap:wrap;gap:7px;list-style:none;margin:15px 0;padding:0;font-size:11px}.practice-steps li{border:1px solid var(--line);border-radius:5px;padding:4px 9px;color:var(--muted)}.practice-steps li.active{color:#214e3f;background:#e2eee5;border-color:#9ab8a3;font-weight:650}.practice-body{display:grid;grid-template-columns:minmax(180px,1fr) minmax(200px,1fr);gap:20px;align-items:center}.practice-reference{background:#f0f4ee;border:1px solid #dde6da;border-radius:8px;min-height:135px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 16px}.practice-reference svg{width:100%;height:130px;display:block}.practice-target-text{font:36px/1.3 Georgia,serif;text-align:center;overflow-wrap:anywhere;max-width:100%;margin:6px 0}.practice-target-text.sentence{font-size:23px}.practice-target-name{font-size:12px;text-align:center;line-height:1.5;color:#516b5a}.practice-progress{font-size:11px;color:var(--muted);margin:0 0 7px}.practice-guidance{font-size:13px;line-height:1.7;margin:0 0 9px}.practice-count{font-size:12px;font-weight:600;margin:0 0 12px}.practice-actions{display:flex;gap:7px;flex-wrap:wrap}.practice-actions button{font-size:12px;padding:8px 11px}.practice-state{font-size:11px;color:#6d7c6c;margin-top:10px}.practice-state.recording{color:#286246}.practice-suggestion{border-top:1px solid var(--line);margin-top:15px;padding-top:12px;font-size:12px;color:#486652}.practice-empty{margin-top:12px;font-size:12px;color:#627466}.practice-top button{font-size:12px;white-space:nowrap}.profile-panel:focus-within{border-color:#b4c9b7}@media(max-width:1100px){.profile-panel{grid-template-columns:1fr}.practice-body{grid-template-columns:1fr}.practice-reference{min-height:110px}.practice-reference svg{height:110px}}@media(max-width:740px){.profile-panel{padding:15px;margin-bottom:16px;gap:12px}.profile-controls{grid-template-columns:1fr}.practice-panel{padding:15px}.practice-top{flex-wrap:wrap}.practice-body{grid-template-columns:minmax(130px,1fr) minmax(150px,1fr);gap:13px}.folder-row{flex-direction:column;gap:3px}.practice-target-text{font-size:30px}.practice-target-text.sentence{font-size:21px}.canvas-bar .actions{flex-wrap:wrap}}@media(max-width:480px){.practice-body{grid-template-columns:1fr}.sidebar{grid-template-columns:1fr}.practice-steps{gap:4px}.practice-steps li{padding:4px 6px}.profile-rule{max-width:35ch}.canvas-footer{flex-wrap:wrap}}
-.tuning-row{grid-column:1/-1;border-top:1px solid var(--line);padding-top:13px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(240px,1fr);gap:10px 30px}.tuning-row h3{font-size:12px;margin:0 0 4px}.tuning-row p{font-size:11px;color:var(--muted);margin:0;max-width:65ch}.tuning-actions{display:flex;gap:7px;align-items:start;flex-wrap:wrap}.tuning-actions button{font-size:12px;padding:8px 11px}.tuning-message{grid-column:1/-1;font-size:12px;color:#486652;white-space:pre-line}.practice-samples{font-size:11px;color:var(--muted);margin:-7px 0 12px}@media(max-width:1100px){.tuning-row{grid-template-columns:1fr}}
-.line-tools{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--paper)}.line-tools button,.line-tools select{font-size:12px;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}.line-tools button[aria-pressed=true]{background:var(--wash);color:var(--green)}.line-tools label{font-size:12px;color:var(--muted)}.canvas-area{min-height:0}.canvas-area canvas{display:block;width:100%;height:auto}
-.segmented{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:white}
-.segmented button{border:none;border-radius:0;padding:5px 10px;font-size:12px;background:transparent;color:var(--muted);border-right:1px solid var(--line)}
-.segmented button:last-child{border-right:none}
-.segmented button[aria-pressed=true]{background:var(--wash);color:var(--green);font-weight:650}
-.recognizer-badge{font-size:11px;color:#a24437;background:#faefeb;border:1px solid #f2d2ca;padding:2px 7px;border-radius:4px;margin-left:auto}
-.word-editor{position:absolute;z-index:20;background:white;border:1px solid var(--green);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,0.15);padding:4px 6px;display:flex;gap:4px}
-.word-editor input{font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:4px;outline:none;width:130px}
-.word-editor button{font-size:11px;padding:3px 7px}
 @font-face{font-family:'Caveat';src:url('/assets/fonts/Caveat[wght].ttf') format('truetype');font-weight:100 900;font-display:block}
 @font-face{font-family:'Lato';src:url('/assets/fonts/Lato-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:block}
 @font-face{font-family:'Open Sans';src:url('/assets/fonts/OpenSans[wdth,wght].ttf') format('truetype');font-weight:300 800;font-display:block}
-.top-cta-group{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.collect-hero-btn{background:#124559;border-color:#124559;color:#fff;padding:10px 18px;font-weight:650;box-shadow:0 2px 6px rgba(18,69,89,.18)}
-.collect-hero-btn:hover{background:#0e3646}
-.studio-quickbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px 18px;background:var(--paper);border:1px solid var(--line);border-radius:13px;margin-bottom:16px}
-.studio-quickbar-left,.studio-quickbar-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.cam-pill{border-radius:999px;padding:8px 15px;font-size:12px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
-.cam-pill.live{background:#e2eee5;border-color:#8eb89b;color:#1f4c3e}
-.cam-pill.starting,.cam-pill.stopping{background:#fef3c7;border-color:#f59e0b;color:#92400e}
-.cam-pill.error{background:#faefeb;border-color:#f2d2ca;color:#9e4536}
-.studio-consent-bar{background:#f7faf7;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.studio-grid{display:grid;grid-template-columns:290px minmax(0,1fr) 310px;gap:18px;align-items:start}
-.studio-presets{display:grid;grid-template-columns:1fr;gap:8px;margin:10px 0 14px}
-.preset-btn{text-align:left;padding:10px 12px;border-radius:9px;background:white;border:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
-.preset-btn.selected{border-color:#124559;background:#eef6f9;box-shadow:0 0 0 1px #124559}
-.preset-btn strong{font-size:13px;color:var(--ink)}
-.preset-btn small{font-size:11px;color:var(--muted);font-weight:400}
-.studio-center-card{padding:18px;display:flex;flex-direction:column;gap:12px}
-.collect-prompt-stage{background:#f3f6f2;border:1px solid #dbe4da;border-radius:11px;padding:14px;display:grid;grid-template-columns:minmax(180px,240px) minmax(0,1fr);gap:16px;align-items:center}
-.collect-live-canvas{width:100%;height:auto;background:white;border:1px solid var(--line);border-radius:8px;display:block}
-.collect-summary-item{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:white;font-size:11px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px}
-.char-preset-row{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 10px}
-.char-preset-row button{font-size:11px;padding:4px 8px}
-.char-preset-row button.selected{border-color:#124559;background:#eef6f9;color:#124559}
-.coverage-panel{border-top:1px solid var(--line);padding-top:10px;margin-top:6px}
-.coverage-tabs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:6px 0}
-.coverage-tabs button{font-size:11px;padding:3px 9px;border-radius:999px}
-.coverage-tabs button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:white}
-.coverage-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:5px}
-.cov-tile{padding:5px 4px;border-radius:6px;font-size:11px;display:flex;flex-direction:column;align-items:center;line-height:1.2;border:1px solid var(--line);background:white;color:var(--ink)}
-.cov-tile small{font-size:9px;color:var(--muted)}
-.cov-tile.cov-low{background:#fef3c7;border-color:#f59e0b;color:#92400e}
-.cov-tile.cov-ready{background:#e2eee5;border-color:#8eb89b;color:#1f4c3e}
-.cov-tile.cov-active{outline:2px solid #124559;outline-offset:1px;font-weight:700}
-@media(max-width:1180px){.studio-grid{grid-template-columns:1fr}.collect-prompt-stage{grid-template-columns:1fr}}
 </style>
 <link rel="stylesheet" href="/wizard.css">
+<link rel="stylesheet" href="/studio_theme.css">
+<script>(function(){try{var t=localStorage.getItem('airwrite_theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark');if(localStorage.getItem('airwrite_hc')==='1')document.documentElement.setAttribute('data-high-contrast','true');if(localStorage.getItem('airwrite_rm')==='1')document.documentElement.setAttribute('data-reduced-motion','true');}catch(_e){}})();</script>
 </head>
 <body>
-<header><div class="brand"><div class="mark" aria-hidden="true">a</div><strong>airwrite</strong><small>LOCAL STUDIO</small></div><div class="local"><span class="dot"></span><span id="connection">Connecting to localhost</span></div></header>
-<main class="shell">
-<div class="intro"><div><h1>A little space to write.</h1><p>Move your hand. Leave your mark.</p></div><div class="top-cta-group"><button id="topCollectBtn" type="button" class="collect-hero-btn">Collect Dataset</button><button id="topTrainBtn" type="button" class="collect-hero-btn" style="background:#0f766e;border-color:#0f766e;">Train My Model</button><button id="start" class="primary">Start camera</button></div></div>
-<nav class="stage-stepper" aria-label="Workflow stages" style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 20px;">
-  <button id="stepProfileBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">1. Profile</button>
-  <button id="stepCalibBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">2. Optional Calibration</button>
-  <button id="stepBoardBtn" type="button" class="stage-btn active" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--green);background:var(--green);color:white;font-weight:600;">3. Board</button>
-  <button id="stepCollectBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">4. Collect Dataset</button>
-  <button id="stepTrainBtn" type="button" class="stage-btn" style="font-size:12px;padding:7px 16px;border-radius:20px;border:1px solid var(--line);background:white;color:var(--muted);font-weight:600;">5. Train My Model</button>
-</nav>
+<header class="studio-topbar" role="banner">
+  <div class="topbar-left">
+    <div class="brand-lockup">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <strong class="brand-title">AirWrite Studio</strong>
+    </div>
+    <button id="topProfileChip" type="button" class="profile-chip" title="Open active profile & dataset setup">Profile: Guest</button>
+    <span class="status-pill" title="Local server status"><span class="dot"></span><span id="connection">Connecting…</span></span>
+  </div>
+  <nav class="nav-workspace" aria-label="Studio workspaces">
+    <button id="stepBoardBtn" type="button" class="stage-btn active">Write</button>
+    <button id="stepCollectBtn" type="button" class="stage-btn">Collect</button>
+    <button id="stepTrainBtn" type="button" class="stage-btn">Train</button>
+    <button id="stepProfileBtn" type="button" class="stage-btn">Setup</button>
+    <button id="stepCalibBtn" type="button" class="stage-btn">Calibrate</button>
+  </nav>
+  <div class="topbar-right">
+    <span id="topTrackingStatusPill" class="status-pill" data-tone="off"><span id="topStatusIcon" aria-hidden="true">○</span><span id="topStatusLabel">Camera Off</span></span>
+    <span id="topFpsPill" class="fps-pill tabular-nums">— fps</span>
+    <button id="start" type="button" class="primary cta-44">Start camera</button>
+    <button id="drawerToggleBtn" type="button" class="icon-btn" aria-expanded="false" aria-controls="studioDrawer" title="Open Studio Inspector drawer">⚙ Studio</button>
+    <button id="themeToggleBtn" type="button" class="icon-btn" aria-label="Toggle light or dark theme" title="Switch Light / Dark theme">◐</button>
+  </div>
+</header>
+<main class="studio-main">
 
 <div id="stageProfile" hidden>
 <section class="panel profile-panel" aria-labelledby="profileHeading">
@@ -117,25 +87,25 @@
     </label>
   </div>
 </section>
-<section id="datasetQcSection" style="margin-top:12px;padding:10px;border:1px solid #334155;border-radius:8px;">
+<section id="datasetQcSection" class="panel" style="padding:16px;">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
     <strong>Dataset Dashboard &amp; Replay QC (10C)</strong>
     <div style="display:flex;align-items:center;gap:8px;">
-      <label style="font-size:12px;"><input id="qcRecognizeCheck" type="checkbox"> Check Recognizer Mismatch (flag only)</label>
+      <label class="check" style="font-size:12px;"><input id="qcRecognizeCheck" type="checkbox"> Check Recognizer Mismatch (flag only)</label>
       <button id="qcRefreshBtn" type="button">Refresh Dashboard</button>
     </div>
   </div>
   <div id="qcSummaryText" style="font-size:12px;margin-top:6px;">No dashboard loaded yet.</div>
-  <div id="qcQualityText" style="font-size:12px;margin-top:4px;color:#94a3b8;">Quality metrics will appear here.</div>
-  <div style="margin-top:6px;">
+  <div id="qcQualityText" class="supporting" style="margin-top:4px;">Quality metrics will appear here.</div>
+  <div style="margin-top:8px;">
     <div style="font-size:12px;font-weight:600;">Letters Coverage (a-z)</div>
     <div id="qcLetterHeatmap" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:11px;"></div>
   </div>
-  <div style="margin-top:6px;">
+  <div style="margin-top:8px;">
     <div style="font-size:12px;font-weight:600;">Common Bigrams Coverage</div>
     <div id="qcBigramHeatmap" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:11px;"></div>
   </div>
-  <hr style="border-color:#334155;margin:10px 0;">
+  <hr style="border-color:var(--border-subtle);margin:10px 0;">
   <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
     <label style="font-size:12px;">Session <select id="qcSessionSelect"></select></label>
     <label style="font-size:12px;">Sample <select id="qcSampleSelect"></select></label>
@@ -148,21 +118,21 @@
     </select></label>
   </div>
   <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
-    <canvas id="qcReplayCanvas" width="480" height="320" style="width:100%;max-width:480px;height:auto;background:#0f172a;border:1px solid #334155;border-radius:6px;"></canvas>
+    <canvas id="qcReplayCanvas" width="480" height="320" style="width:100%;max-width:480px;height:auto;background:#0F1218;border:1px solid var(--border-subtle);border-radius:8px;"></canvas>
     <div style="display:flex;align-items:center;gap:8px;">
       <input id="qcTimeSlider" type="range" min="0" max="0" value="0" style="flex:1;">
-      <span id="qcTimeLabel" style="font-size:12px;min-width:110px;">Frame 0/0 (0.00s)</span>
+      <span id="qcTimeLabel" class="tabular-nums" style="font-size:12px;min-width:110px;">Frame 0/0 (0.00s)</span>
     </div>
     <div id="qcLabelText" style="font-size:12px;">Select a sample to inspect strokes, QC flags, and revisions.</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
       <button id="qcMarkCorrectBtn" type="button" disabled>Mark Correct</button>
       <input id="qcWrongTextInput" type="text" placeholder="Corrected text" style="width:140px;">
       <button id="qcSaveTextBtn" type="button" disabled>Wrong Text (Revise)</button>
-      <button id="qcDiscardBtn" type="button" disabled>Discard</button>
+      <button id="qcDiscardBtn" type="button" class="danger" disabled>Discard</button>
       <input id="qcBoundaryCharInput" type="text" maxlength="2" placeholder="char" style="width:52px;">
       <button id="qcAddBoundaryBtn" type="button" disabled>Set Letter Boundary</button>
     </div>
-    <div id="qcRevisionsText" style="font-size:11px;color:#94a3b8;"></div>
+    <div id="qcRevisionsText" class="supporting" style="font-size:11px;"></div>
   </div>
 </section>
 </div>
@@ -189,113 +159,307 @@
   </div>
 </div>
 
-<div id="stageBoard">
-<div id="basicCalBanner" class="cal-basic-banner">Using default setup — optional calibration available anytime in 2. Optional Calibration.</div>
-<div class="workspace">
-<div class="writing-column">
-<details class="panel" style="margin-bottom:16px;padding:12px 18px;" id="advancedSettings">
-<summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--muted);margin-bottom:12px;">Settings → Studio Hand, Finger Color &amp; Trigger Customization (UNVALIDATED timing defaults)</summary>
-<section class="panel" id="studioCustomPanel" style="border:none;padding:0;margin-bottom:14px;">
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
-    <div>
-      <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Tracking Mode &amp; Hand/Finger Selector</div>
-      <div class="field"><label for="trackingModeSelect">TRACKING MODE</label><select id="trackingModeSelect"><option value="LOCKED_HAND">1. Locked Hand (Anti-Hijack)</option><option value="ANYONE_HAND">2. Anyone&apos;s Hand (Open / Multi-User)</option><option value="COLOR_CAP_FINGER">3. Colored Cap on Finger</option></select></div>
-      <div class="field"><label for="handPrefSelect">PREFERRED HAND (LOCK IDENTIFIER NOTE: tracks chosen hand, not biometric ID)</label><select id="handPrefSelect"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto (First Locked)</option></select></div>
-      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
-        <button id="handFingerThumbBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Thumb (4)</button>
-        <button id="handFingerIndexBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Index (8)</button>
-        <button id="handFingerMiddleBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Middle (12)</button>
-        <button id="handFingerRingBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Ring (16)</button>
-        <button id="handFingerLittleBtn" type="button" class="quiet" style="font-size:11px;padding:4px 7px;">Little (20)</button>
-      </div>
-      <button id="detectFingerBtn" type="button" style="font-size:11px;padding:5px 9px;">Point with Finger to Select</button>
+<div id="stageBoard" class="write-stage-shell">
+  <section id="firstRunHelper" class="first-run-helper" aria-label="Quick start guide">
+    <div class="helper-steps">
+      <span><span class="helper-step-num">1</span>Start Camera</span>
+      <span><span class="helper-step-num">2</span>Hold Space (or Pinch) to Write</span>
+      <span><span class="helper-step-num">3</span>Click Align or Font</span>
     </div>
-    <div>
-      <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Finger-Only Color &amp; Overlay Style</div>
-      <div class="field"><label for="overlayModeSelect">DISPLAY MODE</label><select id="overlayModeSelect"><option value="FINGER_ONLY">Finger-Only Chain</option><option value="TIP_ONLY">Tip Only + Trail</option><option value="MULTI_COLOR_FINGERS">Multi-Color 5 Fingers</option><option value="FULL_SKELETON">Full Hand Skeleton</option></select></div>
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
-        <label style="font-size:11px;">Color <input id="fingerColorPicker" type="color" value="#38bdf8" style="width:42px;height:28px;padding:1px;"></label>
-        <label style="font-size:11px;">Tip px <input id="tipRadiusRange" type="range" min="4" max="24" value="10" style="width:72px;"></label>
-        <label style="font-size:11px;">Bone px <input id="boneThicknessRange" type="range" min="1" max="12" value="3" style="width:65px;"></label>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
-        <label style="font-size:11px;">Trail <input id="trailLengthRange" type="range" min="0" max="60" value="16" style="width:72px;"></label>
-        <label style="font-size:11px;">Other opacity <input id="nonActiveOpacityRange" type="range" min="0" max="100" value="0" style="width:72px;"></label>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <label class="check"><input id="capModeToggle" type="checkbox"> Colored Cap Assist</label>
-        <button id="capPickColorBtn" type="button" style="font-size:11px;padding:4px 8px;">Pick Cap Color from Fingertip</button>
-        <span id="capStatusBadge" class="tag">Cap: Off</span>
-      </div>
-      <div id="capStrategyWrap" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
-        <label style="font-size:11px;">Cap Strategy <select id="capStrategySelect" style="font-size:11px;padding:3px 6px;"><option value="CAP_HYBRID">Hybrid (Hand + Cap ROI)</option><option value="CAP_ONLY">Cap Only (No Hand Skeleton)</option></select></label>
-        <label style="font-size:11px;">Sensitivity <input id="capConfRange" type="range" min="30" max="90" value="55" style="width:72px;"></label>
-      </div>
-      <div id="capPresetBar" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:6px;" aria-label="Colored cap presets">
-        <span style="font-size:10px;color:var(--muted);">Presets:</span>
-        <button type="button" class="quiet cap-preset-btn" data-preset="green_cap" title="Green Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #22c55e;">Green</button>
-        <button type="button" class="quiet cap-preset-btn" data-preset="blue_cap" title="Blue Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #2563eb;">Blue</button>
-        <button type="button" class="quiet cap-preset-btn" data-preset="red_cap" title="Red Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #ef4444;">Red</button>
-        <button type="button" class="quiet cap-preset-btn" data-preset="yellow_cap" title="Yellow Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #eab308;">Yellow</button>
-        <button type="button" class="quiet cap-preset-btn" data-preset="orange_cap" title="Orange Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #f97316;">Orange</button>
-        <button type="button" class="quiet cap-preset-btn" data-preset="magenta_cap" title="Magenta Cap" style="font-size:10px;padding:2px 6px;border-left:6px solid #ec4899;">Magenta</button>
-      </div>
-      <p class="supporting" style="margin-top:4px;font-size:10px;">Tip: In Colored Cap mode, click directly on your marker cap in the Camera View to calibrate color.</p>
-      <div id="trackingWarningBanner" hidden style="margin-top:6px;padding:6px 9px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <span id="trackingWarningText"></span>
-        <button id="switchSpaceForCapBtn" type="button" class="primary" style="font-size:10px;padding:3px 7px;" hidden>Use Hold Space</button>
-      </div>
+    <div class="helper-quick-links">
+      <button id="topCollectBtn" type="button" class="quiet" style="font-size:12px;">Collect Dataset</button>
+      <button id="topTrainBtn" type="button" class="quiet" style="font-size:12px;">Train My Model</button>
+      <button id="dismissHelperBtn" type="button" class="quiet" aria-label="Dismiss quick start helper" style="font-size:12px;">✕ Dismiss</button>
     </div>
-    <div>
-      <div style="font-weight:600;font-size:12px;margin-bottom:6px;">Trigger, Pinch Pair &amp; Timing (UNVALIDATED)</div>
-      <div class="field"><label for="pinchPairSelect">PINCH PAIR</label><select id="pinchPairSelect"><option value="thumb+index">Thumb + Index</option><option value="thumb+middle">Thumb + Middle</option><option value="thumb+ring">Thumb + Ring</option><option value="thumb+little">Thumb + Little</option></select></div>
-      <div style="font-size:11px;margin-bottom:6px;">
-        <span>Pinch ratio: <strong id="pinchRatioText">—</strong></span>
-        <div style="height:6px;background:var(--wash);border-radius:3px;overflow:hidden;margin-top:3px;"><div id="pinchRatioBar" style="height:100%;width:0%;background:#38bdf8;"></div></div>
+  </section>
+
+  <section id="sentenceRibbon" class="sentence-ribbon" aria-label="Recognized sentence and word suggestions">
+    <div id="sentenceWords" class="sentence-words">
+      <span class="supporting">Write a word on the canvas — click any recognized word to edit or Confirm &amp; Learn.</span>
+    </div>
+    <span id="recognizerBadge" class="recognizer-badge" hidden></span>
+    <div id="nextWordSuggestions" class="next-word-row" aria-label="Next word suggestions"></div>
+  </section>
+
+  <section class="canvas-stage-panel" aria-label="Writing canvas">
+    <div class="canvas-stage-header">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:var(--text-primary);">Canvas</span>
+        <span id="wordOpenIndicator" class="tag" hidden style="display:inline-flex;align-items:center;gap:6px;background:var(--status-writing-bg);color:var(--status-writing);border-color:var(--status-writing)"><span class="dot"></span>Word open <svg width="14" height="14" viewBox="0 0 20 20" style="vertical-align:middle;transform:rotate(-90deg)"><circle cx="10" cy="10" r="7" fill="none" stroke="var(--border-subtle)" stroke-width="2.5"/><circle id="countdownRingCircle" cx="10" cy="10" r="7" fill="none" stroke="var(--accent-primary)" stroke-width="2.5" stroke-dasharray="44" stroke-dashoffset="0"/></svg></span>
+        <span id="fingerWarningBanner" class="tag" hidden style="background:var(--status-paused-bg);border-color:var(--status-paused);color:var(--status-paused);"></span>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;margin-bottom:6px;">
-        <label>Pinch On <input id="pinchOnInput" type="number" step="0.02" min="0.05" max="0.80" value="0.28"></label>
-        <label>Pinch Off <input id="pinchOffInput" type="number" step="0.02" min="0.08" max="0.95" value="0.38"></label>
-        <label>Idle (s) <input id="studioIdleTimeoutInput" type="number" step="0.1" min="0.2" max="10" value="1.5"></label>
-        <label>Pre-roll (s) <input id="studioPreRollInput" type="number" step="0.05" min="0" max="2" value="0.0"></label>
-        <label>Block (s) <input id="studioBlockLenInput" type="number" step="10" min="15" max="600" value="120"></label>
-        <label>Rest (s) <input id="studioRestSInput" type="number" step="5" min="5" max="300" value="45"></label>
-        <label>Min FPS <input id="studioMinFpsInput" type="number" step="1" min="5" max="60" value="15"></label>
-        <label>Min Vis % <input id="studioMinVisInput" type="number" step="1" min="10" max="100" value="90"></label>
+      <span id="basicCalBanner" class="supporting">Using default setup — optional calibration available anytime.</span>
+    </div>
+
+    <div class="canvas-area">
+      <canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas>
+      <div id="wordEditor" class="word-editor" hidden>
+        <div id="wordCandBar" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input id="wordInput" type="text" autocomplete="off" placeholder="Edit or confirm word…">
+          <button id="wordSave" type="button" class="primary">Confirm &amp; Learn</button>
+          <button id="wordCancel" type="button" class="quiet">Cancel</button>
+        </div>
       </div>
-      <button id="studioApplyTimingBtn" type="button" style="font-size:11px;padding:5px 9px;">Apply Trigger &amp; Timing</button>
+      <div class="empty" id="empty">
+        <svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <h2>Clean space to think and write.</h2>
+        <p>Start the camera, hold Space or pinch, and leave your mark.</p>
+      </div>
+
+      <section id="pipCameraCard" class="pip-camera-card" aria-label="Floating camera preview">
+        <div class="pip-header">
+          <span id="tracking" class="tag">Offline</span>
+          <span id="pipTipBadge" class="tag tabular-nums">INDEX (8)</span>
+          <button id="pipCollapseBtn" type="button" class="quiet" aria-expanded="true" title="Collapse camera preview to save CPU">▾ Mini</button>
+        </div>
+        <div id="pipBody">
+          <div id="previewBox" class="preview">
+            <img id="preview" class="preview-img" alt="Camera preview with calibrated writing area" hidden>
+            <canvas id="boardOverlay" class="preview-overlay" width="480" height="360"></canvas>
+            <div class="preview-placeholder" id="cameraPlaceholder">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg>
+              <span>Camera off</span>
+            </div>
+          </div>
+          <div class="pip-actions">
+            <button id="pause" type="button" disabled>Pause</button>
+            <button id="calibrate" type="button" disabled>Calibrate</button>
+          </div>
+          <div class="pip-meta tabular-nums">
+            <span><b id="fps">—</b> / <b id="trackingFps">—</b> fps<span id="captureFps" hidden>—</span></span>
+            <span><b id="latency">—</b> ms · <b id="droppedFrames">0</b> drop</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="canvas-footer">
+      <span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span>
+      <span class="tabular-nums"><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span>
+    </div>
+  </section>
+
+  <div class="studio-dock-wrap">
+    <div class="studio-dock" role="toolbar" aria-label="Canvas Studio dock">
+      <div class="dock-group" role="group" aria-label="View mode">
+        <div class="segmented" role="radiogroup" aria-label="Dual view mode">
+          <button id="viewInk" type="button" aria-pressed="true" data-mode="INK">Ink</button>
+          <button id="viewFont" type="button" aria-pressed="false" data-mode="FONT">Font</button>
+          <button id="viewCompare" type="button" aria-pressed="false" data-mode="COMPARE">Compare</button>
+          <button id="viewOverlay" type="button" aria-pressed="false" data-mode="OVERLAY">Overlay</button>
+        </div>
+        <select id="fontSelect" aria-label="Font family">
+          <option value="Caveat">Caveat</option>
+          <option value="Lato">Lato</option>
+          <option value="Open Sans">Open Sans</option>
+        </select>
+      </div>
+      <div class="dock-group" role="group" aria-label="Line alignment">
+        <button id="align" type="button" aria-pressed="true">Align: Single-Line</button>
+        <select id="lineMode" aria-label="Alignment mode">
+          <option value="inplace">In-Place</option>
+          <option value="snap">Write-Big → Snap</option>
+        </select>
+        <button id="alignNow" type="button">Align Now</button>
+        <button id="nextWord" type="button" class="primary" title="Complete word (Enter)">Next Word ↵</button>
+        <button id="commitWord" type="button" hidden>Commit</button>
+      </div>
+      <div class="dock-group" role="group" aria-label="Quick tracking switcher">
+        <button id="dockTrackLockedBtn" type="button" aria-pressed="true" title="Locked Hand mode">Locked</button>
+        <button id="dockTrackAnyoneBtn" type="button" aria-pressed="false" title="Anyone's Hand mode">Anyone</button>
+        <button id="dockTrackCapBtn" type="button" aria-pressed="false" title="Color Finger mode"><span id="dockCapSwatch" class="cap-swatch" style="background:#22c55e;"></span>Color</button>
+        <button id="boardCapPickBtn" type="button" hidden title="Pick color cap from fingertip">Pick Color</button>
+        <span id="boardCapBadge" class="tag tabular-nums" hidden>CAP OFF</span>
+      </div>
+      <div class="dock-group" role="group" aria-label="Canvas history and export">
+        <button id="undo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
+        <button id="redo" type="button" title="Redo (Ctrl+Y)">↷ Redo</button>
+        <button id="clear" type="button" class="quiet danger" title="Clear canvas (C)">Clear</button>
+        <button id="save" type="button" title="Download PNG (S)">↓ PNG</button>
+      </div>
     </div>
   </div>
-</section>
-<hr style="border-color:var(--line);margin:10px 0;">
-<section class="panel practice-panel" aria-labelledby="practiceHeading" style="border:none;padding:0;">
-<div class="practice-top"><div><h2 id="practiceHeading">Practice with your index finger</h2><p class="supporting">Build from simple shapes to your own handwriting.</p></div><button id="practiceStart" disabled>Start guided practice</button><button id="practiceExit" class="quiet" hidden>Exit practice</button></div>
-<ol id="practiceSteps" class="practice-steps" aria-label="Practice stages"><li data-stage="symbols">1. Symbols</li><li data-stage="letters">2. Letters</li><li data-stage="words">3. Words</li><li data-stage="sentences">4. Sentences</li></ol>
-<p id="practiceEmpty" class="practice-empty">Select a profile, start the camera, then begin with symbols. Practice uses your index fingertip and Hold-Space.</p>
-<div id="practiceBody" class="practice-body" hidden>
-<div class="practice-reference"><svg id="practiceGuide" viewBox="0 0 960 640" role="img" aria-label="Reference strokes for the current target" hidden></svg><div id="practiceTargetText" class="practice-target-text"></div><div id="practiceTargetName" class="practice-target-name"></div></div>
-<div><p id="practiceProgress" class="practice-progress"></p><p id="practiceGuidance" class="practice-guidance"></p><p id="practiceAttempts" class="practice-count"></p><p id="practiceSamples" class="practice-samples" hidden></p><div class="practice-actions"><button id="practiceSave" class="primary" disabled>Save trial</button><button id="practiceRetry" disabled>Restart trial</button><button id="practiceNext" disabled>Next target</button></div><div id="practiceState" class="practice-state" role="status" aria-live="polite"></div></div>
 </div>
-<div id="practiceSuggestion" class="practice-suggestion" hidden></div>
-<div class="tuning-row" style="margin-top:16px;"><div><h3>Learn from your saved practice</h3><p>Save two steady-dot trials with at least 30 ink samples each, and two line trials with at least 10 each. Then exit practice and stop the camera to compare filter settings.</p></div><div class="tuning-actions"><button id="profileFit" disabled>Tune from my practice</button><button id="profileApply" class="primary" hidden>Apply suggested settings</button><button id="profileRestore" hidden>Restore previous settings</button></div><div id="tuningMessage" class="tuning-message" role="status" aria-live="polite" hidden></div></div>
-</section>
-</details>
-<section class="panel" aria-label="Writing canvas">
-<div class="canvas-bar"><div class="canvas-title">Your canvas <span class="tag">Live ink</span> <span id="wordOpenIndicator" class="tag word-open" hidden style="display:inline-flex;align-items:center;gap:6px;background:#e2eee5;color:#214e3f;border-color:#9ab8a3"><span class="dot" style="background:#285f4e"></span>Word open <svg width="14" height="14" viewBox="0 0 20 20" style="vertical-align:middle;transform:rotate(-90deg)"><circle cx="10" cy="10" r="7" fill="none" stroke="#cbd5ce" stroke-width="2.5"/><circle id="countdownRingCircle" cx="10" cy="10" r="7" fill="none" stroke="#285f4e" stroke-width="2.5" stroke-dasharray="44" stroke-dashoffset="0"/></svg></span></div><div class="actions"><button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button><button id="clear" class="quiet danger" title="Clear (C)">Clear</button><button id="save" title="Download PNG (S)">↓ Save PNG</button></div></div>
-<div class="line-tools" role="group" aria-label="Single-line alignment"><button id="align" aria-pressed="true">Align: Single-Line</button><label>Mode <select id="lineMode"><option value="inplace">In-Place</option><option value="snap">Write-Big → Snap</option></select></label><button id="alignNow">Align Line Now</button><button id="nextWord" class="primary" title="Complete word (Enter)">Next Word ↵</button><button id="commitWord" hidden>Commit Word</button></div>
-<div class="line-tools" role="group" aria-label="Dual-view display mode"><label>View</label><div class="segmented" role="radiogroup" aria-label="View mode"><button id="viewInk" aria-pressed="true" data-mode="INK">Ink</button><button id="viewFont" aria-pressed="false" data-mode="FONT">Font</button><button id="viewCompare" aria-pressed="false" data-mode="COMPARE">Compare</button><button id="viewOverlay" aria-pressed="false" data-mode="OVERLAY">Overlay</button></div><label for="fontSelect">Font</label><select id="fontSelect"><option value="Caveat">Caveat (Handwriting)</option><option value="Lato">Lato (Sans)</option><option value="Open Sans">Open Sans</option></select><span id="recognizerBadge" class="recognizer-badge" hidden></span></div>
-<div class="canvas-area"><canvas id="ink" width="960" height="640" role="img" aria-label="Your air-writing canvas"></canvas><div id="wordEditor" class="word-editor" hidden><div id="wordCandBar" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px;"></div><div style="display:flex;gap:4px;align-items:center;"><input id="wordInput" type="text" autocomplete="off" placeholder="Edit or confirm word…"><button id="wordSave" class="primary">Confirm &amp; Learn</button><button id="wordCancel" class="quiet">Cancel</button></div></div><div class="empty" id="empty"><svg viewBox="0 0 60 60" fill="none" aria-hidden="true"><path d="M10 42c8-25 15-27 14-12s4 16 12 2 13-15 14-7M14 49h32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h2>Make room for an idea.</h2><p>Start the camera, bring your hand into view,<br>and pinch to begin your first stroke.</p></div></div>
-<div class="canvas-footer"><span id="status" class="status"><span class="dot"></span><span id="state">Camera off</span></span><span><span id="count">0 strokes</span> · <span id="dimensions">960 × 640</span></span></div>
-</section>
-</div>
-<aside class="sidebar">
-<section class="panel"><div class="section-head"><span>Camera view</span><span id="tracking" class="tag">Offline</span></div><div id="fingerWarningBanner" class="tag" hidden style="margin:0 12px 8px;background:#fef3c7;border-color:#f59e0b;color:#92400e;display:block;white-space:normal;"></div><div id="previewBox" class="preview"><img id="preview" class="preview-img" alt="Camera preview with the calibrated writing area" hidden><canvas id="boardOverlay" class="preview-overlay" width="480" height="360"></canvas><div class="preview-placeholder" id="cameraPlaceholder"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg><span>Your camera is off</span></div></div><div class="camera-actions"><button id="pause" disabled>Pause</button><button id="calibrate" disabled>Calibrate</button></div><div style="padding:0 12px 10px;"><label class="check"><input id="browserCamToggle" type="checkbox"> Browser Webcam Fallback (getUserMedia)</label><video id="browserCamVideo" autoplay playsinline muted hidden></video></div><div class="metrics"><div><div class="metric-label">Capture / Track fps</div><div class="metric-value"><b id="fps">—</b> / <b id="trackingFps">—</b> <span>fps</span><span id="captureFps" hidden>—</span></div></div><div><div class="metric-label">Frame age / Drops</div><div class="metric-value"><b id="latency">—</b> <span>ms</span> · <b id="droppedFrames">0</b></div></div></div></section>
-<section class="panel help" aria-label="Camera diagnostics"><strong>Writing performance</strong><p id="timing">Start the camera to measure tracking.</p><button id="measure" disabled>Measure 10 seconds</button><p id="measurement" role="status"></p></section>
-<section class="panel"><div class="section-head"><span>Pen settings</span><span id="boardCapBadge" class="tag" hidden>CAP OFF</span></div><div class="controls"><div class="field"><label for="boardTrackingMode">TRACKING MODE</label><select id="boardTrackingMode"><option value="LOCKED_HAND">Standard Hand (Locked)</option><option value="ANYONE_HAND">Anyone&apos;s Hand (Open)</option><option value="COLOR_CAP_FINGER">Color Finger / Marker Cap</option></select></div><div id="boardCapRow" hidden style="margin-bottom:10px;padding:8px;border:1px solid var(--line);border-radius:8px;background:#f9fafb;"><div style="display:flex;gap:6px;align-items:center;justify-content:space-between;margin-bottom:6px;"><select id="boardCapStrategy" style="font-size:11px;padding:3px 6px;"><option value="CAP_HYBRID">Color Finger (Hybrid)</option><option value="CAP_ONLY">Color Finger Only (No Hand)</option></select><button id="boardCapPickBtn" type="button" style="font-size:11px;padding:4px 8px;">Pick Cap Color</button></div><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><span style="font-size:10px;color:var(--muted);">Quick:</span><button type="button" class="quiet cap-preset-btn" data-preset="green_cap" style="font-size:10px;padding:2px 6px;border-left:5px solid #22c55e;">Green</button><button type="button" class="quiet cap-preset-btn" data-preset="blue_cap" style="font-size:10px;padding:2px 6px;border-left:5px solid #2563eb;">Blue</button><button type="button" class="quiet cap-preset-btn" data-preset="red_cap" style="font-size:10px;padding:2px 6px;border-left:5px solid #ef4444;">Red</button></div></div><div class="field"><label for="trigger">DRAWING TRIGGER</label><select id="trigger"><option value="pinch">Pinch (DERIVED)</option><option value="space">Hold Space (EXACT)</option><option value="toggle_space">Toggle Space (EXACT)</option></select></div><div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb</option><option value="index" selected>Index finger</option><option value="middle">Middle finger</option><option value="ring">Ring finger</option><option value="little">Little finger</option></select></div><label class="check" style="margin-bottom:8px;"><input id="toolbarFingerOnlyCheck" type="checkbox" checked> Finger-Only Color Mode</label><label class="check" style="margin-bottom:8px;justify-content:space-between;"><span>Active Color</span><input id="toolbarFingerColorInput" type="color" value="#38bdf8" style="width:42px;height:24px;padding:1px;"></label><label class="check"><input id="mirror" type="checkbox" checked> Natural mirrored coordinates</label></div></section>
-<section class="panel help"><strong>A steady start</strong><p id="tip">Open your pinch first, then pinch to write. If tracking is lost, release and pinch again to start a new stroke.</p></section>
+
+<aside id="studioDrawer" class="studio-drawer" aria-label="Studio Inspector drawer" hidden>
+  <div class="drawer-header">
+    <h2>Studio Inspector</h2>
+    <button id="drawerCloseBtn" type="button" class="quiet" aria-label="Close Studio Inspector">✕ Close</button>
+  </div>
+  <div class="drawer-scroll">
+    <details id="studioCustomPanel" class="inspector-accordion" open>
+      <summary><span>1. Tracking &amp; Finger</span><span id="capStatusBadge" class="tag">Cap: Off</span></summary>
+      <div class="inspector-accordion-body">
+        <div class="finger-svg-selector" aria-label="Interactive 5-finger visual selector">
+          <svg viewBox="0 0 220 90" width="100%" height="78" role="img" aria-label="Hand diagram">
+            <path d="M55,82 L55,54 Q55,46 65,46 L152,46 Q162,46 162,56 L162,82 Z" fill="var(--bg-surface-2)" stroke="var(--border-strong)" stroke-width="1.5"/>
+            <line id="svgFingerThumb" x1="56" y1="62" x2="26" y2="40" stroke="var(--border-strong)" stroke-width="8" stroke-linecap="round"/>
+            <line id="svgFingerIndex" x1="74" y1="46" x2="70" y2="14" stroke="var(--accent-primary)" stroke-width="8" stroke-linecap="round"/>
+            <line id="svgFingerMiddle" x1="98" y1="46" x2="98" y2="9" stroke="var(--border-strong)" stroke-width="8" stroke-linecap="round"/>
+            <line id="svgFingerRing" x1="122" y1="46" x2="126" y2="15" stroke="var(--border-strong)" stroke-width="8" stroke-linecap="round"/>
+            <line id="svgFingerLittle" x1="146" y1="46" x2="154" y2="24" stroke="var(--border-strong)" stroke-width="7" stroke-linecap="round"/>
+            <text x="20" y="34" font-size="9" fill="var(--text-secondary)">4</text>
+            <text x="66" y="10" font-size="9" fill="var(--text-secondary)">8</text>
+            <text x="93" y="8" font-size="9" fill="var(--text-secondary)">12</text>
+            <text x="122" y="12" font-size="9" fill="var(--text-secondary)">16</text>
+            <text x="150" y="20" font-size="9" fill="var(--text-secondary)">20</text>
+          </svg>
+          <div class="finger-btn-row">
+            <button id="handFingerThumbBtn" type="button" class="quiet">Thumb</button>
+            <button id="handFingerIndexBtn" type="button" class="quiet active-finger">Index</button>
+            <button id="handFingerMiddleBtn" type="button" class="quiet">Middle</button>
+            <button id="handFingerRingBtn" type="button" class="quiet">Ring</button>
+            <button id="handFingerLittleBtn" type="button" class="quiet">Little</button>
+          </div>
+          <button id="detectFingerBtn" type="button">Point with Finger to Select</button>
+        </div>
+
+        <div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb (4)</option><option value="index" selected>Index finger (8)</option><option value="middle">Middle finger (12)</option><option value="ring">Ring finger (16)</option><option value="little">Little finger (20)</option></select></div>
+        <div class="field"><label for="boardTrackingMode">TRACKING MODE</label><select id="boardTrackingMode"><option value="LOCKED_HAND">1. Standard Hand (Locked)</option><option value="ANYONE_HAND">2. Anyone&apos;s Hand (Open)</option><option value="COLOR_CAP_FINGER">3. Color Finger / Marker Cap</option></select></div>
+        <div class="field" hidden><label for="trackingModeSelect">MODE SYNC</label><select id="trackingModeSelect"><option value="LOCKED_HAND">LOCKED_HAND</option><option value="ANYONE_HAND">ANYONE_HAND</option><option value="COLOR_CAP_FINGER">COLOR_CAP_FINGER</option></select></div>
+        <div class="field"><label for="handPrefSelect">PREFERRED HAND (Anti-Hijack Note: locks hand, not identity)</label><select id="handPrefSelect"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto (First Locked)</option></select></div>
+
+        <div id="boardCapRow" style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label class="check"><input id="capModeToggle" type="checkbox"> Colored Cap Assist</label>
+            <button id="capPickColorBtn" type="button">Pick Cap Color</button>
+          </div>
+          <div id="capStrategyWrap" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="capStrategySelect" aria-label="Cap strategy" style="flex:1;"><option value="CAP_HYBRID">Color Finger (Hybrid + ROI)</option><option value="CAP_ONLY">Color Finger Only (No Skeleton)</option></select>
+            <select id="boardCapStrategy" hidden aria-label="Board cap strategy"><option value="CAP_HYBRID">CAP_HYBRID</option><option value="CAP_ONLY">CAP_ONLY</option></select>
+          </div>
+          <label style="font-size:11px;display:flex;align-items:center;justify-content:space-between;">Sensitivity <input id="capConfRange" type="range" min="30" max="90" value="55" style="width:140px;"></label>
+          <div id="capPresetBar" style="display:flex;gap:4px;flex-wrap:wrap;" aria-label="Colored cap presets">
+            <button type="button" class="quiet cap-preset-btn" data-preset="green_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #22c55e;">Green</button>
+            <button type="button" class="quiet cap-preset-btn" data-preset="blue_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #2563eb;">Blue</button>
+            <button type="button" class="quiet cap-preset-btn" data-preset="red_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #ef4444;">Red</button>
+            <button type="button" class="quiet cap-preset-btn" data-preset="yellow_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #eab308;">Yellow</button>
+            <button type="button" class="quiet cap-preset-btn" data-preset="orange_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #f97316;">Orange</button>
+            <button type="button" class="quiet cap-preset-btn" data-preset="magenta_cap" style="font-size:11px;padding:4px 8px;border-left:5px solid #ec4899;">Magenta</button>
+          </div>
+          <div id="trackingWarningBanner" hidden style="padding:6px 8px;border-radius:6px;background:var(--status-paused-bg);border:1px solid var(--status-paused);color:var(--status-paused);font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span id="trackingWarningText"></span>
+            <button id="switchSpaceForCapBtn" type="button" class="primary" style="font-size:11px;padding:4px 8px;" hidden>Use Hold Space</button>
+          </div>
+        </div>
+
+        <div class="field"><label for="overlayModeSelect">OVERLAY VISUAL STYLE</label><select id="overlayModeSelect"><option value="FINGER_ONLY">Finger-Only Chain</option><option value="TIP_ONLY">Tip Only + Trail</option><option value="MULTI_COLOR_FINGERS">Multi-Color 5 Fingers</option><option value="FULL_SKELETON">Full Hand Skeleton</option></select></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <label class="check"><input id="toolbarFingerOnlyCheck" type="checkbox" checked> Finger-Only Overlay</label>
+          <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;">Tip Color <input id="fingerColorPicker" type="color" value="#38bdf8"><input id="toolbarFingerColorInput" type="color" value="#38bdf8" hidden></label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;">
+          <label>Tip px <input id="tipRadiusRange" type="range" min="4" max="24" value="10"></label>
+          <label>Bone px <input id="boneThicknessRange" type="range" min="1" max="12" value="3"></label>
+          <label>Trail <input id="trailLengthRange" type="range" min="0" max="60" value="16"></label>
+          <label>Other α <input id="nonActiveOpacityRange" type="range" min="0" max="100" value="0"></label>
+        </div>
+      </div>
+    </details>
+
+    <details class="inspector-accordion" open>
+      <summary><span>2. Trigger, Feel &amp; Camera</span></summary>
+      <div class="inspector-accordion-body">
+        <div class="field"><label for="trigger">DRAWING TRIGGER</label><select id="trigger"><option value="pinch">Pinch (DERIVED)</option><option value="space">Hold Space (EXACT)</option><option value="toggle_space">Toggle Space (EXACT)</option></select></div>
+        <div>
+          <span class="field" style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">SMOOTHING FEEL PRESET</span>
+          <div class="feel-presets" role="group" aria-label="Smoothing feel presets">
+            <button id="feelSteadyBtn" type="button" aria-pressed="false">Steady</button>
+            <button id="feelBalancedBtn" type="button" aria-pressed="true">Balanced</button>
+            <button id="feelFastBtn" type="button" aria-pressed="false">Fast</button>
+          </div>
+        </div>
+        <div class="field"><label for="pinchPairSelect">PINCH PAIR</label><select id="pinchPairSelect"><option value="thumb+index">Thumb + Index</option><option value="thumb+middle">Thumb + Middle</option><option value="thumb+ring">Thumb + Ring</option><option value="thumb+little">Thumb + Little</option></select></div>
+        <div style="font-size:11px;">
+          <span>Pinch ratio: <strong id="pinchRatioText" class="tabular-nums">—</strong></span>
+          <div style="height:6px;background:var(--bg-surface);border-radius:3px;overflow:hidden;margin-top:3px;"><div id="pinchRatioBar" style="height:100%;width:0%;background:var(--accent-primary);"></div></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;">
+          <label>Pinch On <input id="pinchOnInput" type="number" step="0.02" min="0.05" max="0.80" value="0.28"></label>
+          <label>Pinch Off <input id="pinchOffInput" type="number" step="0.02" min="0.08" max="0.95" value="0.38"></label>
+        </div>
+        <div class="mirror-locked-pill">
+          <label class="check"><input id="mirror" type="checkbox" checked disabled> Mirrored Capture</label>
+          <span class="tag">Locked ON</span>
+        </div>
+        <label class="check"><input id="browserCamToggle" type="checkbox"> Browser Webcam Fallback (getUserMedia)</label>
+        <video id="browserCamVideo" autoplay playsinline muted hidden></video>
+        <p id="timing" class="supporting">Start the camera to measure tracking.</p>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button id="measure" type="button" disabled>Measure 10 seconds</button>
+          <span id="measurement" class="supporting" role="status"></span>
+        </div>
+        <p id="tip" class="supporting">Open your pinch first, then pinch to write.</p>
+      </div>
+    </details>
+
+    <details id="advancedSettings" class="inspector-accordion">
+      <summary><span>3. Calibration, Practice &amp; Dataset Timing</span></summary>
+      <div class="inspector-accordion-body">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;">
+          <label>Idle (s) <input id="studioIdleTimeoutInput" type="number" step="0.1" min="0.2" max="10" value="1.5"></label>
+          <label>Pre-roll (s) <input id="studioPreRollInput" type="number" step="0.05" min="0" max="2" value="0.0"></label>
+          <label>Block (s) <input id="studioBlockLenInput" type="number" step="10" min="15" max="600" value="120"></label>
+          <label>Rest (s) <input id="studioRestSInput" type="number" step="5" min="5" max="300" value="45"></label>
+          <label>Min FPS <input id="studioMinFpsInput" type="number" step="1" min="5" max="60" value="15"></label>
+          <label>Min Vis % <input id="studioMinVisInput" type="number" step="1" min="10" max="100" value="90"></label>
+        </div>
+        <button id="studioApplyTimingBtn" type="button">Apply Trigger &amp; Timing</button>
+
+        <section class="panel" aria-labelledby="practiceHeading" style="padding:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong id="practiceHeading" style="font-size:13px;">Guided Practice</strong>
+            <button id="practiceStart" type="button" disabled>Start</button>
+            <button id="practiceExit" type="button" class="quiet" hidden>Exit</button>
+          </div>
+          <ol id="practiceSteps" class="practice-steps"><li data-stage="symbols">1. Symbols</li><li data-stage="letters">2. Letters</li><li data-stage="words">3. Words</li><li data-stage="sentences">4. Sentences</li></ol>
+          <p id="practiceEmpty" class="supporting">Select a profile and start camera for guided practice.</p>
+          <div id="practiceBody" hidden>
+            <div class="practice-reference"><svg id="practiceGuide" viewBox="0 0 960 640" role="img" aria-label="Reference strokes" hidden></svg><div id="practiceTargetText" class="practice-target-text"></div><div id="practiceTargetName" class="supporting"></div></div>
+            <p id="practiceProgress" class="supporting"></p>
+            <p id="practiceGuidance" class="supporting"></p>
+            <p id="practiceAttempts" class="supporting"></p>
+            <p id="practiceSamples" class="supporting" hidden></p>
+            <div class="practice-actions" style="margin-top:6px;">
+              <button id="practiceSave" type="button" class="primary" disabled>Save trial</button>
+              <button id="practiceRetry" type="button" disabled>Restart trial</button>
+              <button id="practiceNext" type="button" disabled>Next target</button>
+            </div>
+            <div id="practiceState" class="supporting" role="status" aria-live="polite" style="margin-top:6px;"></div>
+          </div>
+          <div id="practiceSuggestion" class="supporting" hidden></div>
+          <div style="margin-top:10px;border-top:1px solid var(--border-subtle);padding-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+            <button id="profileFit" type="button" disabled>Tune from practice</button>
+            <button id="profileApply" type="button" class="primary" hidden>Apply suggested</button>
+            <button id="profileRestore" type="button" hidden>Restore previous</button>
+            <div id="tuningMessage" class="supporting" role="status" aria-live="polite" hidden></div>
+          </div>
+        </section>
+      </div>
+    </details>
+
+    <details class="inspector-accordion">
+      <summary><span>4. Accessibility &amp; Shortcuts</span></summary>
+      <div class="inspector-accordion-body">
+        <label class="check"><input id="highContrastToggle" type="checkbox"> High-Contrast Borders &amp; Focus Rings</label>
+        <label class="check"><input id="reducedMotionToggle" type="checkbox"> Reduced Motion (Zero Transitions)</label>
+        <div class="keys" id="shortcutBar" style="margin-top:4px;">
+          <span data-stages="board,collect,train"><kbd>Space</kbd>Write</span>
+          <span data-stages="board,collect,train"><kbd>Enter</kbd>Next word / Confirm</span>
+          <span data-stages="board,collect,train"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard</span>
+          <span data-stages="collect,train"><kbd>N</kbd>Next target</span>
+          <span data-stages="board"><kbd>T</kbd>Cycle view</span>
+          <span data-stages="board,collect,train"><kbd>P</kbd>Pause</span>
+          <span data-stages="board"><kbd>F</kbd>Next finger</span>
+          <span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift+C</kbd>Calibrate</span>
+          <span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel cal</span>
+          <span data-stages="board"><kbd>Ctrl+Z</kbd>Undo</span>
+        </div>
+      </div>
+    </details>
+  </div>
 </aside>
-</div>
-</div>
 
 <div id="stageCollect" hidden>
   <section class="studio-quickbar" aria-label="Collect Dataset quick controls">
@@ -311,7 +475,7 @@
       <label style="font-size:11px;color:var(--muted);">Hand <select id="collectQuickHand" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto</option></select></label>
       <label style="font-size:11px;color:var(--muted);">Guide <select id="collectQuickGuideMode" style="border:1px solid var(--line);border-radius:6px;padding:4px 7px;background:white;"><option value="ghost">Ghost Target</option><option value="baseline">Baseline</option><option value="none">None</option></select></label>
       <label class="check" style="font-size:11px;"><input id="collectQuickFingerOnly" type="checkbox" checked> Finger-Only</label>
-      <label class="check" style="font-size:11px;"><input id="collectQuickMirror" type="checkbox" checked> Mirror</label>
+      <label class="check" style="font-size:11px;"><input id="collectQuickMirror" type="checkbox" checked disabled> Mirror ON (Locked)</label>
       <span id="collectTrackingWarnBanner" hidden style="font-size:11px;padding:3px 7px;border-radius:6px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;"></span>
       <button id="collectFixPinchBtn" type="button" hidden style="font-size:11px;padding:3px 7px;">Use Hold Space</button>
     </div>
@@ -412,7 +576,13 @@
           </div>
         </div>
 
-        <div class="metrics" style="margin:10px 0;padding-top:10px;grid-template-columns:repeat(4,1fr);">
+        <div class="health-check-trio" aria-label="Live signal health check">
+          <span id="collectHealthHand" class="health-badge">Hand Visible: —</span>
+          <span id="collectHealthSteady" class="health-badge">Steady: —</span>
+          <span id="collectHealthFps" class="health-badge tabular-nums">FPS: —</span>
+        </div>
+
+        <div class="metrics" style="margin:8px 0;padding-top:10px;grid-template-columns:repeat(4,1fr);">
           <div><div class="metric-label">Visible hand</div><div class="metric-value"><b id="collectVisPct">—</b><span>%</span></div></div>
           <div><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
           <div><div class="metric-label">Jitter</div><div class="metric-value"><b id="collectJitterPx">—</b><span>px</span></div></div>
@@ -630,9 +800,8 @@
   </div>
 </div>
 
-<div id="message" class="message" role="status" aria-live="polite">Connecting to the local studio…</div>
-<div class="keys" id="shortcutBar"><span data-stages="board,collect,train"><kbd>Space</kbd>Hold/Toggle trigger</span><span data-stages="board,collect,train"><kbd>Enter</kbd>Next word / confirm</span><span data-stages="board,collect,train"><kbd>R</kbd>Redo · <kbd>D</kbd>Discard sample</span><span data-stages="collect,train"><kbd>N</kbd>Next target</span><span data-stages="board"><kbd>T</kbd>Cycle view (Ink/Font/Compare/Overlay)</span><span data-stages="board,collect,train"><kbd>P</kbd>Pause</span><span data-stages="board"><kbd>F</kbd>Change finger</span><span data-stages="calibration,board" id="keyCalibrate"><kbd>Shift C</kbd>Calibrate</span><span data-stages="calibration" id="keyCancelCal"><kbd>Esc</kbd>Cancel calibration</span><span data-stages="board"><kbd>Ctrl Z</kbd>Undo</span></div>
-<footer><span>Made by hand. Captured in the air.</span><span>Camera processing stays on this computer · Ink matches your hand movement</span></footer>
+<div id="message" class="message" role="status" aria-live="polite">Connecting to AirWrite Studio…</div>
+<footer class="studio-footer"><span>AirWrite Canvas Studio · Integrated Intel UHD lightweight mode</span><span>Local processing only · Single-pass capture mirror</span></footer>
 </main>
 <script src="/typography.js"></script>
 <script src="/wizard.js"></script>
@@ -669,26 +838,23 @@ function setStage(stage){
   if(btn){
    const active=(id===map[stage]);
    btn.classList.toggle('active',active);
-   btn.style.background=active?'var(--green)':'white';
-   btn.style.color=active?'white':'var(--muted)';
-   btn.style.borderColor=active?'var(--green)':'var(--line)';
+   btn.setAttribute('aria-current',active?'page':'false');
   }
  });
- if($('topCollectBtn')){
-  $('topCollectBtn').style.outline=(stage==='collect')?'2px solid #96b6a2':'none';
- }
- if($('topTrainBtn')){
-  $('topTrainBtn').style.outline=(stage==='train')?'2px solid #96b6a2':'none';
- }
+ if($('studioDrawer') && stage!=='board')$('studioDrawer').hidden=true;
+ if($('drawerToggleBtn') && stage!=='board')$('drawerToggleBtn').setAttribute('aria-expanded','false');
  updateShortcutBar(stage);
  if(stage==='train')refreshTrainingState(true).catch(()=>{});
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
 let profileBusy=false, practiceBusy=false, camToggleBusy=false, selectedPresetId='repeat_infinity', collectPreviewExpanded=false, collectSummaryExpanded=false;
+let boardPreviewExpanded=true, firstRunDismissed=false;
+try{firstRunDismissed=localStorage.getItem('airwrite_helper_dismissed')==='1';}catch(_e){}
+let lastSentenceKey='', lastSuggestKey='';
 let trainPreviewExpanded=false, trainCoverageCat='lowercase', trainCoverageKey='', trainFilmstripKey='', trainShowRaw=false, trainingStateData=null, trainingFetchInFlight=false, lastTrainingFetchAt=0, lastTrainSavedSeen=-1;
 let stateInFlight=false, stateAbort=null, pendingCanvasState=null, canvasRafId=0, collectSessionsKey='';
 let connected=false, profileListKey='', targetKey='', consentProfileKey='', stateRequest=0, lastRenderedRequest=0;
-function setText(id,text){if($(id).textContent!==text)$(id).textContent=text}
+function setText(id,text){if($(id)&&$(id).textContent!==text)$(id).textContent=text}
 function notice(text,error=false){setText('message',text);$('message').classList.toggle('error',error);if(error)errorUntil=Date.now()+5000}
 function command(action,extra={}){
  const profileId=state?.profile?.id??null;
@@ -937,18 +1103,25 @@ function drawWordBadge(ctx, geom, status){
 }
 
 function renderCanvasContent(ctx, s, mode, isExport=false){
- ctx.fillStyle='#fff';
+ const isDark=!isExport && document.documentElement.getAttribute('data-theme')==='dark';
+ const cs=(typeof getComputedStyle==='function')?getComputedStyle(document.documentElement):null;
+ const bgColor=isExport?'#ffffff':((cs&&cs.getPropertyValue('--bg-canvas').trim())||(isDark?'#151922':'#ffffff'));
+ const surface2=isExport?'#f4f7f3':((cs&&cs.getPropertyValue('--bg-surface-2').trim())||(isDark?'#232A38':'#f4f7f3'));
+ const ruleColor=isExport?'#aec4b7':((cs&&cs.getPropertyValue('--rule-line').trim())||(isDark?'#2D3648':'#dce4df'));
+ const inkStrokeColor=isExport?(s.ink_color||'#111827'):(isDark?'#F3F4F6':(s.ink_color||'#111827'));
+ const compareColor=isDark?'#60A5FA':'#1D4ED8';
+ ctx.fillStyle=bgColor;
  ctx.fillRect(0,0,s.width,s.height);
 
  if(!isExport && s.align){
   if(s.mode==='snap'){
-   ctx.fillStyle='#f4f7f3';ctx.fillRect(0,0,s.width,s.height*.25);
-   ctx.fillStyle='#586f60';ctx.font='12px system-ui';
+   ctx.fillStyle=surface2;ctx.fillRect(0,0,s.width,s.height*.25);
+   ctx.fillStyle=isDark?'#9CA3AF':'#4B5563';ctx.font='600 12px system-ui,sans-serif';
    ctx.fillText('SENTENCE LINE',16,20);
    ctx.fillText('WORD PAD',16,s.height*.25+22);
   }
   for(const [y,dash] of [[s.baseline,[]],[s.baseline-s.x_height,[6,6]]]){
-   ctx.setLineDash(dash);ctx.strokeStyle='#aec4b7';
+   ctx.setLineDash(dash);ctx.strokeStyle=ruleColor;
    ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(s.width,y);ctx.stroke();
   }
   ctx.setLineDash([]);
@@ -969,7 +1142,7 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
  }
 
  if(mode === 'INK'){
-  for(const stroke of strokes) mark(ctx, stroke, s.ink_color);
+  for(const stroke of strokes) mark(ctx, stroke, inkStrokeColor);
  }else if(mode === 'FONT'){
   const fallbackInkWords = new Set();
   for(const wid of fontEligible){
@@ -977,7 +1150,7 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
     if(layout && layout.usable){
-     drawFontGlyphs(ctx, layout, s.ink_color);
+     drawFontGlyphs(ctx, layout, inkStrokeColor);
     }else{
      fallbackInkWords.add(wid);
     }
@@ -987,7 +1160,7 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
   }
   for(const stroke of strokes){
    if(stroke.word_id === null || !fontEligible.has(stroke.word_id) || fallbackInkWords.has(stroke.word_id)){
-    mark(ctx, stroke, s.ink_color);
+    mark(ctx, stroke, inkStrokeColor);
    }
   }
   if(!isExport){
@@ -1002,21 +1175,21 @@ function renderCanvasContent(ctx, s, mode, isExport=false){
   }
  }else if(mode === 'OVERLAY'){
   const alpha = s.typography_config?.overlay_ink_opacity ?? 0.35;
-  for(const stroke of strokes) mark(ctx, stroke, s.ink_color, alpha);
+  for(const stroke of strokes) mark(ctx, stroke, inkStrokeColor, alpha);
   for(const wid of fontEligible){
    const geom = wordGeoms[wid], st = recStates[wid];
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px, geom.ink_width_px, geom.baseline_y, geom.bbox[0], s.typography_config);
-    if(layout && layout.usable) drawFontGlyphs(ctx, layout, s.ink_color);
+    if(layout && layout.usable) drawFontGlyphs(ctx, layout, inkStrokeColor);
    }
   }
  }else if(mode === 'COMPARE'){
-  for(const stroke of strokes) mark(ctx, stroke, s.ink_color);
+  for(const stroke of strokes) mark(ctx, stroke, inkStrokeColor);
   for(const wid of fontEligible){
    const geom = wordGeoms[wid], st = recStates[wid];
    if(geom && st && st.text){
     const layout = getWordLayout(wid, st.text, fontFamily, geom.x_height_px * 0.8, geom.ink_width_px, geom.baseline_y + (geom.x_height_px * 0.4), geom.bbox[0], s.typography_config);
-    if(layout && layout.usable) drawFontGlyphs(ctx, layout, '#1f4c3e');
+    if(layout && layout.usable) drawFontGlyphs(ctx, layout, compareColor);
    }
   }
  }
@@ -1265,12 +1438,13 @@ function currentPreviewVisible(){
  if(window.AirwriteCollectStudio){
   return window.AirwriteCollectStudio.isPreviewVisible({
    stage:currentStage,
-   boardPreviewVisible:true,
+   boardPreviewVisible:boardPreviewExpanded,
    collectPreviewExpanded:collectPreviewExpanded,
    trainPreviewExpanded:trainPreviewExpanded,
   });
  }
  if(currentStage==='train')return trainPreviewExpanded;
+ if(currentStage==='board')return boardPreviewExpanded;
  return currentStage!=='collect'||collectPreviewExpanded;
 }
 function updatePreview(s){
@@ -1405,6 +1579,83 @@ function render(s){
  }else{
   $('recognizerBadge').hidden=true;
  }
+function renderSentenceRibbon(s){
+ const wordsEl=$('sentenceWords'), sugEl=$('nextWordSuggestions');
+ if(wordsEl){
+  const geoms=s.word_geometries||{};
+  const recs=s.recognition_states||{};
+  const entries=Object.keys(geoms).map(Number).sort((a,b)=>(geoms[a].bbox[0]-geoms[b].bbox[0])).map(wid=>[wid,recs[wid],geoms[wid]]);
+  const skey=JSON.stringify(entries.map(([wid,r])=>[wid,r?.status,r?.text,r?.confidence,r?.user_edited]));
+  if(skey!==lastSentenceKey){
+   lastSentenceKey=skey;
+   if(!entries.length){
+    wordsEl.innerHTML='<span class="supporting">Write a word on the canvas — click any recognized word to edit or Confirm &amp; Learn.</span>';
+   }else{
+    const frag=document.createDocumentFragment();
+    for(const [wid,rec,geom] of entries){
+     const btn=document.createElement('button');
+     btn.type='button';
+     const low=rec&&rec.status==='LOW_CONFIDENCE'&&!rec.user_edited;
+     btn.className='word-chip'+(low?' word-chip--low':'');
+     const label=rec?.text||(rec?.status==='PENDING'?'…':'?');
+     btn.textContent=label;
+     btn.title=rec?.confidence!=null?`${label} (${Math.round(rec.confidence*100)}%) — click to edit / Confirm & Learn`:'Click to edit / Confirm & Learn';
+     btn.onclick=(ev)=>{
+      const rect=btn.getBoundingClientRect();
+      showWordEditor(wid,geom,rect.left+40,rect.bottom+24);
+     };
+     frag.appendChild(btn);
+    }
+    wordsEl.replaceChildren(frag);
+   }
+  }
+ }
+ if(sugEl){
+  const sugs=Array.isArray(s.next_word_suggestions)?s.next_word_suggestions:[];
+  const gkey=JSON.stringify(sugs);
+  if(gkey!==lastSuggestKey){
+   lastSuggestKey=gkey;
+   const frag=document.createDocumentFragment();
+   if(sugs.length){
+    const lbl=document.createElement('span');
+    lbl.className='supporting';
+    lbl.textContent='Next:';
+    frag.appendChild(lbl);
+    for(const word of sugs.slice(0,3)){
+     const b=document.createElement('button');
+     b.type='button';
+     b.className='suggestion-pill';
+     b.textContent=word;
+     b.title=`Insert "${word}" on line`;
+     b.onclick=()=>safeCommand('insert_suggested_word',{text:word});
+     frag.appendChild(b);
+    }
+   }
+   sugEl.replaceChildren(frag);
+  }
+ }
+}
+ if($('topProfileChip'))setText('topProfileChip','Profile: '+(s.profile?.name||'Guest'));
+ if($('firstRunHelper'))$('firstRunHelper').hidden=!!(firstRunDismissed||s.strokes>0);
+ const topPill=$('topTrackingStatusPill');
+ if(topPill){
+  let tone='off', icon='○', label='Camera Off';
+  if(s.enabled){
+   if(s.calibrating){tone='hover';icon='◎';label='Calibrating';}
+   else if(s.state==='WRITING'){tone='writing';icon='●';label='Writing';}
+   else if(s.state==='PAUSED'){tone='paused';icon='⏸';label='Paused';}
+   else if(s.reason==='NO_HAND'||s.reason==='STALE'||s.reason==='LOW_CONFIDENCE'){tone='lost';icon='✕';label='Hand Lost';}
+   else{tone='hover';icon='○';label='Hover Ready';}
+  }
+  topPill.setAttribute('data-tone',tone);
+  setText('topStatusIcon',icon);
+  setText('topStatusLabel',label);
+ }
+ if($('topFpsPill'))setText('topFpsPill',s.enabled?(s.capture_fps??s.fps).toFixed(1)+' fps':'— fps');
+ if($('pipBody'))$('pipBody').hidden=!boardPreviewExpanded;
+ if($('pipCameraCard'))$('pipCameraCard').classList.toggle('pip-collapsed',!boardPreviewExpanded);
+ if($('pipCollapseBtn')){$('pipCollapseBtn').setAttribute('aria-expanded',String(boardPreviewExpanded));setText('pipCollapseBtn',boardPreviewExpanded?'▾ Mini':'▸ Cam');}
+ renderSentenceRibbon(s);
  $('empty').hidden=s.strokes>0||s.state==='WRITING'||s.enabled;
  updatePreview(s);setText('timing',s.camera_ready?`Inference ${s.inference_ms} ms · Lock wait ${s.lock_wait_ms} ms`:'Start the camera to measure tracking.');$('measure').disabled=!s.camera_ready||!!measurement;if(measurement){if(!s.camera_ready)measurement.interrupted=true;else{measurement.polls++;measurement.stale+=Number(s.reason==='STALE');if(s.latency_ms!==null)measurement.ages.push(s.latency_ms);if(s.state==='WRITING')measurement.writing++}}
  $('cameraPlaceholder').hidden=hasPreview;
@@ -1459,8 +1710,28 @@ function renderStudio(s){
   const btn=$(bid), isCur=(st.pen_finger||s.finger)===fname;
   btn.classList.toggle('primary',isCur);
   btn.classList.toggle('quiet',!isCur);
+  btn.classList.toggle('active-finger',isCur);
   btn.setAttribute('aria-pressed',String(isCur));
   btn.disabled=busy;
+ }
+ const svgFingers={thumb:'svgFingerThumb',index:'svgFingerIndex',middle:'svgFingerMiddle',ring:'svgFingerRing',little:'svgFingerLittle'};
+ const activeF=(st.pen_finger||s.finger||'index');
+ for(const [fname,sid] of Object.entries(svgFingers)){
+  const line=$(sid);
+  if(line)line.setAttribute('stroke',fname===activeF?'var(--accent-primary)':'var(--border-strong)');
+ }
+ const tMode=st.tracking_mode||'LOCKED_HAND';
+ if($('dockTrackLockedBtn'))$('dockTrackLockedBtn').setAttribute('aria-pressed',String(tMode==='LOCKED_HAND'));
+ if($('dockTrackAnyoneBtn'))$('dockTrackAnyoneBtn').setAttribute('aria-pressed',String(tMode==='ANYONE_HAND'));
+ if($('dockTrackCapBtn'))$('dockTrackCapBtn').setAttribute('aria-pressed',String(tMode==='COLOR_CAP_FINGER'));
+ if($('dockCapSwatch')&&s.cap_color_target?.hex_preview)$('dockCapSwatch').style.background=s.cap_color_target.hex_preview;
+ const curBeta=Number(s.beta??st.beta??0.09);
+ if($('feelSteadyBtn'))$('feelSteadyBtn').setAttribute('aria-pressed',String(curBeta<=0.055));
+ if($('feelBalancedBtn'))$('feelBalancedBtn').setAttribute('aria-pressed',String(curBeta>0.055&&curBeta<0.16));
+ if($('feelFastBtn'))$('feelFastBtn').setAttribute('aria-pressed',String(curBeta>=0.16));
+ if($('pipTipBadge')){
+  const cinfo=s.finger_overlay?.cap;
+  setText('pipTipBadge',cinfo?.source==='cap'?`CAP ${Math.round((cinfo.conf??0)*100)}%`:`${activeF.toUpperCase()} (${{thumb:4,index:8,middle:12,ring:16,little:20}[activeF]||8})`);
  }
  $('detectFingerBtn').disabled=!connected||!ownCamera()||!s.camera_ready||busy;
  if(document.activeElement!==$('overlayModeSelect'))$('overlayModeSelect').value=overlayMode;
@@ -1508,7 +1779,10 @@ function renderStudio(s){
  if($('boardCapRow'))$('boardCapRow').hidden=!showBoardCap;
  if($('boardCapStrategy')&&document.activeElement!==$('boardCapStrategy'))$('boardCapStrategy').value=st.cap_assist_strategy||'CAP_HYBRID';
  if($('boardCapStrategy'))$('boardCapStrategy').disabled=busy;
- if($('boardCapPickBtn'))$('boardCapPickBtn').disabled=!connected||!ownCamera()||!s.camera_ready||busy;
+ if($('boardCapPickBtn')){
+  $('boardCapPickBtn').hidden=!showBoardCap;
+  $('boardCapPickBtn').disabled=!connected||!ownCamera()||!s.camera_ready||busy;
+ }
  if($('boardCapBadge')){
   $('boardCapBadge').hidden=!showBoardCap;
   $('boardCapBadge').textContent=capInfo?.source==='cap'?`CAP ${Math.round((capInfo.conf??0)*100)}%`:(s.cap_color_target?'CAP READY':'CAP WAIT');
@@ -1786,6 +2060,23 @@ function renderCollect(s){
  setText('collectGapMs',q.longest_gap_ms!==undefined?String(q.longest_gap_ms):'—');
  setText('collectJitterPx',q.jitter_rms_px!==null&&q.jitter_rms_px!==undefined?String(q.jitter_rms_px):'—');
  setText('collectFps',q.measured_fps!==null&&q.measured_fps!==undefined?String(q.measured_fps):'—');
+ if($('collectHealthHand')){
+  const visOk=(q.visible_hand_pct==null)||(q.visible_hand_pct>=75);
+  setText('collectHealthHand',s.reason==='NO_HAND'?'Hand: Missing':visOk?'Hand: Visible':'Hand: Spotty');
+  $('collectHealthHand').className='health-badge '+(s.enabled&&s.reason!=='NO_HAND'&&visOk?'ok':'warn');
+ }
+ if($('collectHealthSteady')){
+  const jit=q.jitter_rms_px;
+  const steadyOk=(jit==null)||jit<=10;
+  setText('collectHealthSteady',jit==null?'Steady: Ready':steadyOk?'Steady: Calm':'Steady: Shaky');
+  $('collectHealthSteady').className='health-badge '+(steadyOk?'ok':'warn');
+ }
+ if($('collectHealthFps')){
+  const fpsVal=q.measured_fps??(s.enabled?(s.capture_fps??s.fps):null);
+  const fpsOk=(fpsVal!=null&&fpsVal>=15);
+  setText('collectHealthFps',fpsVal!=null?`FPS: ${Number(fpsVal).toFixed(0)}`:'FPS: —');
+  $('collectHealthFps').className='health-badge '+(fpsVal==null?'':fpsOk?'ok':'warn');
+ }
  const rev=col.flagged_review||{};
  setText('collectFlagAlert',rev.active?`FLAGGED (${(rev.reasons||[]).join(', ')}): sample retained. Click Redo or Keep / Confirm.`:col.phase==='RECORDING'?'Recording active sample…':(col.ready_cue||''));
  $('collectConfirmBtn').disabled=!(col.phase==='RECORDING'||rev.active);
@@ -1917,6 +2208,62 @@ $('capModeToggle').onchange=()=>safeCommand('studio_settings',{cap_mode:$('capMo
 $('capPickColorBtn').onclick=()=>command('cap_pick_color',{enable:true}).then(()=>readState(true)).catch(()=>{});
 if($('trackingModeSelect'))$('trackingModeSelect').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('trackingModeSelect').value});
 if($('boardTrackingMode'))$('boardTrackingMode').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('boardTrackingMode').value});
+if($('dockTrackLockedBtn'))$('dockTrackLockedBtn').onclick=()=>safeCommand('studio_settings',{tracking_mode:'LOCKED_HAND'});
+if($('dockTrackAnyoneBtn'))$('dockTrackAnyoneBtn').onclick=()=>safeCommand('studio_settings',{tracking_mode:'ANYONE_HAND'});
+if($('dockTrackCapBtn'))$('dockTrackCapBtn').onclick=()=>safeCommand('studio_settings',{tracking_mode:'COLOR_CAP_FINGER',enable:true});
+if($('drawerToggleBtn'))$('drawerToggleBtn').onclick=()=>{
+ const dr=$('studioDrawer');if(!dr)return;
+ dr.hidden=!dr.hidden;
+ $('drawerToggleBtn').setAttribute('aria-expanded',String(!dr.hidden));
+};
+if($('drawerCloseBtn'))$('drawerCloseBtn').onclick=()=>{
+ if($('studioDrawer'))$('studioDrawer').hidden=true;
+ if($('drawerToggleBtn'))$('drawerToggleBtn').setAttribute('aria-expanded','false');
+};
+if($('topProfileChip'))$('topProfileChip').onclick=()=>setStage('profile');
+if($('dismissHelperBtn'))$('dismissHelperBtn').onclick=()=>{
+ firstRunDismissed=true;
+ if($('firstRunHelper'))$('firstRunHelper').hidden=true;
+ try{localStorage.setItem('airwrite_helper_dismissed','1');}catch(_e){}
+};
+if($('pipCollapseBtn'))$('pipCollapseBtn').onclick=()=>{
+ boardPreviewExpanded=!boardPreviewExpanded;
+ if(state)render(state);
+ readState(true).catch(()=>{});
+};
+if($('themeToggleBtn'))$('themeToggleBtn').onclick=()=>{
+ const isDark=document.documentElement.getAttribute('data-theme')==='dark';
+ const next=isDark?'light':'dark';
+ if(next==='dark')document.documentElement.setAttribute('data-theme','dark');
+ else document.documentElement.removeAttribute('data-theme');
+ try{localStorage.setItem('airwrite_theme',next);}catch(_e){}
+ if(state)renderInk(state);
+};
+if($('highContrastToggle')){
+ try{$('highContrastToggle').checked=localStorage.getItem('airwrite_hc')==='1';}catch(_e){}
+ $('highContrastToggle').onchange=()=>{
+  const on=$('highContrastToggle').checked;
+  if(on)document.documentElement.setAttribute('data-high-contrast','true');
+  else document.documentElement.removeAttribute('data-high-contrast');
+  try{localStorage.setItem('airwrite_hc',on?'1':'0');}catch(_e){}
+ };
+}
+if($('reducedMotionToggle')){
+ try{$('reducedMotionToggle').checked=localStorage.getItem('airwrite_rm')==='1';}catch(_e){}
+ $('reducedMotionToggle').onchange=()=>{
+  const on=$('reducedMotionToggle').checked;
+  if(on)document.documentElement.setAttribute('data-reduced-motion','true');
+  else document.documentElement.removeAttribute('data-reduced-motion');
+  try{localStorage.setItem('airwrite_rm',on?'1':'0');}catch(_e){}
+ };
+}
+if($('feelSteadyBtn'))$('feelSteadyBtn').onclick=()=>safeCommand('studio_settings',{min_cutoff:0.55,beta:0.04,d_cutoff:1.0});
+if($('feelBalancedBtn'))$('feelBalancedBtn').onclick=()=>safeCommand('studio_settings',{min_cutoff:1.10,beta:0.09,d_cutoff:1.0});
+if($('feelFastBtn'))$('feelFastBtn').onclick=()=>safeCommand('studio_settings',{min_cutoff:1.80,beta:0.22,d_cutoff:1.2});
+for(const [sid,fname] of [['svgFingerThumb','thumb'],['svgFingerIndex','index'],['svgFingerMiddle','middle'],['svgFingerRing','ring'],['svgFingerLittle','little']]){
+ const el=$(sid);
+ if(el){el.style.cursor='pointer';el.onclick=()=>safeCommand('studio_settings',{pen_finger:fname,track_selected_finger:true});}
+}
 if($('boardCapStrategy'))$('boardCapStrategy').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('boardCapStrategy').value,tracking_mode:'COLOR_CAP_FINGER'});
 if($('boardCapPickBtn'))$('boardCapPickBtn').onclick=()=>command('cap_pick_color',{enable:true,tracking_mode:'COLOR_CAP_FINGER'}).then(()=>readState(true)).catch(()=>{});
 if($('capStrategySelect'))$('capStrategySelect').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('capStrategySelect').value,tracking_mode:'COLOR_CAP_FINGER'});

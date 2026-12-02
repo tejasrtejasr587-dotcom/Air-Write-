@@ -1243,3 +1243,102 @@ class AdaptiveWebRecognizer(RecognizerProvider):
             latency_ms=elapsed_ms,
             error_reason=None,
         )
+
+
+_NEXT_WORD_PAIRS: dict[str, tuple[str, ...]] = {
+    "hello": ("world", "there", "friend"),
+    "hi": ("there", "team", "all"),
+    "good": ("morning", "work", "idea"),
+    "air": ("write", "ink", "font"),
+    "airwrite": ("studio", "canvas", "notes"),
+    "the": ("quick", "next", "best"),
+    "write": ("clear", "clean", "here"),
+    "open": ("board", "file", "view"),
+    "save": ("file", "notes", "work"),
+    "test": ("line", "word", "run"),
+    "clean": ("line", "text", "ink"),
+    "font": ("view", "size", "style"),
+    "hand": ("writing", "tracking", "mode"),
+    "color": ("cap", "finger", "mode"),
+    "i": ("am", "can", "like"),
+    "you": ("can", "are", "see"),
+    "this": ("is", "looks", "works"),
+    "it": ("is", "works", "looks"),
+    "to": ("write", "align", "save"),
+    "my": ("handwriting", "notes", "model"),
+    "new": ("word", "line", "note"),
+}
+_DEFAULT_STARTERS: tuple[str, ...] = ("hello", "airwrite", "world")
+
+
+def suggest_next_words(
+    prev_word: str | None,
+    personal_store: PersonalHandwritingStore | None = None,
+    *,
+    limit: int = 3,
+) -> list[str]:
+    """Return up to 3 lightweight offline next-word suggestions without blocking."""
+    suggestions: list[str] = []
+    seen: set[str] = set()
+    key = str(prev_word or "").strip().lower()
+
+    def _add(word: str) -> None:
+        w = str(word or "").strip()
+        lw = w.lower()
+        if not w or lw == key or lw in seen or len(suggestions) >= limit:
+            return
+        seen.add(lw)
+        suggestions.append(w)
+
+    if key and key in _NEXT_WORD_PAIRS:
+        for cand in _NEXT_WORD_PAIRS[key]:
+            _add(cand)
+
+    if personal_store is not None and personal_store.word_freq:
+        ranked_personal = sorted(personal_store.word_freq.items(), key=lambda kv: (-kv[1], kv[0]))
+        for w, _cnt in ranked_personal:
+            _add(w)
+
+    if key:
+        for w in ("word", "line", "now", "test", "clean", "notes"):
+            _add(w)
+    for w in _DEFAULT_STARTERS:
+        _add(w)
+    return suggestions[:limit]
+
+
+def render_text_strokes(
+    text: str,
+    *,
+    left_x: float = 48.0,
+    baseline_y: float = 320.0,
+    x_height_px: float = 56.0,
+) -> list[tuple[list[tuple[float, float]], bool]]:
+    """Synthesize clean aligned vector strokes for a suggested word (stroke_pts, is_dot)."""
+    clean = str(text or "").strip()
+    if not clean:
+        return []
+    specs = _build_prototype_specs()
+    h_box = max(24.0, float(x_height_px) * 1.45)
+    w_box = h_box * 0.72
+    step_x = w_box * 0.78
+    top_y = float(baseline_y) - h_box * 0.86
+    cursor_x = float(left_x)
+    out: list[tuple[list[tuple[float, float]], bool]] = []
+    for ch in clean:
+        if ch == " ":
+            cursor_x += step_x * 0.6
+            continue
+        variants = specs.get(ch) or specs.get(ch.lower()) or specs.get(ch.upper())
+        if not variants:
+            # Fallback simple dash mark for punctuation without explicit vector spec
+            out.append(([(cursor_x + 4.0, baseline_y - 6.0), (cursor_x + w_box * 0.5, baseline_y - 6.0)], False))
+            cursor_x += step_x * 0.65
+            continue
+        glyph_strokes = variants[0]
+        for st in glyph_strokes:
+            pts = [(cursor_x + px * w_box, top_y + py * h_box) for px, py in st]
+            is_dot = len(pts) <= 2 and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) < 6.0
+            out.append((pts, is_dot))
+        cursor_x += step_x
+    return out
