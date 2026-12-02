@@ -162,5 +162,11 @@ test('Canvas Studio CSS/HTML keeps PiP collapse, light/dark tokens, and zero mis
   assert.equal(/topFpsPill/.test(topbarMatch[0]), false);
   assert.ok(ids.has('trackingAnchorSelect'));
   assert.match(css, /flex-wrap:\s*nowrap/);
-  assert.match(css, /#topTrackingStatusPill\s*\{[\s\S]*?min-width:\s*118px/);
+  assert.match(css, /#topTrackingStatusPill\s*\{[\s\S]*?min-width:\s*224px/);
+  assert.match(css, /\.pip-camera-card\s*\{[\s\S]*?position:\s*fixed[\s\S]*?right:\s*16px[\s\S]*?bottom:\s*16px[\s\S]*?width:\s*252px[\s\S]*?contain:\s*layout style/);
+  assert.match(css, /\.preview-overlay\s*\{[\s\S]*?position:\s*absolute[\s\S]*?inset:\s*0[\s\S]*?z-index:\s*5[\s\S]*?pointer-events:\s*none/);
+  assert.match(css, /\.pip-meta\s*\{[\s\S]*?display:\s*none\s*!important/);
+  assert.match(html, /class="pip-meta[^"]*"\s+hidden/);
+  assert.match(html, /id="collectHealthFps"[^>]*hidden/);
+  assert.match(html, /id="trainFpsPill"[^>]*hidden/);
 });

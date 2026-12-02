@@ -8,10 +8,19 @@
     if (!canvas || typeof canvas.getContext !== 'function' || !fingerOverlay) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const w = canvas.width || 480;
-    const h = canvas.height || 360;
+    const dpr = Math.max(1, Number(canvas._airwriteDpr || 1));
+    const rawW = canvas.width || 480;
+    const rawH = canvas.height || 360;
+    const w = rawW / dpr;
+    const h = rawH / dpr;
+    if (typeof ctx.setTransform === 'function') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
     if (opts.clear !== false) {
-      ctx.clearRect(0, 0, w, h);
+      ctx.clearRect(0, 0, rawW, rawH);
+    }
+    if (dpr !== 1 && typeof ctx.setTransform === 'function') {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
     if (Array.isArray(opts.reachBox) && opts.reachBox.length === 4) {
@@ -167,6 +176,9 @@
       ctx.lineTo(cx - 7, cy + 7);
       ctx.stroke();
       ctx.restore();
+    }
+    if (dpr !== 1 && typeof ctx.setTransform === 'function') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
   }
 

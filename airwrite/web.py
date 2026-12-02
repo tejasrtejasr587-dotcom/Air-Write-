@@ -15,6 +15,7 @@ import json
 import logging
 import math
 from pathlib import Path
+import sys
 import threading
 import time
 from uuid import uuid4
@@ -94,7 +95,7 @@ from core.typography import TypographyConfig, list_available_fonts
 from .filters import preview_point
 from .session import InkSession
 from .pen_controller import State
-from .tracker import HandTracker, LatestFrameCapture, MediaPipeDetector, Reason
+from .tracker import HandTracker, LatestFrameCapture, MediaPipeDetector, Reason, highres_monotonic
 
 
 def encoded_image(image, extension=".png") -> bytes:
@@ -105,7 +106,7 @@ def encoded_image(image, extension=".png") -> bytes:
 
 
 class WebRuntime:
-    def __init__(self, config: Config, clock=time.monotonic, wall_clock=time.time,
+    def __init__(self, config: Config, clock=highres_monotonic, wall_clock=time.time,
                  detector_factory=MediaPipeDetector, capture_factory=LatestFrameCapture,
                  profile_library=None, camera_enumerator=None,
                  dataset_root=None, dataset_config=None, prewarm_detector: bool = False):
@@ -171,6 +172,8 @@ class WebRuntime:
         self.last_capture_fingerprint: dict | None = None
         self._open_holder = None
         self._open_epoch = -1
+        self._camera_start_clock: float | None = None
+        self._camera_fallback_tried: bool = False
         self.capture_wake = threading.Event()
         self.inference_wake = threading.Event()
         self.preview_requested = True
@@ -822,6 +825,16 @@ class WebRuntime:
                 "PINCH_REQUIRES_HAND_SKELETON",
                 "Pinch trigger requires a hand skeleton; switch trigger to Hold Space or Toggle Space (or use CAP_HYBRID).",
             )
+        if mode == "COLOR_CAP_FINGER" and strategy == "CAP_ONLY":
+            if self.cap_color_target is None:
+                return (
+                    "CAP_UNCALIBRATED",
+                    "Color Cap Only mode is ON — switch to Standard Hand or select a cap color.",
+                )
+            return (
+                "CAP_ONLY_ACTIVE",
+                "Color Cap Only mode is ON — switch to Standard Hand",
+            )
         if cap_on and self.cap_color_target is None:
             return (
                 "CAP_UNCALIBRATED",
@@ -832,6 +845,13 @@ class WebRuntime:
         if cap_on and strategy == "CAP_HYBRID":
             return ("CAP_FALLBACK", None)
         return ("OK", None)
+
+    @staticmethod
+    def _finger_display_label(finger_name: str, cfg: Config) -> str:
+        name = str(finger_name or "index").strip().lower()
+        idx = cfg.fingers.get(name, cfg.index_tip)
+        pretty = {"thumb": "Thumb", "index": "Index", "middle": "Middle", "ring": "Ring", "little": "Little"}.get(name, name.title())
+        return f"{pretty} ({idx})"
 
     def _style_from_config_locked(self) -> FingerStyleConfig:
         return FingerStyleConfig(
@@ -914,7 +934,7 @@ class WebRuntime:
         if err is not None:
             self.camera_lifecycle.mark_error(err)
             return {"reused": False, "holder": None, "error": err}
-        if self.active_capture is not None:
+        if self.active_capture is not None or self._open_holder is not None:
             self._release_capture_locked()
         self.epoch += 1
         self._clear_live_buffers_locked()
@@ -925,6 +945,8 @@ class WebRuntime:
         self.error = None
         self.tracker_error = None
         self._start_mode = mode
+        self._camera_start_clock = self.clock()
+        self._camera_fallback_tried = False
         self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
         holder = self._kick_capture_locked()
         self.inference_wake.set()
@@ -1162,7 +1184,7 @@ class WebRuntime:
             cfg_updates["tracking_mode"] = t_mode
             if t_mode == "COLOR_CAP_FINGER" and "cap_mode" not in payload:
                 cfg_updates["cap_mode"] = True
-            elif t_mode in ("LOCKED_HAND", "ANYONE_HAND") and "cap_mode" not in payload and normalize_tracking_mode(c.tracking_mode) == "COLOR_CAP_FINGER":
+            elif t_mode in ("LOCKED_HAND", "ANYONE_HAND") and "cap_mode" not in payload:
                 cfg_updates["cap_mode"] = False
         if "cap_assist_strategy" in payload:
             cfg_updates["cap_assist_strategy"] = normalize_cap_strategy(payload["cap_assist_strategy"])
@@ -1316,7 +1338,11 @@ class WebRuntime:
             self.config = self.session.config
             self.tracker = HandTracker(self.config)
             if self.enabled:
-                self.session.interrupt()
+                collect_resting = (self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value)
+                if collect_resting:
+                    self.session.pause()
+                else:
+                    self.session.resume()
             else:
                 self.session.pause()
             self.message = "Practice closed. Your saved attempts are in your profile."
@@ -1371,6 +1397,7 @@ class WebRuntime:
                     clock=self.clock,
                     wall_clock=self.wall_clock,
                 )
+                recorder.skip_anchor()
                 collect_cfg = recorder.app_config
             else:
                 proto = str(payload.get("protocol_id", "PILOT")).upper()
@@ -1382,6 +1409,7 @@ class WebRuntime:
                 stay_on = bool(payload.get("stay_on_target", self.dataset_config.stay_on_target))
                 guide_mode = str(payload.get("guide_mode", self.dataset_config.guide_mode))
                 var_nudge = bool(payload.get("variation_nudge", self.dataset_config.variation_nudge))
+                skip_anchor = bool(payload.get("skip_anchor", True))
                 raw_reps = payload.get("target_reps")
                 tgt_reps = int(raw_reps) if (raw_reps is not None and str(raw_reps).strip() != "") else None
                 dcfg = replace(
@@ -1417,6 +1445,7 @@ class WebRuntime:
                     lighting_tag=light_tag,
                     clock=self.clock,
                     wall_clock=self.wall_clock,
+                    skip_anchor=skip_anchor,
                     stay_on_target=stay_on,
                     target_reps=tgt_reps,
                     guide_mode=guide_mode,
@@ -1452,6 +1481,12 @@ class WebRuntime:
         elif action == "collect_exit":
             self._close_collect_locked()
             self.message = "Collect Data closed. Earlier samples were persisted safely."
+        elif action == "collect_skip_anchor":
+            self.collect.skip_anchor()
+            self.session.interrupt()
+            self.session.canvas.clear()
+            self.session.resume()
+            self.message = "Anchor skipped. Ready to record."
         elif action == "collect_confirm":
             self.collect.confirm_sample()
             self.session.interrupt()
@@ -1566,7 +1601,11 @@ class WebRuntime:
                 self.dataset_config = self._pre_collect_dataset_config
                 self._pre_collect_dataset_config = None
             if self.enabled:
-                self.session.interrupt()
+                collect_resting = (self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value)
+                if collect_resting:
+                    self.session.pause()
+                else:
+                    self.session.resume()
             else:
                 self.session.pause()
 
@@ -1675,6 +1714,7 @@ class WebRuntime:
             tracking_anchor=active_anchor,
             palm_anchor_xy=getattr(track, "palm_anchor_xy", None),
             stabilized_carry=bool(getattr(track, "stabilized_carry", False)),
+            handedness=(det.handedness if (det is not None and track.valid) else None),
         )
 
         eff_space = self._toggle_space_held if self.config.trigger_mode == "toggle_space" else self.space_held
@@ -1858,7 +1898,10 @@ class WebRuntime:
             self._last_infer_done_t = now_done
             self._last_raw_consumed_seq = self.raw_seq
             self.camera_lifecycle.mark_live(backend="BROWSER_WEBCAM")
-            done_infer_now = self._infer_now(t_frame, now_done)
+            done_infer_now = self._infer_now(
+                t_frame,
+                t0_inf if (detections is not None or cap_track_res is not None) else now_done,
+            )
             if is_cap_only and cap_track_res is not None:
                 track = cap_track_res
             else:
@@ -2194,7 +2237,7 @@ class WebRuntime:
                     self.error = f"[{err['code']}] {err['hint']}"
                     self.message = self.error
                     raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
-                if self.active_capture is not None:
+                if self.active_capture is not None or self._open_holder is not None:
                     self._release_capture_locked()
                 self.epoch += 1
                 self._clear_live_buffers_locked()
@@ -2203,8 +2246,12 @@ class WebRuntime:
                 self._toggle_space_held = False
                 self.calibrating = False
                 self._start_mode = "start"
+                self._camera_start_clock = self.clock()
+                self._camera_fallback_tried = False
                 self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
-                if self.collect is None and (self.free_session is None or (self.practice and self.practice.recording)):
+                collect_resting = (self.collect is not None and self.collect.state().get("phase") == RecorderPhase.REST.value)
+                practice_paused = (self.free_session is not None and not (self.practice and self.practice.recording))
+                if not collect_resting and not practice_paused:
                     session.resume()
                 self.message = "Starting camera. Release the trigger before writing."
                 self._kick_capture_locked()
@@ -2219,7 +2266,7 @@ class WebRuntime:
                     self.error = f"[{err['code']}] {err['hint']}"
                     self.message = self.error
                     raise ValueError(f"{err['code']}: {err.get('detail') or err['hint']}")
-                if self.active_capture is not None:
+                if self.active_capture is not None or self._open_holder is not None:
                     self._release_capture_locked()
                 self.epoch += 1
                 self._clear_live_buffers_locked()
@@ -2228,6 +2275,8 @@ class WebRuntime:
                 self._toggle_space_held = False
                 self.calibrating = False
                 self._start_mode = "camera_start"
+                self._camera_start_clock = self.clock()
+                self._camera_fallback_tried = False
                 self.camera_lifecycle.begin_start(enumeration_skipped=skipped_enum)
                 session.pause()
                 self.message = "Starting camera..."
@@ -2238,6 +2287,8 @@ class WebRuntime:
                 self.epoch += 1
                 self.enabled, self.camera_ready, self.space_held = False, False, False
                 self._toggle_space_held = False
+                self._camera_start_clock = None
+                self._camera_fallback_tried = False
                 self.fps = 0.0
                 if self.calibrating:
                     self.calibration.cancel()
@@ -2452,13 +2503,44 @@ class WebRuntime:
             return (self.camera_error or error_payload("CAMERA_NOT_FOUND", res.error_detail)), False
         return None, False
 
-    def _kick_capture_locked(self):
+    def _kick_capture_locked(self, backend_override: str | None = None):
         if self.capture_worker.is_alive():
             self._open_epoch = self.epoch
-            self._open_holder = self._open_capture_nonblocking(self.config.camera, self.epoch)
+            self._open_holder = self._open_capture_nonblocking(self.config.camera, self.epoch, backend_override=backend_override)
             self.capture_wake.set()
             return self._open_holder
         return None
+
+    def _fail_capture_locked(self, err: dict, detail: str | None = None) -> None:
+        """Stop capture cleanly and surface an explicit error payload to UI and lifecycle."""
+        self._release_capture_locked()
+        self._interrupt_practice("camera_error")
+        self.enabled = self.camera_ready = self.space_held = False
+        self._toggle_space_held = False
+        self._camera_start_clock = None
+        self.session.pause()
+        self.error = f"[{err['code']}] {err['hint']}"
+        self.message = self.error
+        self.camera_lifecycle.mark_error(err)
+        if self.calibrating:
+            self.calibration.fail(err["code"], detail or err.get("detail"))
+            self.calibrating = False
+
+    def _try_dshow_fallback_locked(self, reason: str):
+        """Attempt one automatic fallback from CAP_MSMF to CAP_DSHOW under runtime lock."""
+        if (self.capture_factory is not LatestFrameCapture
+                or sys.platform != "win32"
+                or self._camera_fallback_tried):
+            return None
+        self._camera_fallback_tried = True
+        logger.warning("Falling back from CAP_MSMF to CAP_DSHOW (%s)", reason)
+        self._release_capture_locked()
+        self.epoch += 1
+        self.error = None
+        self._camera_start_clock = self.clock()
+        self.message = "Retrying camera with DirectShow (CAP_DSHOW)..."
+        self.camera_lifecycle.begin_start(enumeration_skipped=True)
+        return self._kick_capture_locked(backend_override="CAP_DSHOW")
 
     def _apply_calibration_locked(self) -> dict:
         fp = self.current_fingerprint()
@@ -2787,6 +2869,46 @@ class WebRuntime:
                         break
             hw_store = getattr(self.local_recognizer, "store", None) if self.local_recognizer is not None else getattr(self.provider, "store", None)
             next_suggestions = suggest_next_words(last_word_txt, hw_store, limit=3)
+            t_mode_now = normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND"))
+            cap_strat_now = normalize_cap_strategy(getattr(c, "cap_assist_strategy", "CAP_HYBRID"))
+            active_f_name = c.pen_finger if getattr(c, "track_selected_finger", False) else "index"
+            detected_f_label = self._finger_display_label(active_f_name, c)
+            hand_det = bool(
+                self.enabled
+                and self.camera_ready
+                and (self.tracker.last_detection is not None or self.reason == Reason.OK)
+            )
+            finger_det = bool(
+                self.enabled
+                and self.camera_ready
+                and self.reason == Reason.OK
+                and (self.tip_xy is not None or bool((self.last_finger_overlay or {}).get("valid")))
+            )
+            if t_status == "PINCH_REQUIRES_HAND_SKELETON":
+                plain_reason = "PINCH_REQUIRES_HAND_SKELETON"
+            elif t_mode_now == "COLOR_CAP_FINGER" and cap_strat_now == "CAP_ONLY":
+                plain_reason = "CAP_ONLY_ACTIVE"
+            elif not self.enabled:
+                plain_reason = "CAMERA_OFF"
+            else:
+                plain_reason = self.reason.value
+            cursor_pt = canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None
+            cursor_payload = (
+                {"valid": True, "x": round(float(cursor_pt[0]), 2), "y": round(float(cursor_pt[1]), 2)}
+                if cursor_pt is not None
+                else {"valid": False, "x": None, "y": None}
+            )
+            fo_payload = self.last_finger_overlay
+            if self.enabled and fo_payload is None:
+                fo_payload = build_finger_overlay(
+                    None,
+                    valid=False,
+                    pen_state="TRACKING_LOST",
+                    active_finger=active_f_name,
+                    style=self._style_from_config_locked(),
+                    tracking_anchor=normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip")),
+                    handedness=None,
+                )
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
                         gate=gate,
                         board_unlocked=True,
@@ -2814,12 +2936,16 @@ class WebRuntime:
                         calibration=cal_state,
                         camera=self._camera_status_locked(),
                         cameras=list(self.available_cameras),
-                        finger_overlay=self.last_finger_overlay,
+                        hand_detected=hand_det,
+                        finger_detected=finger_det,
+                        detected_finger_label=detected_f_label,
+                        finger_overlay=fo_payload,
                         pinch_ratio=round(self.last_pinch_ratio, 4) if self.last_pinch_ratio is not None else None,
                         cap_color_target=self.cap_color_target,
-                        tracking_mode=normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND")),
+                        tracking_mode=t_mode_now,
                         tracking_status=t_status,
-                        tracking_reason=t_reason,
+                        tracking_reason=plain_reason,
+                        tracking_hint=t_reason,
                         studio=self._pipeline_snapshot_locked(),
                         dataset=self.dataset_consent_state(),
                         collect=self.collect.state() if self.collect is not None else None,
@@ -2831,7 +2957,7 @@ class WebRuntime:
                             "last_prediction": self.last_training_prediction,
                             "unlocked": True,
                         },
-                        cursor=canvas.pad([self.session.cursor])[0] if self.session.cursor is not None else None,
+                        cursor=cursor_payload,
                         ink_color='#%02x%02x%02x' % tuple(reversed(c.ink_bgr)), **vectors,
                         recognizer=dict(
                             name=self.provider.name if self.provider else "none",
@@ -2846,9 +2972,9 @@ class WebRuntime:
         with self.lock:
             return encoded_image(self.session.canvas.render())
 
-    def _open_capture_nonblocking(self, camera: int, epoch: int):
+    def _open_capture_nonblocking(self, camera: int, epoch: int, backend_override: str | None = None):
         done_ev = threading.Event()
-        holder = {"capture": None, "starting_capture": None, "error": None, "done": done_ev}
+        holder = {"capture": None, "starting_capture": None, "error": None, "backend": None, "done": done_ev}
         gen = self.camera_lifecycle.source_generation
         prev_done = self.camera_lifecycle.claim_opener_slot(done_ev)
         def _opener():
@@ -2861,7 +2987,15 @@ class WebRuntime:
                 with self.lock:
                     if self.stop_event.is_set() or not self.enabled or self.epoch != epoch:
                         return
-                    backend_pref = str(getattr(self.config, "camera_backend", "CAP_MSMF") or "CAP_MSMF")
+                    lc_snap = self.camera_lifecycle.snapshot()
+                    lw_backend = (lc_snap.get("last_working") or {}).get("backend")
+                    backend_pref = str(
+                        backend_override
+                        or lw_backend
+                        or getattr(self.config, "camera_backend", "CAP_MSMF")
+                        or "CAP_MSMF"
+                    )
+                    holder["backend"] = backend_pref
                     cam_w = int(getattr(self.config, "camera_width", 640))
                     cam_h = int(getattr(self.config, "camera_height", 480))
                     fps_pref = float(getattr(self.config, "reference_fps", 30.0))
@@ -2898,8 +3032,15 @@ class WebRuntime:
                     if self.owner is not None:
                         self.last_contact = self.clock()
             except Exception as exc:
+                logger.exception("Camera opener failed for camera %s (epoch=%s, gen=%s)", camera, epoch, gen)
                 holder["error"] = exc
-                self.camera_lifecycle.mark_error(error_payload("CAMERA_OPEN_FAILED", str(exc)), generation=gen)
+                code = classify_camera_error(exc, getattr(exc, "code", None))
+                err = error_payload(code, str(exc))
+                self.camera_lifecycle.mark_error(err, generation=gen)
+                with self.lock:
+                    if self.enabled and self.epoch == epoch:
+                        self.error = f"[{err['code']}] {err['hint']}"
+                        self.message = self.error
             finally:
                 self.camera_lifecycle.clear_opener_slot(done_ev)
                 done_ev.set()
@@ -2913,6 +3054,7 @@ class WebRuntime:
         last_epoch = -1
         last_frame_clock = self.clock()
         seen_first_frame = False
+        cap_opened_at: float | None = None
         try:
             while not self.stop_event.is_set():
                 self.capture_wake.wait(timeout=self.config.ui_poll_ms / 1000)
@@ -2921,7 +3063,19 @@ class WebRuntime:
                     break
                 with self.lock:
                     self._tick_calibration_watchdogs_locked()
-                    if self._open_holder is None or self._open_holder["done"].is_set():
+                    open_done = (self._open_holder is None or self._open_holder["done"].is_set())
+                    startup_elapsed = (
+                        (self.clock() - self._camera_start_clock)
+                        if (self.enabled and not self.camera_ready and self._camera_start_clock is not None)
+                        else 0.0
+                    )
+                    startup_grace = max(
+                        float(self.config.camera_open_timeout_s) + float(self.config.first_frame_timeout_s),
+                        float(self.config.browser_timeout_ms) / 1000.0,
+                    )
+                    # Never let the short 750ms browser heartbeat timeout abort an active hardware camera
+                    # open before camera_open_timeout_s + first_frame_timeout_s elapse.
+                    if open_done and (self.camera_ready or not self.enabled or startup_elapsed > startup_grace):
                         self.check_browser()
                     enabled = self.enabled
                     epoch = self.epoch
@@ -2938,6 +3092,7 @@ class WebRuntime:
                             self.camera_lifecycle.enqueue_release(cap_to_release, self.config.capture_join_seconds)
                     open_holder = None
                     seen_first_frame = False
+                    cap_opened_at = None
                     if not enabled:
                         with self.lock:
                             self.active_capture = None
@@ -2958,23 +3113,23 @@ class WebRuntime:
                     if open_holder["error"] is not None:
                         exc = open_holder["error"]
                         code = classify_camera_error(exc, getattr(exc, "code", None))
+                        fb_holder = None
                         with self.lock:
                             if self.enabled and self.epoch == epoch:
-                                self._interrupt_practice("camera_error")
-                                self.enabled = self.camera_ready = self.space_held = False
-                                self.session.pause()
-                                err = error_payload(code, str(exc))
-                                self.error = f"[{err['code']}] {err['hint']}"
-                                self.message = self.error
-                                self.camera_lifecycle.mark_error(err)
-                                if self.calibrating:
-                                    self.calibration.fail(code, str(exc))
-                                    self.calibrating = False
-                        open_holder = None
+                                if open_holder.get("backend") == "CAP_MSMF":
+                                    fb_holder = self._try_dshow_fallback_locked(f"opener {code}")
+                                if fb_holder is None:
+                                    err = error_payload(code, str(exc))
+                                    self._fail_capture_locked(err, str(exc))
+                        capture = None
+                        cap_opened_at = None
+                        seen_first_frame = False
+                        open_holder = fb_holder
                         continue
                     capture = open_holder["capture"]
                     if capture is None:
                         continue
+                    cap_opened_at = None
                     with self.lock:
                         self.tracker = HandTracker(self.config)
                         self.last_frame = None
@@ -2983,23 +3138,51 @@ class WebRuntime:
                 err_msg = getattr(capture, "error", None)
                 if err_msg:
                     code = classify_camera_error(err_msg, getattr(capture, "error_code", None))
+                    logger.warning("Capture reported error on camera %s: %s (%s)", self.config.camera, err_msg, code)
+                    fb_holder = None
                     with self.lock:
                         if self.enabled and self.epoch == epoch:
-                            self._release_capture_locked()
-                            capture = None
-                            self._interrupt_practice("camera_error")
-                            self.enabled = self.camera_ready = self.space_held = False
-                            self.session.pause()
-                            err = error_payload(code, str(err_msg))
-                            self.error = f"[{err['code']}] {err['hint']}"
-                            self.message = self.error
-                            self.camera_lifecycle.mark_error(err)
-                            if self.calibrating:
-                                self.calibration.fail(code, str(err_msg))
-                                self.calibrating = False
+                            actual_be = getattr(capture, "actual_backend", None)
+                            if not seen_first_frame and actual_be == "CAP_MSMF":
+                                fb_holder = self._try_dshow_fallback_locked(f"capture {code}")
+                            if fb_holder is None:
+                                err = error_payload(code, str(err_msg))
+                                self._fail_capture_locked(err, str(err_msg))
+                    capture = None
+                    cap_opened_at = None
+                    seen_first_frame = False
+                    open_holder = fb_holder
                     continue
                 if not getattr(capture, "opened", True):
+                    now_wait = self.clock()
+                    fb_holder = None
+                    timed_out = False
+                    with self.lock:
+                        if (not self.calibrating
+                                and self.enabled
+                                and self.epoch == epoch
+                                and not seen_first_frame
+                                and self._camera_start_clock is not None
+                                and (now_wait - self._camera_start_clock) > self.config.camera_open_timeout_s):
+                            timed_out = True
+                            cur_be = getattr(capture, "actual_backend", None) or (open_holder or {}).get("backend")
+                            if cur_be == "CAP_MSMF":
+                                fb_holder = self._try_dshow_fallback_locked("camera_open_timeout")
+                            if fb_holder is None:
+                                logger.error("Camera %s open timed out after %.1fs", self.config.camera, now_wait - self._camera_start_clock)
+                                self._fail_capture_locked(error_payload("CAMERA_OPEN_TIMEOUT"), "Camera open timeout")
+                    if fb_holder is not None or timed_out:
+                        capture = None
+                        cap_opened_at = None
+                        seen_first_frame = False
+                        open_holder = fb_holder
                     continue
+                now_open = self.clock()
+                if cap_opened_at is None:
+                    cap_opened_at = now_open
+                    with self.lock:
+                        if self.owner is not None:
+                            self.last_contact = now_open
                 with self.lock:
                     if self.enabled and self.epoch == epoch:
                         if self.calibrating:
@@ -3007,6 +3190,25 @@ class WebRuntime:
                         self.last_capture_fingerprint = self._capture_fingerprint_locked(capture)
                 packet = capture.take()
                 if packet is None:
+                    now_idle = self.clock()
+                    if not seen_first_frame and cap_opened_at is not None:
+                        fb_holder = None
+                        no_frames_failed = False
+                        with self.lock:
+                            if self.enabled and self.epoch == epoch:
+                                actual_be = getattr(capture, "actual_backend", None)
+                                fb_thresh = min(2.5, 0.5 * float(self.config.first_frame_timeout_s))
+                                if actual_be == "CAP_MSMF" and (now_idle - cap_opened_at) >= fb_thresh:
+                                    fb_holder = self._try_dshow_fallback_locked("no frames on CAP_MSMF")
+                                if fb_holder is None and not self.calibrating and (now_idle - cap_opened_at) > float(self.config.first_frame_timeout_s):
+                                    no_frames_failed = True
+                                    logger.error("Camera %s delivered no initial frames within %.1fs", self.config.camera, now_idle - cap_opened_at)
+                                    self._fail_capture_locked(error_payload("CAMERA_NO_FRAMES"), "No initial camera frame arrived")
+                        if fb_holder is not None or no_frames_failed:
+                            capture = None
+                            cap_opened_at = None
+                            seen_first_frame = False
+                            open_holder = fb_holder
                     continue
                 timestamp, frame = packet
                 calibrating_now = self.calibrating
@@ -3023,6 +3225,8 @@ class WebRuntime:
                 with self.lock:
                     if not self.enabled or self.epoch != epoch:
                         continue
+                    if not seen_first_frame and self.owner is not None:
+                        self.last_contact = now
                     timestamp = self._monotonic_packet_ts_locked(timestamp, now)
                     with self.raw_lock:
                         if self.raw_frame is not None and self.raw_seq > self._last_raw_consumed_seq:
@@ -3036,7 +3240,9 @@ class WebRuntime:
                     self.frame_count += 1
                     self.last_capture_fingerprint = self._capture_fingerprint_locked(capture, frame)
                     if seen_first_frame:
-                        self.fps = 1 / max(now - last_frame_clock, np.finfo(float).eps)
+                        dt_fps = max(now - last_frame_clock, 1.0 / 120.0)
+                        inst_fps = 1.0 / dt_fps
+                        self.fps = inst_fps if self.fps <= 0 else (0.7 * self.fps + 0.3 * inst_fps)
                         self.capture_fps = self.fps
                     seen_first_frame = True
                     last_frame_clock = now
@@ -3135,6 +3341,8 @@ class WebRuntime:
                     seq = self.raw_seq
                     frame = self.raw_frame
                     timestamp = self.raw_timestamp
+                    if seq != last_seq and frame is not None and timestamp is not None:
+                        self._last_raw_consumed_seq = seq
                 if seq == last_seq or frame is None or timestamp is None:
                     with self.lock:
                         if self.enabled and self.last_frame is not None and epoch == self.epoch and (self.clock() - self.last_frame) * 1000 > self.config.stale_ms:
@@ -3153,13 +3361,13 @@ class WebRuntime:
                     continue
                 last_seq = seq
                 # Inference runs outside self.lock and never blocks the capture or preview threads.
-                stale = (self.clock() - timestamp) * 1000 > stale_ms_val
                 inference_start = self.clock()
+                stale = (inference_start - timestamp) * 1000 > stale_ms_val
                 cap_track_res = None
                 cap_info_res = None
                 detections = None
                 if is_cap_only:
-                    now_cap = self._infer_now(timestamp, self.clock())
+                    now_cap = self._infer_now(timestamp, inference_start)
                     if stale:
                         cap_track_res, cap_info_res = self.cap_tracker._invalid(
                             Reason.STALE, timestamp, now_cap, lock_rel_val, source="none"
@@ -3190,8 +3398,12 @@ class WebRuntime:
                     if not self.enabled or self.epoch != epoch or self._infer_gen != infer_gen:
                         continue
                     now = self.clock()
-                    infer_now = self._infer_now(timestamp, now)
-                    self._last_raw_consumed_seq = seq
+                    # Anchor valid-detection age at inference start so slow CPU inference does not turn
+                    # a fresh capture packet + valid hand detection into Reason.STALE.
+                    infer_now = self._infer_now(
+                        timestamp,
+                        inference_start if (detections is not None or cap_track_res is not None) else now,
+                    )
                     if stale:
                         self.dropped_frames += 1
                     if self._last_infer_done_t is not None and now > self._last_infer_done_t:
@@ -3285,7 +3497,7 @@ COMMAND_GROUPS = {
         "commit_word", "word_complete", "view_mode", "typography_settings",
         "practice_start", "practice_save", "practice_retry", "practice_next",
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
-        "collect_start", "collect_resume", "collect_confirm", "collect_redo",
+        "collect_start", "collect_resume", "collect_skip_anchor", "collect_confirm", "collect_redo",
         "collect_discard", "collect_rest", "collect_rest_done", "collect_exit",
         "collect_set_target", "collect_repeat_target", "collect_next_target", "collect_studio_options",
         "resume", "settings"

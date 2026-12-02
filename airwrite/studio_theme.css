@@ -281,14 +281,14 @@ input[type="number"] {
 .profile-chip {
   min-height: 36px !important;
   height: 34px;
-  padding: 4px 11px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-surface-2);
   border: 1px solid var(--border-subtle);
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
-  max-width: 170px;
+  max-width: 136px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -309,7 +309,7 @@ input[type="number"] {
 .nav-workspace .stage-btn {
   min-height: 34px !important;
   height: 34px;
-  padding: 4px 13px;
+  padding: 4px 10px;
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -334,7 +334,7 @@ input[type="number"] {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-2);
@@ -346,20 +346,32 @@ input[type="number"] {
 }
 
 #topTrackingStatusPill {
-  width: 118px;
-  min-width: 118px;
+  width: 224px;
+  min-width: 224px;
+  max-width: 224px;
   justify-content: center;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  padding: 5px 9px;
 }
 
 .topbar-left .status-pill {
-  min-width: 114px;
+  min-width: 140px;
+  max-width: 168px;
+  justify-content: flex-start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #start {
-  min-width: 118px;
+  min-width: 112px;
   justify-content: center;
   text-align: center;
+  white-space: nowrap;
 }
 
 .status-pill[data-tone="writing"] {
@@ -734,11 +746,12 @@ input[type="number"] {
 
 /* Floating Collapsible Picture-in-Picture Camera Card */
 .pip-camera-card {
-  position: absolute;
-  right: 14px;
-  bottom: 48px;
-  z-index: 25;
-  width: 248px;
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 45;
+  width: 252px;
+  contain: layout style;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -748,7 +761,7 @@ input[type="number"] {
 
 .pip-camera-card.pip-collapsed {
   width: auto;
-  min-width: 168px;
+  min-width: 190px;
 }
 
 .pip-header {
@@ -761,6 +774,24 @@ input[type="number"] {
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
   font-weight: 700;
+}
+
+#tracking {
+  min-width: 96px;
+  max-width: 118px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#pipTipBadge {
+  min-width: 64px;
+  max-width: 82px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pip-camera-card.pip-collapsed .pip-header {
@@ -784,6 +815,10 @@ input[type="number"] {
   overflow: hidden;
 }
 
+.pip-camera-card .preview {
+  aspect-ratio: 4 / 3 !important;
+}
+
 /* Single-pass backend mirror invariant: never horizontally flip live video feeds in CSS */
 .preview img,
 .preview video {
@@ -798,7 +833,21 @@ input[type="number"] {
   inset: 0;
   width: 100%;
   height: 100%;
-  pointer-events: auto;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.pip-tracking-hint {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--status-paused);
+  background: var(--status-paused-bg);
+  border-top: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .preview-placeholder {
@@ -834,11 +883,7 @@ input[type="number"] {
 }
 
 .pip-meta {
-  display: flex;
-  justify-content: space-between;
-  padding: 0 9px 7px;
-  font-size: 11px;
-  color: var(--text-secondary);
+  display: none !important;
 }
 
 /* Inline Word Editor Popup */
@@ -1468,8 +1513,44 @@ footer.studio-footer {
     gap: 6px;
   }
   .pip-camera-card {
-    position: static;
-    width: 100%;
-    margin-top: 8px;
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    width: 224px;
+    contain: layout style;
   }
+}
+
+/* Hide live fps / ms / drop telemetry and lock dynamic status badge geometry against shake */
+#topFpsRow,
+#topFpsPill,
+#timing,
+#collectHealthFps,
+#trainFpsPill,
+.pip-meta,
+.cal-preview-panel .metrics {
+  display: none !important;
+}
+
+.health-check-trio {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.health-badge,
+#collectCamStatusBadge,
+#trainCamStatusBadge,
+#collectStatusTag,
+.canvas-footer .status {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#collectCamStatusBadge,
+#trainCamStatusBadge {
+  min-width: 176px;
+  text-align: center;
+}
+
+.canvas-footer .status {
+  min-width: 148px;
 }

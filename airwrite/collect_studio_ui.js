@@ -128,6 +128,7 @@
           : (formState.stay_on_target !== undefined ? !!formState.stay_on_target : preset.stay_on_target)),
       variation_nudge: !!formState.variation_nudge,
       target_reps: preset.id === 'repeat_infinity' && !repsRaw ? null : repsVal,
+      skip_anchor: formState.skip_anchor !== undefined ? !!formState.skip_anchor : true,
       custom_target: null,
       custom_targets: null,
     };

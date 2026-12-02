@@ -150,7 +150,7 @@
           <span data-role="preview-hint">Press Start Calibration to open the camera preview.</span>
         </div>
       </div>
-      <div class="metrics">
+      <div class="metrics" hidden>
         <div><div class="metric-label">Frame rate</div><div class="metric-value"><b id="calFps">—</b> <span>fps</span></div></div>
         <div><div class="metric-label">Frame age</div><div class="metric-value"><b id="calFrameAge">—</b> <span>ms</span></div></div>
       </div>
@@ -225,7 +225,8 @@
             <button id="pause" type="button" disabled>Pause</button>
             <button id="calibrate" type="button" disabled>Calibrate</button>
           </div>
-          <div class="pip-meta tabular-nums">
+          <p id="pipTrackingHint" class="pip-tracking-hint" hidden></p>
+          <div class="pip-meta tabular-nums" hidden>
             <span><b id="fps">—</b> / <b id="trackingFps">—</b> fps<span id="captureFps" hidden>—</span></span>
             <span><b id="latency">—</b> ms · <b id="droppedFrames">0</b> drop</span>
           </div>
@@ -385,8 +386,8 @@
         </div>
         <label class="check"><input id="browserCamToggle" type="checkbox"> Browser Webcam Fallback (getUserMedia)</label>
         <video id="browserCamVideo" autoplay playsinline muted hidden></video>
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-secondary);"><span>Capture rate</span><span id="topFpsPill" class="fps-pill tabular-nums">— fps</span></div>
-        <p id="timing" class="supporting">Start the camera to measure tracking.</p>
+        <div id="topFpsRow" hidden style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-secondary);"><span>Capture rate</span><span id="topFpsPill" class="fps-pill tabular-nums">— fps</span></div>
+        <p id="timing" class="supporting" hidden>Start the camera to measure tracking.</p>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <button id="measure" type="button" disabled>Measure 10 seconds</button>
           <span id="measurement" class="supporting" role="status"></span>
@@ -571,6 +572,7 @@
             <svg id="collectTargetSvg" viewBox="0 0 960 640" role="img" aria-label="Dataset target guide" hidden></svg>
             <div id="collectTargetText" class="practice-target-text">—</div>
             <div id="collectTargetHint" class="practice-target-name"></div>
+            <button id="collectSkipAnchorBtn" type="button" class="quiet" style="margin-top:6px;font-size:11px;padding:4px 10px;" hidden>Skip</button>
           </div>
           <div>
             <canvas id="collectStrokeCanvas" class="collect-live-canvas" width="480" height="320" aria-label="Live landmark-only collect stroke canvas"></canvas>
@@ -580,14 +582,14 @@
         <div class="health-check-trio" aria-label="Live signal health check">
           <span id="collectHealthHand" class="health-badge">Hand Visible: —</span>
           <span id="collectHealthSteady" class="health-badge">Steady: —</span>
-          <span id="collectHealthFps" class="health-badge tabular-nums">FPS: —</span>
+          <span id="collectHealthFps" class="health-badge tabular-nums" hidden>FPS: —</span>
         </div>
 
-        <div class="metrics" style="margin:8px 0;padding-top:10px;grid-template-columns:repeat(4,1fr);">
+        <div class="metrics" style="margin:8px 0;padding-top:10px;grid-template-columns:repeat(2,1fr);">
           <div><div class="metric-label">Visible hand</div><div class="metric-value"><b id="collectVisPct">—</b><span>%</span></div></div>
-          <div><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
+          <div hidden><div class="metric-label">Max gap</div><div class="metric-value"><b id="collectGapMs">—</b><span>ms</span></div></div>
           <div><div class="metric-label">Jitter</div><div class="metric-value"><b id="collectJitterPx">—</b><span>px</span></div></div>
-          <div><div class="metric-label">FPS</div><div class="metric-value"><b id="collectFps">—</b></div></div>
+          <div hidden><div class="metric-label">FPS</div><div class="metric-value"><b id="collectFps">—</b></div></div>
         </div>
 
         <p id="collectFlagAlert" class="practice-state" role="status" aria-live="polite" style="margin:0 0 10px 0;"></p>
@@ -771,8 +773,8 @@
         <div id="trainModelStatus" style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:3px;">No trained model yet</div>
         <p id="trainMetricsLine" class="supporting" style="margin-bottom:4px;">Record at least 2 characters (>= 2 attempts each) to train.</p>
         <p id="trainConfusionLine" class="supporting" style="font-size:11px;margin-bottom:8px;"></p>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:8px;">
-          <span id="trainFpsPill" class="tag">FPS: —</span>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:8px;">
+          <span id="trainFpsPill" class="tag" hidden>FPS: —</span>
           <span id="trainVisPill" class="tag">Vis: —%</span>
           <span id="trainSamplesPill" class="tag">Samples: 0</span>
           <span id="trainStorageKbPill" class="tag">DB: 0 KB</span>
@@ -1241,6 +1243,41 @@ function stopCollectReplay(){
  collectReplayData=null;
  collectReplayUntil=0;
 }
+function getBoardHoverPoint(s,cw,ch){
+ if(!s)return null;
+ const c=s.cursor;
+ if(c&&typeof c==='object'&&!Array.isArray(c)){
+  if(c.valid&&Number.isFinite(c.x)&&Number.isFinite(c.y))return [Number(c.x),Number(c.y)];
+ }else if(Array.isArray(c)&&c.length>=2&&Number.isFinite(c[0])&&Number.isFinite(c[1])){
+  return [Number(c[0]),Number(c[1])];
+ }
+ const tip=s.finger_overlay?.tip_xy;
+ const active=!!(s.finger_detected||(s.enabled&&s.finger_overlay?.valid));
+ if(active&&Array.isArray(tip)&&tip.length>=2&&Number.isFinite(tip[0])&&Number.isFinite(tip[1])){
+  const rb=Array.isArray(s.studio?.reach_box)&&s.studio.reach_box.length===4?s.studio.reach_box:[0.15,0.15,0.85,0.85];
+  const rx=Math.max(0.05,rb[2]-rb[0]), ry=Math.max(0.05,rb[3]-rb[1]);
+  const nx=Math.max(0,Math.min(1,(tip[0]-rb[0])/rx));
+  const ny=Math.max(0,Math.min(1,(tip[1]-rb[1])/ry));
+  return [nx*Math.max(1,cw-1),ny*Math.max(1,ch-1)];
+ }
+ return null;
+}
+function drawLiveBoardCursor(ctx,pt,s){
+ if(!ctx||!pt)return;
+ const [x,y]=pt;
+ const writing=s?.state==='WRITING';
+ const ringColor=writing?'#059669':(s?.finger_overlay?.active_color||'#0284c7');
+ ctx.save();
+ ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);
+ ctx.fillStyle=writing?'rgba(5,150,105,0.20)':'rgba(2,132,199,0.16)';
+ ctx.fill();
+ ctx.strokeStyle='#ffffff';ctx.lineWidth=3.5;ctx.stroke();
+ ctx.beginPath();ctx.arc(x,y,8.5,0,Math.PI*2);
+ ctx.strokeStyle=ringColor;ctx.lineWidth=2.5;ctx.stroke();
+ ctx.beginPath();ctx.arc(x,y,3.2,0,Math.PI*2);
+ ctx.fillStyle=ringColor;ctx.fill();
+ ctx.restore();
+}
 function drawCollectStrokeCanvas(s){
  const cv=$('collectStrokeCanvas');
  if(!cv||!s)return;
@@ -1260,14 +1297,7 @@ function drawCollectStrokeCanvas(s){
   for(const st of strokes)mark(ctx,st,s.ink_color||'#285f4e');
  }
  if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
- const tip=s.finger_overlay?.tip_xy;
- if(s.cursor){
-  ctx.beginPath();ctx.arc(...s.cursor,7,0,Math.PI*2);
-  ctx.strokeStyle=s.finger_overlay?.color||'#124559';ctx.lineWidth=2;ctx.stroke();
- }else if(Array.isArray(tip)&&tip.length>=2){
-  ctx.beginPath();ctx.arc(tip[0]*cw,tip[1]*ch,6,0,Math.PI*2);
-  ctx.strokeStyle=s.finger_overlay?.color||'#38bdf8';ctx.lineWidth=2;ctx.stroke();
- }
+ drawLiveBoardCursor(ctx,getBoardHoverPoint(s,cw,ch),s);
 }
 
 function drawTrainStrokeCanvas(s){
@@ -1289,14 +1319,7 @@ function drawTrainStrokeCanvas(s){
   }
   if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
  }
- const tip=s.finger_overlay?.tip_xy;
- if(s.cursor){
-  ctx.beginPath();ctx.arc(...s.cursor,7,0,Math.PI*2);
-  ctx.strokeStyle=s.finger_overlay?.color||'#0f766e';ctx.lineWidth=2;ctx.stroke();
- }else if(Array.isArray(tip)&&tip.length>=2){
-  ctx.beginPath();ctx.arc(tip[0]*cw,tip[1]*ch,6,0,Math.PI*2);
-  ctx.strokeStyle=s.finger_overlay?.color||'#38bdf8';ctx.lineWidth=2;ctx.stroke();
- }
+ drawLiveBoardCursor(ctx,getBoardHoverPoint(s,cw,ch),s);
 }
 
 function flushCanvasRender(){
@@ -1323,10 +1346,7 @@ function flushCanvasRender(){
  const ctx=surface.getContext('2d');
  ctx.drawImage(inkLayer,0,0);
  if(s.active) mark(ctx,s.active,s.ink_color);
- if(s.cursor){
-  ctx.beginPath();ctx.arc(...s.cursor,6,0,Math.PI*2);
-  ctx.strokeStyle='#a07752';ctx.lineWidth=1;ctx.stroke();
- }
+ drawLiveBoardCursor(ctx,getBoardHoverPoint(s,surface.width,surface.height),s);
 }
 
 function renderInk(s){
@@ -1448,6 +1468,35 @@ function currentPreviewVisible(){
  if(currentStage==='board')return boardPreviewExpanded;
  return currentStage!=='collect'||collectPreviewExpanded;
 }
+function syncOverlayCanvasSize(ov){
+ if(!ov)return;
+ const host=ov.parentElement||ov;
+ const rect=host&&typeof host.getBoundingClientRect==='function'?host.getBoundingClientRect():null;
+ if(!rect||rect.width<4||rect.height<4)return;
+ const dpr=Math.max(1,Math.min(2,Number(window.devicePixelRatio)||1));
+ const tw=Math.round(rect.width*dpr), th=Math.round(rect.height*dpr);
+ if(ov.width!==tw||ov.height!==th||ov._airwriteDpr!==dpr){
+  ov.width=tw;ov.height=th;ov._airwriteDpr=dpr;
+ }
+}
+if(typeof ResizeObserver==='function'){
+ const _ovResizeObs=new ResizeObserver(()=>{
+  syncOverlayCanvasSize($('boardOverlay'));
+  syncOverlayCanvasSize($('collectOverlay'));
+  syncOverlayCanvasSize($('trainOverlay'));
+  syncOverlayCanvasSize($('calOverlay'));
+  if(state&&window.AirwriteStudioUI){
+   const wantCollect=(currentStage==='collect'&&collectPreviewExpanded);
+   const wantTrain=(currentStage==='train'&&trainPreviewExpanded);
+   const ov=wantCollect?$('collectOverlay'):(wantTrain?$('trainOverlay'):$('boardOverlay'));
+   if(ov&&state.finger_overlay)window.AirwriteStudioUI.drawFingerOverlayCanvas(ov,state.finger_overlay,{reachBox:state.calibration?.overlay?.reach_box});
+  }
+ });
+ for(const boxId of ['previewBox','collectPreviewBox','trainPreviewBox','calOverlay']){
+  const el=$(boxId);
+  if(el)_ovResizeObs.observe(el);
+ }
+}
 function updatePreview(s){
  const wantCollect=(currentStage==='collect'&&collectPreviewExpanded);
  const wantTrain=(currentStage==='train'&&trainPreviewExpanded);
@@ -1458,6 +1507,7 @@ function updatePreview(s){
  if($('collectPreview'))$('collectPreview').hidden=!(s.preview?.status==='READY'&&s.enabled&&wantCollect);
  if($('trainPreview'))$('trainPreview').hidden=!(s.preview?.status==='READY'&&s.enabled&&wantTrain);
  if(ov){
+  syncOverlayCanvasSize(ov);
   if(window.AirwriteStudioUI){
    const reach=s.calibration?.overlay?.reach_box;
    const fo=s.finger_overlay||(s.calibration?.overlay?.tip_xy?{tip_xy:s.calibration.overlay.tip_xy,ring_style:{color:'#4bb65f'},tip_radius:4}:null);
@@ -1469,6 +1519,7 @@ function updatePreview(s){
    }
   }
  }
+ if($('calOverlay'))syncOverlayCanvasSize($('calOverlay'));
  if(!img||!ready||previewBusy||performance.now()-lastPreview<100)return;
  previewBusy=true;lastPreview=performance.now();
  img.onload=img.onerror=()=>{previewBusy=false};
@@ -1638,42 +1689,53 @@ function renderSentenceRibbon(s){
 }
  if($('topProfileChip'))setText('topProfileChip','Profile: '+(s.profile?.name||'Guest'));
  if($('firstRunHelper'))$('firstRunHelper').hidden=!!(firstRunDismissed||s.strokes>0);
+ const fLabel=s.detected_finger_label||({thumb:'Thumb (4)',index:'Index (8)',middle:'Middle (12)',ring:'Ring (16)',little:'Little (20)'}[s.studio?.pen_finger||s.finger||'index']||'Index (8)');
+ const fDetected=(typeof s.finger_detected==='boolean')?s.finger_detected:(!!s.enabled&&s.reason==='OK');
+ const capOnlyActive=s.tracking_reason==='CAP_ONLY_ACTIVE'||(s.studio?.tracking_mode==='COLOR_CAP_FINGER'&&s.studio?.cap_assist_strategy==='CAP_ONLY');
  const topPill=$('topTrackingStatusPill');
  if(topPill){
   let tone='off', icon='○', label='Camera Off';
   if(s.enabled){
    if(s.calibrating){tone='hover';icon='◎';label='Calibrating';}
-   else if(s.state==='WRITING'){tone='writing';icon='●';label='Writing';}
-   else if(s.state==='PAUSED'){tone='paused';icon='⏸';label='Paused';}
-   else if(s.reason==='NO_HAND'||s.reason==='STALE'||s.reason==='LOW_CONFIDENCE'){tone='lost';icon='✕';label='Hand Lost';}
-   else{tone='hover';icon='○';label='Hover Ready';}
+   else if(s.state==='WRITING'){tone='writing';icon='✎';label='Writing · '+fLabel;}
+   else if(s.state==='PAUSED'){tone='paused';icon='⏸';label='Paused — Click Resume';}
+   else if(fDetected){tone='writing';icon='●';label='Finger Detected · '+fLabel;}
+   else if(s.camera_ready){tone='lost';icon='○';label='Show Hand to Camera';}
+   else{tone='hover';icon='○';label='Starting Camera';}
   }
   topPill.setAttribute('data-tone',tone);
   setText('topStatusIcon',icon);
   setText('topStatusLabel',label);
+  topPill.title=label;
  }
- if($('topFpsPill'))setText('topFpsPill',s.enabled?(s.capture_fps??s.fps).toFixed(1)+' fps':'— fps');
  if($('pipBody'))$('pipBody').hidden=!boardPreviewExpanded;
  if($('pipCameraCard'))$('pipCameraCard').classList.toggle('pip-collapsed',!boardPreviewExpanded);
  if($('pipCollapseBtn')){$('pipCollapseBtn').setAttribute('aria-expanded',String(boardPreviewExpanded));setText('pipCollapseBtn',boardPreviewExpanded?'▾ Mini':'▸ Cam');}
  renderSentenceRibbon(s);
  $('empty').hidden=s.strokes>0||s.state==='WRITING'||s.enabled;
- updatePreview(s);setText('timing',s.camera_ready?`Inference ${s.inference_ms} ms · Lock wait ${s.lock_wait_ms} ms`:'Start the camera to measure tracking.');$('measure').disabled=!s.camera_ready||!!measurement;if(measurement){if(!s.camera_ready)measurement.interrupted=true;else{measurement.polls++;measurement.stale+=Number(s.reason==='STALE');if(s.latency_ms!==null)measurement.ages.push(s.latency_ms);if(s.state==='WRITING')measurement.writing++}}
+ updatePreview(s);$('measure').disabled=!s.camera_ready||!!measurement;if(measurement){if(!s.camera_ready)measurement.interrupted=true;else{measurement.polls++;measurement.stale+=Number(s.reason==='STALE');if(s.latency_ms!==null)measurement.ages.push(s.latency_ms);if(s.state==='WRITING')measurement.writing++}}
  $('cameraPlaceholder').hidden=hasPreview;
  $('cameraPlaceholder').querySelector('span').textContent=s.enabled?(s.preview?.status==='ERROR'?'Preview error — check calibration panel':'Starting camera…'):'Your camera is off';
- $('previewBox').style.aspectRatio=hasPreview?'auto':'';
+ $('previewBox').style.aspectRatio='4 / 3';
  const capClickReady=!!((s.studio?.tracking_mode==='COLOR_CAP_FINGER'||s.studio?.cap_mode)&&s.camera_ready&&ownCamera());
  $('previewBox').style.cursor=capClickReady?'crosshair':'default';
  if($('collectPreviewBox'))$('collectPreviewBox').style.cursor=capClickReady?'crosshair':'default';
  if($('trainPreviewBox'))$('trainPreviewBox').style.cursor=capClickReady?'crosshair':'default';
- $('state').textContent=!s.enabled?'Camera off':s.calibrating?'Calibrating':s.state.toLowerCase();
+ $('state').textContent=!s.enabled?'Camera off':s.calibrating?'Calibrating':s.state==='PAUSED'?'Paused — Click Resume':fDetected?'Finger detected':s.state.toLowerCase();
  $('status').classList.toggle('writing',s.state==='WRITING');
- $('tracking').textContent=!s.enabled?'Offline':s.reason==='OK'?'Hand found':s.reason.replaceAll('_',' ');
- $('fps').textContent=s.enabled?(s.capture_fps??s.fps).toFixed(1):'—';
- if($('captureFps'))$('captureFps').textContent=s.enabled?(s.capture_fps??s.fps).toFixed(1):'—';
- if($('trackingFps'))$('trackingFps').textContent=s.enabled&&s.tracking_fps!=null?Number(s.tracking_fps).toFixed(1):'—';
- $('latency').textContent=s.enabled&&s.latency_ms!==null?s.latency_ms:'—';
- if($('droppedFrames'))$('droppedFrames').textContent=String(s.dropped_frames??0);
+ $('tracking').textContent=!s.enabled?'Offline':s.calibrating?'Calibrating':s.state==='WRITING'?'✎ Writing':s.state==='PAUSED'?'⏸ Paused':fDetected?'● Finger Detected':s.camera_ready?'○ Show Hand':'Starting…';
+ const hintEl=$('pipTrackingHint');
+ if(hintEl){
+  let hMsg='';
+  if(s.enabled&&s.camera_ready&&!fDetected&&s.state!=='PAUSED'&&!s.calibrating){
+   if(capOnlyActive)hMsg='Color Cap Only mode is ON — switch to Standard Hand';
+   else if(s.tracking_reason==='PINCH_REQUIRES_HAND_SKELETON')hMsg='Pinch requires Hand mode or Hold Space';
+   else if(s.reason==='ANATOMY')hMsg='Extend active finger clearly';
+   else hMsg=s.tracking_hint||'Hold your open hand in view of the camera';
+  }
+  hintEl.hidden=!hMsg;
+  if(hMsg){hintEl.textContent=hMsg;hintEl.title=hMsg;}
+ }
  if($('fingerWarningBanner')){
   const fw=s.finger_warning||'';
   $('fingerWarningBanner').hidden=!fw;
@@ -1767,9 +1829,9 @@ function renderStudio(s){
  }
  const warnEl=$('trackingWarningBanner'), warnTxt=$('trackingWarningText'), fixBtn=$('switchSpaceForCapBtn');
  const tStatus=st.tracking_status||s.tracking_status||'OK';
- const tReason=st.tracking_reason||s.tracking_reason||'';
+ const tReason=st.tracking_reason||s.tracking_hint||s.tracking_reason||'';
  if(warnEl){
-  const showWarn=tStatus==='PINCH_REQUIRES_HAND_SKELETON'||tStatus==='CAP_UNCALIBRATED';
+  const showWarn=tStatus==='PINCH_REQUIRES_HAND_SKELETON'||tStatus==='CAP_UNCALIBRATED'||tStatus==='CAP_ONLY_ACTIVE';
   warnEl.hidden=!showWarn;
   if(warnTxt)warnTxt.textContent=tReason||tStatus;
   if(fixBtn)fixBtn.hidden=tStatus!=='PINCH_REQUIRES_HAND_SKELETON';
@@ -1919,7 +1981,7 @@ function renderCollect(s){
  if($('topCollectBtn'))$('topCollectBtn').disabled=false;
 
  const badgeInfo=window.AirwriteCollectStudio
-  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,s.fps,s.enabled,s.camera_ready)
+  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,0,s.enabled,s.camera_ready)
   :{state:s.enabled?(s.camera_ready?'LIVE':'STARTING'):'OFF',text:s.enabled?'Camera LIVE':'Camera OFF',isLive:!!s.camera_ready,isBusy:false,isError:false};
  const camBtn=$('collectCamToggleBtn'), camBadge=$('collectCamStatusBadge');
  if(camBtn&&!camToggleBusy){
@@ -2042,6 +2104,7 @@ function renderCollect(s){
  $('collectRestDoneBtn').hidden=!resting;
  $('collectRestDoneBtn').disabled=!resting||col.rest_remaining_s>0;
  const anc=col.anchor||{};
+ if($('collectSkipAnchorBtn'))$('collectSkipAnchorBtn').hidden=!(col.phase==='ANCHOR_HOLD'||col.phase==='ANCHOR_CORNERS');
  if(col.phase==='ANCHOR_HOLD'){
   setText('collectTargetText','HOLD STEADY');
   setText('collectTargetHint',`Calibration anchor: hold steady ${anc.hold_elapsed_s?.toFixed(1)||0}/${anc.hold_target_s||3}s`);
@@ -2061,9 +2124,7 @@ function renderCollect(s){
  }
  const q=col.quality||{};
  setText('collectVisPct',q.visible_hand_pct!==null&&q.visible_hand_pct!==undefined?String(q.visible_hand_pct):'—');
- setText('collectGapMs',q.longest_gap_ms!==undefined?String(q.longest_gap_ms):'—');
  setText('collectJitterPx',q.jitter_rms_px!==null&&q.jitter_rms_px!==undefined?String(q.jitter_rms_px):'—');
- setText('collectFps',q.measured_fps!==null&&q.measured_fps!==undefined?String(q.measured_fps):'—');
  if($('collectHealthHand')){
   const visOk=(q.visible_hand_pct==null)||(q.visible_hand_pct>=75);
   setText('collectHealthHand',s.reason==='NO_HAND'?'Hand: Missing':visOk?'Hand: Visible':'Hand: Spotty');
@@ -2074,12 +2135,6 @@ function renderCollect(s){
   const steadyOk=(jit==null)||jit<=10;
   setText('collectHealthSteady',jit==null?'Steady: Ready':steadyOk?'Steady: Calm':'Steady: Shaky');
   $('collectHealthSteady').className='health-badge '+(steadyOk?'ok':'warn');
- }
- if($('collectHealthFps')){
-  const fpsVal=q.measured_fps??(s.enabled?(s.capture_fps??s.fps):null);
-  const fpsOk=(fpsVal!=null&&fpsVal>=15);
-  setText('collectHealthFps',fpsVal!=null?`FPS: ${Number(fpsVal).toFixed(0)}`:'FPS: —');
-  $('collectHealthFps').className='health-badge '+(fpsVal==null?'':fpsOk?'ok':'warn');
  }
  const rev=col.flagged_review||{};
  setText('collectFlagAlert',rev.active?`FLAGGED (${(rev.reasons||[]).join(', ')}): sample retained. Click Redo or Keep / Confirm.`:col.phase==='RECORDING'?'Recording active sample…':(col.ready_cue||''));
@@ -2289,8 +2344,8 @@ function handlePreviewCapClick(ev,overlayEl){
  const ny=Math.max(0,Math.min(1,(ev.clientY-rect.top)/rect.height));
  command('cap_calibrate',{norm_x:nx,norm_y:ny,enable:true,tracking_mode:'COLOR_CAP_FINGER'}).then(()=>readState(true)).catch(()=>{});
 }
-if($('boardOverlay'))$('boardOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('boardOverlay')));
-if($('collectOverlay'))$('collectOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('collectOverlay')));
+if($('previewBox'))$('previewBox').addEventListener('click',e=>handlePreviewCapClick(e,$('previewBox')));
+if($('collectPreviewBox'))$('collectPreviewBox').addEventListener('click',e=>handlePreviewCapClick(e,$('collectPreviewBox')));
 $('pinchPairSelect').onchange=()=>safeCommand('studio_settings',{pinch_pair:$('pinchPairSelect').value});
 $('studioApplyTimingBtn').onclick=()=>command('studio_settings',{pinch_on:Number($('pinchOnInput').value),pinch_off:Number($('pinchOffInput').value),idle_timeout_s:Number($('studioIdleTimeoutInput').value),pre_roll_s:Number($('studioPreRollInput').value),block_length_s:Number($('studioBlockLenInput').value),rest_s:Number($('studioRestSInput').value),min_fps_gate:Number($('studioMinFpsInput').value),min_visible_hand_pct:Number($('studioMinVisInput').value)}).then(()=>readState(true)).catch(()=>{});
 $('profileName').oninput=updateProfileControls;
@@ -2477,14 +2532,17 @@ $('collectStartBtn').onclick=()=>{
   target_reps:repsRaw?Number(repsRaw):null,
   custom_target:$('collectCustomTargetInput').value.trim()||null,
   custom_list:$('collectCustomTargetInput').value.trim(),
+  skip_anchor:true,
  };
  const payload=window.AirwriteCollectStudio
   ?window.AirwriteCollectStudio.resolveCollectStartPayload(selectedPresetId,formState)
   :formState;
+ payload.skip_anchor=true;
  command('collect_start',payload).then(()=>{stopCollectReplay();return readState(true);}).catch(()=>{});
 };
 $('collectResumeBtn').onclick=()=>command('collect_resume',{}).then(()=>{stopCollectReplay();return readState(true);}).catch(()=>{});
 $('collectExitBtn').onclick=()=>{stopCollectReplay();command('collect_exit',{}).then(()=>readState(true)).catch(()=>{});};
+if($('collectSkipAnchorBtn'))$('collectSkipAnchorBtn').onclick=()=>{stopCollectReplay();command('collect_skip_anchor',{}).then(()=>readState(true)).catch(()=>{});};
 $('collectConfirmBtn').onclick=()=>{stopCollectReplay();command('collect_confirm',{}).then(()=>readState(true)).catch(()=>{});};
 $('collectRedoBtn').onclick=()=>{stopCollectReplay();command('collect_redo',{}).then(()=>readState(true)).catch(()=>{});};
 $('collectDiscardBtn').onclick=()=>{stopCollectReplay();command('collect_discard',{}).then(()=>readState(true)).catch(()=>{});};
@@ -2677,7 +2735,7 @@ function renderTrain(s){
  if($('topTrainBtn'))$('topTrainBtn').disabled=false;
 
  const badgeInfo=window.AirwriteCollectStudio
-  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,s.fps,s.enabled,s.camera_ready)
+  ?window.AirwriteCollectStudio.formatCameraLifecycleBadge(s.camera,0,s.enabled,s.camera_ready)
   :{state:s.enabled?(s.camera_ready?'LIVE':'STARTING'):'OFF',text:s.enabled?'Camera LIVE':'Camera OFF',isLive:!!s.camera_ready,isBusy:false,isError:false};
  const camBtn=$('trainCamToggleBtn'), camBadge=$('trainCamStatusBadge');
  if(camBtn&&!camToggleBusy){
@@ -2732,7 +2790,6 @@ function renderTrain(s){
  if($('trainNextBtn'))$('trainNextBtn').disabled=!active||col?.phase==='REST'||col?.phase==='COMPLETED';
  if($('trainPauseBtn')){$('trainPauseBtn').disabled=!connected||!s.enabled;$('trainPauseBtn').textContent=s.state==='PAUSED'?'Resume (P)':'Pause (P)';}
 
- if($('trainFpsPill'))setText('trainFpsPill',`FPS: ${q.measured_fps!==undefined&&q.measured_fps!==null?q.measured_fps:(s.enabled?s.fps.toFixed(1):'—')}`);
  if($('trainVisPill'))setText('trainVisPill',`Vis: ${q.visible_hand_pct!==undefined&&q.visible_hand_pct!==null?q.visible_hand_pct:'—'}%`);
  if($('trainSamplesPill'))setText('trainSamplesPill',`Samples: ${col?.saved_samples??0}`);
 
@@ -2758,7 +2815,7 @@ function renderTrain(s){
 if($('trainBackBoardBtn'))$('trainBackBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
 if($('trainCamToggleBtn'))$('trainCamToggleBtn').onclick=()=>toggleCameraFast(true);
 if($('trainPreviewToggleBtn'))$('trainPreviewToggleBtn').onclick=()=>{trainPreviewExpanded=!trainPreviewExpanded;if(state)renderTrain(state);readState(true).catch(()=>{});};
-if($('trainOverlay'))$('trainOverlay').addEventListener('click',e=>handlePreviewCapClick(e,$('trainOverlay')));
+if($('trainPreviewBox'))$('trainPreviewBox').addEventListener('click',e=>handlePreviewCapClick(e,$('trainPreviewBox')));
 if($('trainQuickTrackingMode'))$('trainQuickTrackingMode').onchange=()=>safeCommand('studio_settings',{tracking_mode:$('trainQuickTrackingMode').value});
 if($('trainQuickCapStrategy'))$('trainQuickCapStrategy').onchange=()=>safeCommand('studio_settings',{cap_assist_strategy:$('trainQuickCapStrategy').value,tracking_mode:'COLOR_CAP_FINGER'});
 if($('trainQuickFinger'))$('trainQuickFinger').onchange=()=>safeCommand('studio_settings',{pen_finger:$('trainQuickFinger').value,track_selected_finger:true});
@@ -2779,6 +2836,7 @@ if($('trainStartSessionBtn'))$('trainStartSessionBtn').onclick=()=>{
   guide_mode:'ghost',
   stay_on_target:$('trainStayOnTargetCheck')?$('trainStayOnTargetCheck').checked:true,
   custom_target:tgt,
+  skip_anchor:true,
  }).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
 };
 if($('trainExitSessionBtn'))$('trainExitSessionBtn').onclick=()=>command('collect_exit',{}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
@@ -2802,7 +2860,7 @@ for(const btn of document.querySelectorAll('.train-cat-preset-btn')){
   if(state?.collect){
    command('collect_set_target',{preset_id:pid,stay_on_target:false}).then(()=>{trainShowRaw=false;return Promise.all([readState(true),refreshTrainingState(true)]);}).catch(()=>{});
   }else{
-   command('collect_start',{protocol_id:pid,trigger:$('trainQuickTrigger')?.value||'HOLD_SPACE',stay_on_target:false,guide_mode:'ghost'}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
+   command('collect_start',{protocol_id:pid,trigger:$('trainQuickTrigger')?.value||'HOLD_SPACE',stay_on_target:false,guide_mode:'ghost',skip_anchor:true}).then(()=>Promise.all([readState(true),refreshTrainingState(true)])).catch(()=>{});
   }
  };
 }

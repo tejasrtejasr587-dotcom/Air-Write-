@@ -861,3 +861,410 @@ def test_canvas_studio_css_theme_next_word_suggestions_and_feel_presets(tmp_path
         server.shutdown()
         server.server_close()
         runtime.close()
+
+
+def test_async_nonblocking_capture_exceeding_browser_timeout_reaches_live_without_keepalive(tmp_path):
+    """Exact probe1 repro guard: fast cap.start() + >750ms hardware init must NOT drop to OFF."""
+    SlowFakeCapture.instances.clear()
+
+    class NonBlockingAsyncCapture(SlowFakeCapture):
+        def start(self):
+            def _bg():
+                time.sleep(self.open_delay)
+                if not self.stop_event.is_set():
+                    self.opened = True
+                    f = np.full((480, 640, 3), 128, dtype=np.uint8)
+                    with self._lock:
+                        self._frames.append((time.monotonic(), f))
+            threading.Thread(target=_bg, daemon=True).start()
+            return self
+
+    class WarmDetector:
+        def __init__(self, _cfg):
+            pass
+
+        def detect(self, _frame, _ts):
+            return [_det(0.5, 0.5)]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    def fake_enumerator():
+        return [
+            CameraDevice(
+                index=0,
+                device_id="usb:hp",
+                instance_key="inst0",
+                name="HP TrueVision HD Camera",
+                is_virtual=False,
+                kind="hardware",
+            )
+        ]
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    cfg = Config(
+        camera=0,
+        browser_timeout_ms=750.0,
+        camera_open_timeout_s=5.0,
+        first_frame_timeout_s=5.0,
+        dataset_data_root=str(tmp_path / "ds"),
+    )
+    runtime = WebRuntime(
+        cfg,
+        capture_factory=lambda idx: NonBlockingAsyncCapture(idx, open_delay=1.05, close_delay=0.05),
+        detector_factory=WarmDetector,
+        profile_library=lib,
+        camera_enumerator=fake_enumerator,
+        dataset_root=tmp_path / "ds",
+    )
+    server = make_server(runtime, 0)
+    base = f"http://127.0.0.1:{server.server_port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    runtime.start()
+    try:
+        st, res = _http_json(f"{base}/api/command", method="POST", body={"action": "start", "client": "probe1"})
+        assert st == 200 and res.get("ok") is True
+
+        deadline = time.monotonic() + 5.0
+        live_snap = None
+        while time.monotonic() < deadline:
+            # Poll /api/state WITHOUT ?client=probe1 (exact repro condition)
+            st_poll, snap = _http_json(f"{base}/api/state")
+            assert st_poll == 200
+            lc = snap["camera"]["lifecycle"]
+            if snap.get("camera_ready") and lc.get("state") == CameraState.LIVE.value:
+                live_snap = snap
+                break
+            # Must never silently collapse back to OFF during startup grace
+            assert snap.get("enabled") is True, f"Dropped unexpectedly during startup: {snap}"
+            time.sleep(0.1)
+
+        assert live_snap is not None, f"Timed out waiting for LIVE: {runtime.snapshot()}"
+        assert live_snap.get("error") is None
+        _http_json(f"{base}/api/command", method="POST", body={"action": "stop", "client": "probe1"})
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+
+
+def test_camera_opener_exception_surfaces_error_and_preserves_error_lifecycle_state(tmp_path):
+    class WarmDetector:
+        def __init__(self, _cfg):
+            pass
+
+        def detect(self, _frame, _ts):
+            return []
+
+        def close(self):
+            return None
+
+    def failing_capture(_idx):
+        raise RuntimeError("Synthetic MSMF device init failure")
+
+    def fake_enumerator():
+        return [
+            CameraDevice(
+                index=0,
+                device_id="usb:hp",
+                instance_key="inst0",
+                name="HP TrueVision HD Camera",
+                is_virtual=False,
+                kind="hardware",
+            )
+        ]
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    cfg = Config(camera=0, camera_backend="CAP_DSHOW", dataset_data_root=str(tmp_path / "ds"))
+    runtime = WebRuntime(
+        cfg,
+        capture_factory=failing_capture,
+        detector_factory=WarmDetector,
+        profile_library=lib,
+        camera_enumerator=fake_enumerator,
+        dataset_root=tmp_path / "ds",
+    )
+    server = make_server(runtime, 0)
+    base = f"http://127.0.0.1:{server.server_port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    runtime.start()
+    try:
+        st, res = _http_json(f"{base}/api/command", method="POST", body={"action": "start", "client": "c1"})
+        assert st == 200 and res.get("ok") is True
+
+        deadline = time.monotonic() + 3.0
+        err_snap = None
+        while time.monotonic() < deadline:
+            _, snap = _http_json(f"{base}/api/state?client=c1")
+            if not snap["enabled"] and snap.get("error"):
+                err_snap = snap
+                break
+            time.sleep(0.05)
+
+        assert err_snap is not None, f"Opener exception was not surfaced: {runtime.snapshot()}"
+        assert err_snap["error"]
+        assert err_snap["camera"]["lifecycle"]["state"] == CameraState.ERROR.value
+        assert err_snap["camera"]["lifecycle"]["error"] is not None
+        # Ensure async reaper does not overwrite ERROR -> OFF
+        time.sleep(0.15)
+        assert runtime.camera_lifecycle.snapshot()["state"] == CameraState.ERROR.value
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+
+
+def test_latest_frame_capture_skips_matching_sets_and_falls_back_msmf_to_dshow(monkeypatch):
+    import sys
+    import cv2
+    from airwrite.tracker import LatestFrameCapture
+
+    opened_calls: list[tuple[int, int]] = []
+    set_calls: list[tuple[int, int, float]] = []
+
+    class FakeCV2Cap:
+        def __init__(self, index: int, backend_flag: int):
+            self.index = index
+            self.backend_flag = backend_flag
+            self._open = True
+            self._reads = 0
+            self._props = {
+                cv2.CAP_PROP_FPS: 30.0,
+                cv2.CAP_PROP_FRAME_WIDTH: 640.0,
+                cv2.CAP_PROP_FRAME_HEIGHT: 480.0,
+            }
+
+        def isOpened(self):
+            return self._open
+
+        def get(self, prop_id):
+            return self._props.get(prop_id, -1.0)
+
+        def set(self, prop_id, val):
+            set_calls.append((self.backend_flag, prop_id, float(val)))
+            return True
+
+        def read(self):
+            self._reads += 1
+            if self.backend_flag == cv2.CAP_MSMF:
+                # MSMF opens but produces zero frames
+                return False, None
+            return True, np.full((480, 640, 3), 200, dtype=np.uint8)
+
+        def release(self):
+            self._open = False
+
+    def fake_vc(idx, flag=cv2.CAP_ANY):
+        opened_calls.append((idx, flag))
+        return FakeCV2Cap(idx, flag)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cv2, "VideoCapture", fake_vc)
+
+    cap = LatestFrameCapture(0, fps=30.0, backend="CAP_MSMF", width=640, height=480).start()
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not cap.opened and cap.error is None:
+            time.sleep(0.01)
+        assert cap.opened is True
+        assert cap.error is None
+        assert cap.actual_backend == "CAP_DSHOW"
+        assert (0, cv2.CAP_MSMF) in opened_calls and (0, cv2.CAP_DSHOW) in opened_calls
+        # Matching FPS/W/H must skip redundant .set() calls; only BUFFERSIZE is set.
+        set_props = {prop for _bf, prop, _val in set_calls}
+        assert cv2.CAP_PROP_FPS not in set_props
+        assert cv2.CAP_PROP_FRAME_WIDTH not in set_props
+        assert cv2.CAP_PROP_FRAME_HEIGHT not in set_props
+        pkt = cap.take()
+        assert pkt is not None and pkt[1].shape == (480, 640, 3)
+    finally:
+        cap.close(timeout=1.0)
+
+
+def test_runtime_recovers_from_msmf_capture_error_via_dshow_fallback(tmp_path, monkeypatch):
+    import sys
+    import cv2
+    from airwrite.tracker import LatestFrameCapture
+
+    backends_attempted: list[int] = []
+
+    class FakeDShowCap:
+        def isOpened(self):
+            return True
+
+        def get(self, prop_id):
+            return {cv2.CAP_PROP_FPS: 30.0, cv2.CAP_PROP_FRAME_WIDTH: 640.0, cv2.CAP_PROP_FRAME_HEIGHT: 480.0}.get(prop_id, -1.0)
+
+        def set(self, _prop_id, _val):
+            return True
+
+        def read(self):
+            return True, np.full((480, 640, 3), 180, dtype=np.uint8)
+
+        def release(self):
+            return None
+
+    def fake_vc(idx, flag=cv2.CAP_ANY):
+        backends_attempted.append(flag)
+        if flag == cv2.CAP_MSMF:
+            raise RuntimeError("Transient MSMF backend crash")
+        return FakeDShowCap()
+
+    class WarmDetector:
+        def __init__(self, _cfg):
+            pass
+
+        def detect(self, _frame, _ts):
+            return [_det(0.5, 0.5)]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    def fake_enumerator():
+        return [
+            CameraDevice(
+                index=0,
+                device_id="usb:hp",
+                instance_key="inst0",
+                name="HP TrueVision HD Camera",
+                is_virtual=False,
+                kind="hardware",
+            )
+        ]
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cv2, "VideoCapture", fake_vc)
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    cfg = Config(camera=0, camera_backend="CAP_MSMF", dataset_data_root=str(tmp_path / "ds"))
+    runtime = WebRuntime(
+        cfg,
+        capture_factory=LatestFrameCapture,
+        detector_factory=WarmDetector,
+        profile_library=lib,
+        camera_enumerator=fake_enumerator,
+        dataset_root=tmp_path / "ds",
+    )
+    server = make_server(runtime, 0)
+    base = f"http://127.0.0.1:{server.server_port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    runtime.start()
+    try:
+        st, res = _http_json(f"{base}/api/command", method="POST", body={"action": "start", "client": "probe1"})
+        assert st == 200 and res.get("ok") is True
+
+        deadline = time.monotonic() + 5.0
+        live_snap = None
+        while time.monotonic() < deadline:
+            _, snap = _http_json(f"{base}/api/state?client=probe1")
+            if snap.get("camera_ready") and snap["camera"]["lifecycle"]["state"] == CameraState.LIVE.value:
+                live_snap = snap
+                break
+            time.sleep(0.05)
+
+        assert live_snap is not None, f"Runtime did not recover via CAP_DSHOW: {runtime.snapshot()}"
+        assert live_snap.get("error") is None
+        assert cv2.CAP_MSMF in backends_attempted and cv2.CAP_DSHOW in backends_attempted
+        _http_json(f"{base}/api/command", method="POST", body={"action": "stop", "client": "probe1"})
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+
+
+def test_collect_instant_start_resume_and_skip_anchor(tmp_path):
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("InstantUser")
+    lib.select(entry["id"])
+
+    class InstantDet:
+        def detect(self, _frame, _ts):
+            return []
+
+        def close(self):
+            return None
+
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space"),
+        capture_factory=lambda idx: SlowFakeCapture(idx, open_delay=0.01, close_delay=0.01),
+        detector_factory=lambda _c: InstantDet(),
+        profile_library=lib,
+        dataset_root=tmp_path / "ds",
+    )
+    rt.start()
+    try:
+        rt.command({"action": "dataset_consent_accept", "client": "c1", "accepted": True})
+        rt.command({"action": "start", "client": "c1"})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not rt.snapshot()["camera_ready"]:
+            time.sleep(0.01)
+        assert rt.snapshot()["camera_ready"] is True
+
+        # 1) Default & explicit skip_anchor=True jump straight to PROMPT_READY (never ANCHOR_CORNERS)
+        rt.command({
+            "action": "collect_start",
+            "client": "c1",
+            "protocol_id": "PILOT",
+            "custom_target": "a",
+            "skip_anchor": True,
+        })
+        snap_instant = rt.snapshot()
+        assert snap_instant["state"] != "PAUSED"
+        assert snap_instant["collect"]["phase"] == RecorderPhase.PROMPT_READY.value
+        assert snap_instant["collect"]["prompt"]["target_text"] == "a"
+        rt.command({"action": "collect_exit", "client": "c1"})
+
+        # 2) Explicit skip_anchor=False enters anchor; collect_skip_anchor advances directly to PROMPT_READY
+        rt.command({
+            "action": "collect_start",
+            "client": "c1",
+            "protocol_id": "PILOT",
+            "custom_target": "b",
+            "skip_anchor": False,
+        })
+        assert rt.snapshot()["collect"]["phase"] == RecorderPhase.ANCHOR_HOLD.value
+        stuck_sid = rt.snapshot()["collect"]["session_id"]
+        rt.command({"action": "collect_skip_anchor", "client": "c1"})
+        assert rt.snapshot()["collect"]["phase"] == RecorderPhase.PROMPT_READY.value
+        assert rt.snapshot()["collect"]["prompt"]["target_text"] == "b"
+        rt.command({"action": "collect_exit", "client": "c1"})
+
+        # 3) Create and close an anchor-stuck session, then resume -> must advance straight to PROMPT_READY
+        storage = DatasetStorage(tmp_path / "ds")
+        wid = rt.snapshot()["dataset"]["writer_id"]
+        dcfg = DatasetConfig(trigger=TriggerType.HOLD_SPACE.value, anchor_hold_seconds=3.0)
+        rec_stuck = DatasetRecorder(
+            storage,
+            writer_id=wid,
+            session_id="s_anchor_stuck",
+            plan=build_session_plan("PILOT", seed=0, config=dcfg),
+            config=dcfg,
+            skip_anchor=False,
+            async_save=False,
+        )
+        # Simulate stopping while stuck on ANCHOR_CORNERS
+        rec_stuck._phase = RecorderPhase.ANCHOR_CORNERS
+        rec_stuck._anchor_corner_idx = 3
+        rec_stuck.flush()
+        rec_stuck.close()
+        assert stuck_sid
+
+        resumed_direct = DatasetRecorder.resume(storage, wid, "s_anchor_stuck", async_save=False)
+        assert resumed_direct.state()["phase"] == RecorderPhase.PROMPT_READY.value
+        resumed_direct.close()
+
+        rt.command({"action": "collect_resume", "client": "c1", "session_id": "s_anchor_stuck"})
+        snap_resumed = rt.snapshot()
+        assert snap_resumed["state"] != "PAUSED"
+        assert snap_resumed["collect"]["phase"] == RecorderPhase.PROMPT_READY.value
+    finally:
+        rt.close()

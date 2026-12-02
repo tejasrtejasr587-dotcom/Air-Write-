@@ -232,6 +232,7 @@ def build_finger_overlay(
     tracking_anchor: str = "stabilized_tip",
     palm_anchor_xy: tuple[float, float] | None = None,
     stabilized_carry: bool = False,
+    handedness: str | None = None,
 ) -> dict[str, Any]:
     """Build deterministic JSON-serializable overlay primitives for UI and tests."""
     st_cfg = (style or FingerStyleConfig()).validate()
@@ -354,6 +355,7 @@ def build_finger_overlay(
     return {
         "mode": st_cfg.overlay_mode,
         "valid": bool(valid),
+        "handedness": handedness,
         "active_finger": finger,
         "active_tip_index": active_tip_idx,
         "active_chain_indices": list(active_chain),

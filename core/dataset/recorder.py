@@ -407,6 +407,7 @@ class DatasetRecorder:
         self._anchor_hold_start_t: float | None = None
         self._anchor_hold_start_frame = 0
         self._anchor_hold_origin: tuple[float, float] | None = None
+        self._anchor_last_valid_t: float | None = None
         self._anchor_corner_idx = 0
         self._anchor_corner_frames: list[int] = []
 
@@ -594,18 +595,23 @@ class DatasetRecorder:
         rec._block_start_frame = int(rstate.get("block_start_frame", n))
         # Preserve original block start time if resumed inside same block, else fallback
         prev_blk = next((b for b in meta.blocks if b.block_id == rec._block_id), None)
-        rec._block_start_t = prev_blk.start_t if prev_blk is not None else (rec._t[0] if rec._t else None)
+        t_fallback = float(rec.clock())
+        rec._block_start_t = (
+            prev_blk.start_t
+            if prev_blk is not None
+            else (rec._t[0] if rec._t else t_fallback)
+        )
         if n > 0:
             rec._rest_anchor_t = max(0.0, rec._t[-1] - float(sess.seconds_since_rest[-1]))
+        elif rec._rest_anchor_t is None:
+            rec._rest_anchor_t = t_fallback
         rec._prev_t = rec._t[-1] if rec._t else None
         rec._clock_aligned = False  # Align new process clock safely on next observe_frame
 
-        anchor_done = bool(rstate.get("anchor_done", rec._calibration_anchor is not None))
         if rec._prompt_index >= len(rec._prompts):
             rec._phase = RecorderPhase.COMPLETED
-        elif not anchor_done:
-            rec._phase = RecorderPhase.ANCHOR_HOLD
         else:
+            # Never trap resumed sessions back in ANCHOR_HOLD / ANCHOR_CORNERS.
             rec._phase = RecorderPhase.PROMPT_READY
         return rec
 
@@ -1417,9 +1423,18 @@ class DatasetRecorder:
 
     def _step_anchor_hold_locked(self, frame_idx: int, t: float, valid: bool, point_xy: tuple[float, float] | None) -> None:
         if not valid or point_xy is None:
+            grace_s = min(0.25, 0.5 * max(0.05, float(self.config.anchor_hold_seconds)))
+            if (
+                self._anchor_hold_start_t is not None
+                and self._anchor_last_valid_t is not None
+                and (t - self._anchor_last_valid_t) <= grace_s
+            ):
+                return
             self._anchor_hold_start_t = None
             self._anchor_hold_origin = None
+            self._anchor_last_valid_t = None
             return
+        self._anchor_last_valid_t = t
         if self._anchor_hold_start_t is None:
             if not any(e.event_type == EventType.ANCHOR_START.value for e in self._events):
                 self._anchor_start_frame = frame_idx
@@ -1465,6 +1480,31 @@ class DatasetRecorder:
                 self._events.append(DatasetEvent(t=t, frame_idx=frame_idx + 1, event_type=EventType.BLOCK_START.value, block_id=0))
                 self._phase = RecorderPhase.PROMPT_READY
                 self._schedule_save_locked()
+
+    def skip_anchor(self) -> dict[str, Any]:
+        """Advance ANCHOR_HOLD / ANCHOR_CORNERS directly to PROMPT_READY."""
+        with self._lock:
+            if self._phase in (RecorderPhase.ANCHOR_HOLD, RecorderPhase.ANCHOR_CORNERS):
+                self._phase = RecorderPhase.PROMPT_READY
+                self._anchor_hold_start_t = None
+                self._anchor_hold_origin = None
+                self._anchor_last_valid_t = None
+                self._anchor_corner_idx = 0
+                now = self._aligned_t(self.clock())
+                if self._rest_anchor_t is None:
+                    self._rest_anchor_t = now
+                if self._block_start_t is None:
+                    self._block_start_t = now
+                    self._events.append(
+                        DatasetEvent(
+                            t=now,
+                            frame_idx=len(self._t),
+                            event_type=EventType.BLOCK_START.value,
+                            block_id=self._block_id,
+                        )
+                    )
+                self._schedule_save_locked()
+        return self.state()
 
     def _should_auto_start_sample_locked(self, valid: bool, space_held: bool, is_ink: bool = False) -> bool:
         if self.current_prompt is None:

@@ -348,3 +348,39 @@ test('Back to Board exits optional calibration without locking and polls never b
   assert.equal(sent[0].action, 'cancel');
   assert.equal(stage, 'board');
 });
+
+test('drawFingerOverlayCanvas honors DPR scaling and resets transform cleanly', () => {
+  const transforms = [];
+  const clears = [];
+  const arcs = [];
+  const ctx = {
+    setTransform: (...a) => transforms.push(a),
+    clearRect: (...a) => clears.push(a),
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fill() {},
+    arc: (...a) => arcs.push(a),
+  };
+  const canvas = { width: 504, height: 378, _airwriteDpr: 2, getContext: () => ctx };
+  drawFingerOverlayCanvas(canvas, {
+    valid: true,
+    active_finger: 'index',
+    active_color: '#38bdf8',
+    tip_xy: [0.5, 0.5],
+    tip_radius: 10,
+    ring_style: { color: '#38bdf8', halo: false, line_width: 2 },
+    bone_segments: [],
+    joints: [],
+    trail: [],
+  });
+  assert.deepEqual(clears[0], [0, 0, 504, 378]);
+  assert.deepEqual(transforms[0], [1, 0, 0, 1, 0, 0]);
+  assert.deepEqual(transforms[1], [2, 0, 0, 2, 0, 0]);
+  assert.deepEqual(transforms[transforms.length - 1], [1, 0, 0, 1, 0, 0]);
+  assert.equal(arcs[0][0], 126);
+  assert.equal(arcs[0][1], 94.5);
+});

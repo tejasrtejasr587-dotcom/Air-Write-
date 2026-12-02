@@ -721,3 +721,367 @@ def test_whole_hand_antibridge_on_multiframe_loss_and_overlap():
         session.update(r_lost, space_held=True)
     assert session.pen.state == State.SUSPENDED
     assert session.pen.require_fresh_trigger is True
+
+
+def test_foreshortened_and_pinching_finger_accepted_and_defaults_stay_hand():
+    from core.personalization import PersonalProfile
+
+    default_cfg = Config().validate()
+    default_prof = PersonalProfile()
+    assert default_cfg.tracking_mode == "LOCKED_HAND" and default_cfg.cap_mode is False
+    assert default_cfg.cap_assist_strategy == "CAP_HYBRID"
+    assert default_prof.tracking_mode == "LOCKED_HAND" and default_prof.cap_mode is False
+
+    for mode in ("LOCKED_HAND", "ANYONE_HAND"):
+        cfg = Config(tracking_mode=mode, trigger_mode="space").validate()
+        tracker = HandTracker(cfg)
+
+        # Tilted/foreshortened palm (small 2D palm scale=0.10) with extended index toward webcam
+        h_tilt = _make_hand((0.50, 0.55), scale=0.10)
+        h_tilt.landmarks[6] = [0.50, 0.45, -0.01]
+        h_tilt.landmarks[7] = [0.50, 0.36, -0.03]
+        h_tilt.landmarks[8] = [0.50, 0.28, -0.05]  # 1.7x foreshortened palm scale (>1.45 old limit)
+        r_tilt = tracker.update([h_tilt], 1.000, 1.000)
+        assert r_tilt.valid and r_tilt.reason == Reason.OK
+
+        # Pointing straight into the webcam (2D tip overlaps PIP, 3D z extends toward camera)
+        h_fwd = _make_hand((0.50, 0.55), scale=0.14)
+        h_fwd.landmarks[6] = [0.50, 0.42, -0.01]
+        h_fwd.landmarks[8] = [0.50, 0.44, -0.06]
+        r_fwd = tracker.update([h_fwd], 1.033, 1.033)
+        assert r_fwd.valid and r_fwd.reason == Reason.OK
+
+        # Brisk burst movement (15ms inter-frame delta) stays locked and valid
+        h_fast = _make_hand((0.58, 0.50), scale=0.14)
+        r_fast = tracker.update([h_fast], 1.048, 1.048)
+        assert r_fast.valid and r_fast.reason == Reason.OK
+
+    # Pinch gesture (thumb + index closing): must never be rejected as Reason.ANATOMY
+    pinch_cfg = Config(trigger_mode="pinch", tracking_mode="LOCKED_HAND").validate()
+    pinch_tracker = HandTracker(pinch_cfg)
+    h_pinch = _make_hand((0.50, 0.50), scale=0.20)
+    h_pinch.landmarks[6] = [0.50, 0.35, -0.01]
+    h_pinch.landmarks[8] = [0.45, 0.43, -0.01]
+    h_pinch.landmarks[4] = [0.44, 0.43, -0.01]
+    r_pinch = pinch_tracker.update([h_pinch], 1.0, 1.0)
+    assert r_pinch.valid and r_pinch.reason == Reason.OK
+
+
+def test_start_and_async_resume_transition_to_hover_and_standard_mode_clears_cap(tmp_path):
+    import threading
+
+    class DelayedFrameCap:
+        def __init__(self, _idx):
+            self.actual_width, self.actual_height, self.actual_fps = 160, 120, 30.0
+            self.opened = False
+            self.released = False
+            self.error = None
+            self.ready_ev = threading.Event()
+
+        def start(self):
+            def _open():
+                time.sleep(0.15)
+                self.opened = True
+                self.ready_ev.set()
+            threading.Thread(target=_open, daemon=True).start()
+            return self
+
+        def take(self):
+            if not self.opened:
+                return None
+            return time.monotonic(), np.full((120, 160, 3), 128, dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+        def close(self, timeout=1.0):
+            self.release()
+
+    class Det:
+        def detect(self, _frame, _ts):
+            return [_make_hand((0.5, 0.5))]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("StandardUser", tracking_mode="LOCKED_HAND", trigger_mode="space")
+    lib.select(entry["id"])
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space"),
+        profile_library=lib,
+        detector_factory=lambda _c: Det(),
+        capture_factory=DelayedFrameCap,
+        dataset_root=tmp_path / "ds",
+    )
+    rt.start()
+    try:
+        # 1) Start camera puts runtime immediately in HOVER (never stuck PAUSED)
+        rt.command({"action": "start", "client": "c1"})
+        assert rt.snapshot()["state"] == "HOVER"
+        rt.command({"action": "stop", "client": "c1"})
+
+        # 2) camera_start -> resume BEFORE camera_ready must unpause immediately to HOVER, then allow WRITING
+        rt.command({"action": "camera_start", "client": "c1"})
+        assert rt.snapshot()["state"] == "PAUSED"
+        rt.command({"action": "resume", "client": "c1"})
+        assert rt.snapshot()["state"] == "HOVER"
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not (rt.snapshot()["camera_ready"] and rt.snapshot()["state"] == "HOVER"):
+            time.sleep(0.01)
+        assert rt.snapshot()["camera_ready"] is True
+        rt.command({"action": "space", "client": "c1", "held": True})
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and rt.snapshot()["state"] != "WRITING":
+            time.sleep(0.01)
+        assert rt.snapshot()["state"] == "WRITING"
+
+        # 3) Cap preset followed by standard hand mode must clear cap_mode completely
+        rt.command({"action": "studio_settings", "client": "c1", "cap_color_preset": "green_cap"})
+        assert rt.snapshot()["studio"]["cap_mode"] is True
+        rt.command({"action": "studio_settings", "client": "c1", "tracking_mode": "ANYONE_HAND"})
+        assert rt.snapshot()["studio"]["tracking_mode"] == "ANYONE_HAND"
+        assert rt.snapshot()["studio"]["cap_mode"] is False
+    finally:
+        rt.close()
+
+
+def test_highres_monotonic_fps_clamp_and_cpu_inference_not_stale(tmp_path):
+    import threading
+    from airwrite.tracker import highres_monotonic
+
+    # 1) Back-to-back highres_monotonic calls on Windows must advance strictly (no 15.6ms zero-delta plateau)
+    samples = [highres_monotonic() for _ in range(20)]
+    assert all(samples[i] < samples[i + 1] for i in range(len(samples) - 1))
+
+    # 2) Rapid burst packets + slow CPU detect() must clamp capture_fps <= 120 and keep valid hand as OK
+    clock = FakeClock(100.000)
+    det_started = threading.Event()
+    reasons_seen: list[str] = []
+
+    class BurstSlowCap:
+        def __init__(self, _idx):
+            self.actual_width, self.actual_height, self.actual_fps = 160, 120, 30.0
+            self.opened = True
+            self.released = False
+            self.error = None
+            self.idx = 0
+
+        def start(self):
+            return self
+
+        def take(self):
+            if self.released:
+                return None
+            if self.idx == 0:
+                self.idx = 1
+                return 100.000, np.full((120, 160, 3), 120, dtype=np.uint8)
+            if self.idx == 1:
+                self.idx = 2
+                # 2 ms MSMF burst gap; frame arrives 50 ms behind wall clock at pickup
+                clock.advance(0.002)
+                return 100.002, np.full((120, 160, 3), 121, dtype=np.uint8)
+            time.sleep(0.020)
+            ts = clock.now
+            clock.advance(0.030)
+            return ts, np.full((120, 160, 3), 122, dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+        def close(self, timeout=1.0):
+            self.release()
+
+    class SlowCpuDet:
+        def __init__(self):
+            self.calls = 0
+
+        def detect(self, _frame, _ts):
+            self.calls += 1
+            det_started.set()
+            # 160 ms total age > 150 ms stale_ms (started 0-50 ms old, detect takes 110 ms)
+            clock.advance(0.115)
+            return [_make_hand((0.5, 0.5))]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("CpuBurstUser", tracking_mode="ANYONE_HAND", trigger_mode="space")
+    lib.select(entry["id"])
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space", stale_ms=150.0),
+        clock=clock,
+        profile_library=lib,
+        detector_factory=lambda _c: SlowCpuDet(),
+        capture_factory=BurstSlowCap,
+        dataset_root=tmp_path / "ds",
+    )
+    orig_obs = rt._observe_track
+
+    def _spy_obs(track, **kwargs):
+        reasons_seen.append(track.reason.value)
+        return orig_obs(track, **kwargs)
+
+    rt._observe_track = _spy_obs
+    rt.start()
+    try:
+        rt.command({"action": "start", "client": "c1"})
+        assert det_started.wait(timeout=2.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            snap = rt.snapshot()
+            if snap["frame_count"] >= 3 and "OK" in reasons_seen:
+                break
+            time.sleep(0.01)
+        snap = rt.snapshot()
+        assert snap["capture_fps"] <= 120.5
+        assert "OK" in reasons_seen
+    finally:
+        rt.close()
+
+
+def test_collect_anchor_hold_tolerates_single_frame_blink(tmp_path):
+    from core.dataset import RecorderPhase
+
+    storage = DatasetStorage(tmp_path / "ds")
+    storage.save_consent("w_blink", accepted=True, timestamp=100.0)
+    clock = FakeClock(10.0)
+    dcfg = DatasetConfig(trigger=TriggerType.HOLD_SPACE.value, anchor_hold_seconds=3.0, idle_timeout_s=0.4)
+    rec = DatasetRecorder(
+        storage,
+        writer_id="w_blink",
+        session_id="s_blink",
+        plan=build_session_plan("PILOT", seed=1, config=dcfg),
+        config=dcfg,
+        clock=clock,
+        wall_clock=clock,
+        async_save=False,
+    )
+    try:
+        det = _make_hand((0.50, 0.50))
+        ok_track = TrackResult(True, Reason.OK, (0.50, 0.50), 0.95, 10.0, clock.now)
+        bad_track = TrackResult(False, Reason.STALE, None, 0.0, math.inf, clock.now)
+
+        # Hold steady for 1.5s
+        for _ in range(15):
+            clock.advance(0.10)
+            st = rec.observe_frame(replace(ok_track, timestamp=clock.now), det, space_held=False, measured_fps=30.0)
+        assert st["phase"] == RecorderPhase.ANCHOR_HOLD.value
+        assert st["anchor"]["hold_elapsed_s"] >= 1.3
+
+        # 1 transient 80ms blink must NOT reset hold progress
+        clock.advance(0.08)
+        st = rec.observe_frame(replace(bad_track, timestamp=clock.now), None, space_held=False, measured_fps=30.0)
+        assert st["anchor"]["hold_elapsed_s"] >= 1.3
+
+        # Continue holding to complete 3.0s -> transitions to ANCHOR_CORNERS
+        for _ in range(18):
+            clock.advance(0.10)
+            st = rec.observe_frame(replace(ok_track, timestamp=clock.now), det, space_held=False, measured_fps=30.0)
+        assert st["phase"] == RecorderPhase.ANCHOR_CORNERS.value
+    finally:
+        rec.close()
+
+
+def test_detection_payload_fields_cap_only_reason_and_edge_clamp(tmp_path):
+    # 1) Borderline negative/over-1 tip coords within [-0.08, 1.08] must clamp cleanly instead of dropping
+    cfg_t = Config(trigger_mode="space", tracking_mode="ANYONE_HAND").validate()
+    tr = HandTracker(cfg_t)
+    h_edge = _make_hand((0.08, 0.14), scale=0.12)
+    h_edge.landmarks[8] = [-0.02, 0.01, -0.02]
+    r_edge = tr.update([h_edge], 1.0, 1.0)
+    assert r_edge.valid and r_edge.reason == Reason.OK
+    assert 0.0 <= r_edge.point_xy[0] <= 1.0 and 0.0 <= r_edge.point_xy[1] <= 1.0
+
+    # Genuinely far OOB remains rejected
+    h_far = _make_hand((0.50, 0.50))
+    h_far.landmarks[8] = [-0.20, 0.50, 0.0]
+    r_far = HandTracker(cfg_t).update([h_far], 1.0, 1.0)
+    assert not r_far.valid and r_far.reason == Reason.NO_HAND
+
+    # 2) WebRuntime /api/state snapshot emits explicit detection fields, handedness, cursor object, and CAP_ONLY_ACTIVE
+    class FastFrameCap:
+        def __init__(self, _idx):
+            self.actual_width, self.actual_height, self.actual_fps = 160, 120, 30.0
+            self.opened, self.released, self.error = True, False, None
+
+        def start(self):
+            return self
+
+        def take(self):
+            if self.released:
+                return None
+            time.sleep(0.015)
+            return time.monotonic(), np.full((120, 160, 3), 120, dtype=np.uint8)
+
+        def release(self):
+            self.released = True
+
+        def close(self, timeout=1.0):
+            self.release()
+
+    class Det:
+        def detect(self, _frame, _ts):
+            return [_make_hand((0.50, 0.50), handedness="Left")]
+
+        def reset_gate(self):
+            return None
+
+        def close(self):
+            return None
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("BareHandUser", tracking_mode="LOCKED_HAND", trigger_mode="space")
+    lib.select(entry["id"])
+    rt = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds"), trigger_mode="space"),
+        profile_library=lib,
+        detector_factory=lambda _c: Det(),
+        capture_factory=FastFrameCap,
+        dataset_root=tmp_path / "ds",
+    )
+    rt.start()
+    try:
+        rt.command({"action": "start", "client": "c1"})
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            snap = rt.snapshot()
+            if snap["camera_ready"] and snap["finger_detected"]:
+                break
+            time.sleep(0.01)
+        snap = rt.snapshot()
+        assert snap["state"] == "HOVER"
+        assert snap["hand_detected"] is True
+        assert snap["finger_detected"] is True
+        assert snap["detected_finger_label"] == "Index (8)"
+        assert snap["tracking_reason"] == "OK"
+        assert isinstance(snap["cursor"], dict) and snap["cursor"]["valid"] is True
+        assert snap["cursor"]["x"] is not None and snap["cursor"]["y"] is not None
+        fo = snap["finger_overlay"]
+        assert fo["valid"] is True and fo["handedness"] == "Left"
+        assert fo["active_finger"] == "index" and len(fo["joints"]) == 20
+
+        # Select Middle finger -> label updates immediately
+        rt.command({"action": "studio_settings", "client": "c1", "pen_finger": "middle", "track_selected_finger": True})
+        assert rt.snapshot()["detected_finger_label"] == "Middle (12)"
+
+        # Switch to COLOR_CAP_FINGER + CAP_ONLY -> surfaces explicit CAP_ONLY_ACTIVE reason
+        rt.command({
+            "action": "studio_settings",
+            "client": "c1",
+            "tracking_mode": "COLOR_CAP_FINGER",
+            "cap_assist_strategy": "CAP_ONLY",
+            "cap_color_preset": "green_cap",
+        })
+        cap_snap = rt.snapshot()
+        assert cap_snap["tracking_reason"] == "CAP_ONLY_ACTIVE"
+        assert cap_snap["tracking_status"] == "CAP_ONLY_ACTIVE"
+    finally:
+        rt.close()

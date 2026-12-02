@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import logging
 import math
 import threading
 import time
@@ -11,6 +12,14 @@ from dataclasses import replace
 import numpy as np
 from .config import Config, normalize_tracking_anchor, normalize_tracking_mode
 from .pen_controller import PinchTrigger
+
+logger = logging.getLogger("airwrite.tracker")
+_HIGHRES_ANCHOR = time.monotonic() - time.perf_counter()
+
+
+def highres_monotonic() -> float:
+    """Sub-microsecond monotonic clock aligned to ``time.monotonic()`` epoch."""
+    return _HIGHRES_ANCHOR + time.perf_counter()
 
 
 _FINGER_CHAINS: dict[str, tuple[int, int, int, int]] = {
@@ -75,16 +84,16 @@ def compute_palm_frame(landmarks: np.ndarray, config: Config) -> tuple[np.ndarra
 
 
 def _is_tip_anatomically_dislocated(lm_xy: np.ndarray, finger: str, scale: float) -> bool:
-    """True when fingertip separates implausibly far from its MCP/PIP/DIP chain."""
+    """True only when fingertip detaches impossibly far from its MCP/PIP/DIP chain."""
     mcp, pip, dip, tip = _FINGER_CHAINS.get(finger, (5, 6, 7, 8))
     if scale <= np.finfo(float).eps:
         return True
-    if float(np.linalg.norm(lm_xy[tip] - lm_xy[pip])) / scale > 1.45:
+    if float(np.linalg.norm(lm_xy[tip] - lm_xy[pip])) / scale > 2.6:
         return True
-    if float(np.linalg.norm(lm_xy[tip] - lm_xy[mcp])) / scale > 2.15:
+    if float(np.linalg.norm(lm_xy[tip] - lm_xy[mcp])) / scale > 3.5:
         return True
-    if not np.allclose(lm_xy[dip], 0.0) and float(np.linalg.norm(lm_xy[dip] - lm_xy[pip])) <= 1.2 * scale:
-        if float(np.linalg.norm(lm_xy[tip] - lm_xy[dip])) / scale > 0.90:
+    if not np.allclose(lm_xy[dip], 0.0) and float(np.linalg.norm(lm_xy[dip] - lm_xy[pip])) <= 2.0 * scale:
+        if float(np.linalg.norm(lm_xy[tip] - lm_xy[dip])) / scale > 1.8:
             return True
     return False
 
@@ -224,14 +233,24 @@ class HandTracker:
 
     @staticmethod
     def _is_index_curled(hand: Detection, config: Config, tip: np.ndarray, lm: np.ndarray) -> bool:
+        palm_dir = lm[config.middle_mcp] - lm[config.wrist]
+        palm_len = float(np.linalg.norm(palm_dir))
+        if palm_len <= np.finfo(float).eps:
+            return False
+        # Active thumb-index pinch (within pinch hysteresis) flexes index toward thumb; never treat as curl.
+        if config.trigger_mode == "pinch" and "index" in getattr(config, "pinch_pair", ("thumb", "index")):
+            thumb_tip = lm[config.thumb_tip]
+            pinch_tol = float(getattr(config, "pinch_off", 0.38)) * 1.05
+            if float(np.linalg.norm(tip - thumb_tip)) <= pinch_tol * palm_len:
+                return False
+        # When 3D depth shows the fingertip pointing forward toward the camera, ignore 2D foreshortening.
         if hand.landmarks.shape[1] >= 3 and not np.allclose(hand.landmarks[:, 2], 0):
-            return bool(
-                np.linalg.norm(hand.landmarks[config.index_tip, :3] - hand.landmarks[config.wrist, :3])
-                <= np.linalg.norm(hand.landmarks[config.index_pip, :3] - hand.landmarks[config.wrist, :3])
-            )
+            z_tip = float(hand.landmarks[config.index_tip, 2])
+            z_pip = float(hand.landmarks[config.index_pip, 2])
+            if (z_tip - z_pip) < -0.015 * palm_len:
+                return False
         if np.linalg.norm(tip - lm[config.wrist]) <= np.linalg.norm(lm[config.index_pip] - lm[config.wrist]):
             tip_dir = tip - lm[config.index_pip]
-            palm_dir = lm[config.middle_mcp] - lm[config.wrist]
             return float(np.dot(tip_dir, palm_dir)) <= 0.0
         return False
 
@@ -319,7 +338,7 @@ class HandTracker:
             # Use inter-frame dt, not time since last successful lock: invalid samples
             # must not accumulate a growing identity-switch allowance.
             dt = (timestamp - previous) if previous is not None else 1 / c.reference_fps
-            if np.linalg.norm(center(hand) - self.centroid) > c.max_jump * dt * c.reference_fps:
+            if np.linalg.norm(center(hand) - self.centroid) > c.max_jump * max(1.0, dt * c.reference_fps):
                 if mode == "ANYONE_HAND":
                     # Emit one hard-break JUMP frame to terminate any active stroke cleanly (anti-bridge),
                     # then release lock so the next hand acquires immediately without a 500ms stall.
@@ -370,7 +389,10 @@ class HandTracker:
         tip = lm[selected]
         output_tip = tip if getattr(c, "track_selected_finger", False) else lm[c.index_tip]
         f_warn = check_index_middle_disambiguation(hand.landmarks, active_finger if getattr(c, "track_selected_finger", False) else c.pen_finger)
-        tip_oob = bool(np.any(tip < 0) or np.any(tip > 1) or np.any(output_tip < 0) or np.any(output_tip > 1))
+        tip_oob = bool(np.any(tip < -0.08) or np.any(tip > 1.08) or np.any(output_tip < -0.08) or np.any(output_tip > 1.08))
+        if not tip_oob:
+            tip = np.clip(tip, 0.0, 1.0)
+            output_tip = np.clip(output_tip, 0.0, 1.0)
         tip_curled = (selected == c.index_tip) and (not tip_oob) and self._is_index_curled(hand, c, tip, lm)
         chain_bad = has_rigid_palm and (not tip_oob) and _is_tip_anatomically_dislocated(lm, active_finger, scale)
 
@@ -435,40 +457,71 @@ class HandTracker:
 
 class LatestFrameCapture:
     """The worker owns VideoCapture; the one-slot mailbox drops older frames."""
-    def __init__(self, camera: int, clock=time.monotonic, capture_factory=None, fps=30.0,
+    def __init__(self, camera: int, clock=highres_monotonic, capture_factory=None, fps=30.0,
                  backend: str | None = None, frame_event: threading.Event | None = None,
                  width: int = 640, height: int = 480):
         self.preferred_backend = backend
         self.actual_backend = backend or ("CAP_DSHOW" if sys.platform == "win32" else "CAP_ANY")
+        self._custom_factory = capture_factory is not None
+        self._tried_backends: set[str] = set()
+        self._target_fps = fps
+        self._target_width = width
+        self._target_height = height
         if capture_factory is None:
             import cv2
-            def capture_factory(index):
-                if sys.platform == "win32" and self.preferred_backend:
+            def _apply_prop(cap_obj, prop_id, target_val, tol=1.0):
+                if target_val is None:
+                    return
+                if hasattr(cap_obj, "get"):
+                    try:
+                        cur = float(cap_obj.get(prop_id))
+                        if cur > 0 and abs(cur - float(target_val)) <= tol:
+                            return
+                    except Exception:
+                        pass
+                try:
+                    cap_obj.set(prop_id, target_val)
+                except Exception:
+                    pass
+
+            def capture_factory(index, backend_override=None):
+                req_backend = backend_override if backend_override is not None else self.preferred_backend
+                if sys.platform == "win32" and req_backend:
                     from core.camera_lifecycle import preferred_windows_backends
-                    candidates = preferred_windows_backends(self.preferred_backend)
+                    candidates = preferred_windows_backends(req_backend)
                 elif sys.platform == "win32":
                     candidates = [("CAP_DSHOW", cv2.CAP_DSHOW)]
                 else:
                     candidates = [("CAP_ANY", cv2.CAP_ANY)]
 
+                filtered = [(bn, bf) for bn, bf in candidates if bn not in self._tried_backends]
+                if not filtered:
+                    filtered = candidates
+
                 last_cap = None
-                for b_name, b_flag in candidates:
+                for b_name, b_flag in filtered:
                     cap = cv2.VideoCapture(index, b_flag)
                     last_cap = cap
+                    self.actual_backend = b_name
+                    is_open = (not hasattr(cap, "isOpened")) or cap.isOpened()
+                    if not is_open:
+                        logger.warning("Camera %s failed to open on backend %s", index, b_name)
+                        self._tried_backends.add(b_name)
+                        if b_name != filtered[-1][0]:
+                            try:
+                                cap.release()
+                            except Exception:
+                                pass
+                            continue
+                        return cap
                     try:
                         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     except Exception:
                         pass
-                    cap.set(cv2.CAP_PROP_FPS, fps)
-                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-                    self.actual_backend = b_name
-                    if not hasattr(cap, "isOpened") or cap.isOpened() or b_name == candidates[-1][0]:
-                        return cap
-                    try:
-                        cap.release()
-                    except Exception:
-                        pass
+                    _apply_prop(cap, cv2.CAP_PROP_FPS, fps, tol=2.0)
+                    _apply_prop(cap, cv2.CAP_PROP_FRAME_WIDTH, width, tol=1.0)
+                    _apply_prop(cap, cv2.CAP_PROP_FRAME_HEIGHT, height, tol=1.0)
+                    return cap
                 return last_cap
         self.camera, self.clock, self.factory = camera, clock, capture_factory
         self.frame_event = frame_event
@@ -489,17 +542,76 @@ class LatestFrameCapture:
         self.thread.start()
         return self
 
+    def _next_fallback_backend(self) -> str | None:
+        if self._custom_factory or sys.platform != "win32":
+            return None
+        from core.camera_lifecycle import preferred_windows_backends
+        for b_name, _ in preferred_windows_backends(self.preferred_backend):
+            if b_name not in self._tried_backends and b_name != self.actual_backend:
+                return b_name
+        return None
+
     def _run(self):
         cap = None
         try:
-            cap = self.factory(self.camera)
-            self._cap = cap
-            if not cap.isOpened():
-                self.error_code = getattr(cap, "error_code", None)
-                raise RuntimeError(f"Cannot open camera {self.camera}")
-            self.opened = True
+            import cv2
+            pending_first = None
+            while not self.stop_event.is_set():
+                cap = self.factory(self.camera)
+                self._cap = cap
+                if not cap.isOpened():
+                    self._tried_backends.add(self.actual_backend)
+                    fb = self._next_fallback_backend()
+                    if fb is not None:
+                        logger.warning("Retrying camera %s with fallback backend %s", self.camera, fb)
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        cap = None
+                        self._cap = None
+                        self.preferred_backend = fb
+                        continue
+                    self.error_code = getattr(cap, "error_code", None) or "CAMERA_NOT_FOUND"
+                    raise RuntimeError(f"Cannot open camera {self.camera}")
+                if self._custom_factory:
+                    break
+                # Verify an initial frame before locking backend; MSMF may open without frames.
+                first_ok, first_frame = False, None
+                for _ in range(2):
+                    if self.stop_event.is_set():
+                        break
+                    first_ok, first_frame = cap.read()
+                    if first_ok and first_frame is not None:
+                        break
+                if first_ok and first_frame is not None:
+                    pending_first = (self.clock(), first_frame)
+                    break
+                if self.stop_event.is_set():
+                    return
+                self._tried_backends.add(self.actual_backend)
+                fb = self._next_fallback_backend()
+                if fb is not None and not self.stop_event.is_set():
+                    logger.warning(
+                        "Camera %s opened on %s but delivered no initial frame; falling back to %s",
+                        self.camera,
+                        self.actual_backend,
+                        fb,
+                    )
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    cap = None
+                    self._cap = None
+                    self.preferred_backend = fb
+                    continue
+                self.error_code = "CAMERA_NO_FRAMES"
+                raise RuntimeError(f"Camera {self.camera} stopped delivering frames")
+
+            if cap is None or self.stop_event.is_set():
+                return
             try:
-                import cv2
                 w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
                 h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
                 f = cap.get(cv2.CAP_PROP_FPS)
@@ -508,7 +620,16 @@ class LatestFrameCapture:
                 if f and f > 0: self.actual_fps = float(f)
             except Exception:
                 pass
-            import cv2
+            if pending_first is not None:
+                captured0, raw0 = pending_first
+                if len(raw0.shape) >= 2:
+                    self.actual_height, self.actual_width = int(raw0.shape[0]), int(raw0.shape[1])
+                flipped0 = cv2.flip(raw0, 1)
+                with self.lock:
+                    self.latest = (captured0, flipped0)
+            self.opened = True
+            if pending_first is not None and self.frame_event is not None:
+                self.frame_event.set()
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if ok:
@@ -526,6 +647,7 @@ class LatestFrameCapture:
                 if self.frame_event is not None:
                     self.frame_event.set()
         except Exception as exc:
+            logger.exception("Capture worker failed for camera %s (%s)", self.camera, self.actual_backend)
             if not self.error_code:
                 self.error_code = getattr(exc, "code", None)
             self.error = str(exc)
@@ -694,7 +816,7 @@ class TrackingWorker:
                 height=int(getattr(self.config, "camera_height", 480)),
             ).start()
             tracker = HandTracker(self.config)
-            last = time.monotonic()
+            last = highres_monotonic()
             while not self.stop_event.is_set():
                 frame_wake.wait(timeout=0.05)
                 frame_wake.clear()
@@ -708,19 +830,21 @@ class TrackingWorker:
                 timestamp, frame = packet
                 with self.lock:
                     tracker.config = replace(self.config)
-                now = time.monotonic()
-                if (now - timestamp) * 1000 > tracker.config.stale_ms:
+                start_now = highres_monotonic()
+                if (start_now - timestamp) * 1000 > tracker.config.stale_ms:
+                    now = start_now
                     result = tracker.invalid(Reason.STALE, timestamp, now)
                 else:
                     detections = detector.detect(frame, timestamp)
-                    now = time.monotonic()
+                    now = highres_monotonic()
+                    infer_now = start_now if detections is not None else now
                     result = (tracker.invalid(Reason.STALE, timestamp, now) if detections is None
-                              else tracker.update(detections, timestamp, now))
+                              else tracker.update(detections, timestamp, infer_now))
                 self.publish(result, frame, 1 / max(now - last, 1e-9))
                 last = now
         except Exception as exc:
             self.error = str(exc)
-            self.publish(TrackResult(False, Reason.NO_HAND, None, 0, math.inf, time.monotonic()), None, 0)
+            self.publish(TrackResult(False, Reason.NO_HAND, None, 0, math.inf, highres_monotonic()), None, 0)
         finally:
             if capture is not None:
                 capture.close(self.config.capture_join_seconds)
