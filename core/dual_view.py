@@ -78,6 +78,7 @@ class RecognitionState:
     generation: int = 0
     user_edited: bool = False
     error_reason: Optional[str] = None
+    candidates: Tuple[Tuple[str, float], ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -89,11 +90,14 @@ class RecognitionState:
             "generation": self.generation,
             "user_edited": self.user_edited,
             "error_reason": self.error_reason,
+            "candidates": [[str(t), float(c)] for t, c in (self.candidates or ())],
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> RecognitionState:
         status_val = data.get("status", RecognitionStatus.PENDING.value)
+        raw_cands = data.get("candidates") or ()
+        parsed_cands = tuple((str(c[0]), float(c[1])) for c in raw_cands if isinstance(c, (list, tuple)) and len(c) >= 2)
         return cls(
             word_id=int(data["word_id"]),
             status=RecognitionStatus(status_val) if isinstance(status_val, str) else status_val,
@@ -103,6 +107,7 @@ class RecognitionState:
             generation=int(data.get("generation", 0)),
             user_edited=bool(data.get("user_edited", False)),
             error_reason=data.get("error_reason"),
+            candidates=parsed_cands,
         )
 
 
@@ -285,9 +290,11 @@ class RecognizerRegistry:
     Placeholder providers that always fail are never registered.
     """
 
-    def __init__(self):
+    def __init__(self, include_local_fallback: bool = False, personal_store_path: Optional[Any] = None):
         self._providers: Dict[str, RecognizerProvider] = {}
         self._unavailable_reason: str = "No recognizer providers available"
+        self._include_local_fallback = bool(include_local_fallback)
+        self._personal_store_path = personal_store_path
         self._discover()
 
     def _discover(self):
@@ -297,6 +304,16 @@ class RecognizerRegistry:
             self._providers[win_ink.name] = win_ink
         else:
             self._unavailable_reason = reason
+
+        if self._include_local_fallback:
+            from core.local_recognizer import HybridHandwritingRecognizer
+
+            hybrid = HybridHandwritingRecognizer(personal_store_path=self._personal_store_path)
+            h_avail, h_reason = hybrid.available()
+            if h_avail:
+                self._providers[hybrid.name] = hybrid
+            elif not self._providers:
+                self._unavailable_reason = h_reason
 
     @property
     def providers(self) -> Dict[str, RecognizerProvider]:
@@ -308,7 +325,11 @@ class RecognizerRegistry:
     def get_default(self) -> Tuple[Optional[RecognizerProvider], str]:
         if self._providers:
             first = next(iter(self._providers.values()))
-            return first, "OK"
+            try:
+                _, reason = first.available()
+            except Exception:
+                reason = "OK"
+            return first, (reason or "OK")
         return None, self._unavailable_reason
 
 
@@ -488,11 +509,11 @@ class RecognitionScheduler:
         state.status = result.status
         state.provider = result.provider
         state.error_reason = result.error_reason
+        state.candidates = tuple((str(t), float(c)) for t, c in (result.candidates or ())[:3])
 
-        if result.status == RecognitionStatus.OK and result.candidates:
-            # Handle single or multiple words/candidates
+        if result.status in (RecognitionStatus.OK, RecognitionStatus.LOW_CONFIDENCE) and result.candidates:
+            # Store best candidate even on LOW_CONFIDENCE so UI can show top guess/candidates while keeping ink
             best_text, best_conf = result.candidates[0]
-            # If candidate text has multiple words or parts, merge cleanly
             state.text = best_text
             state.confidence = best_conf
         elif result.status == RecognitionStatus.OK:

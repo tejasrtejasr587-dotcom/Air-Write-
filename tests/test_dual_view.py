@@ -575,3 +575,206 @@ def test_text_edit_undo_revert_view_mode_unchanged():
     assert c.recognition_states[0].text == "edited"
     assert c.recognition_states[0].user_edited is True
     assert c.view_mode == ViewMode.FONT  # View mode STILL unchanged!
+
+
+# 16. Clean word bitmap renderer: black-on-white, zero chrome/cursors, preserves delayed dot.
+def test_render_word_bitmap_clean_and_preserves_delayed_dot():
+    from core.line_aligner import Mark
+    from core.local_recognizer import render_word_bitmap
+
+    stem = Mark(0, tuple((140.0, y) for y in np.linspace(230.0, 290.0, 10)), 0, False, False, 1.0)
+    dot = Mark(1, ((140.0, 206.0),), 0, True, True, 1.4)
+    geom = WordGeometry(0, (0, 1), (138.0, 206.0, 142.0, 290.0), 290.0, 56.0, 8.0, 1)
+
+    bmp = render_word_bitmap(geom, [stem, dot], pad_px=12, target_height=64)
+    assert bmp.dtype == np.uint8 and bmp.ndim == 2
+    assert bmp.min() < 40 and bmp.max() == 255
+    # Pure white border padding (zero guide lines / cursors)
+    assert np.all(bmp[:4, :] == 255)
+    assert np.all(bmp[-4:, :] == 255)
+    assert np.all(bmp[:, :4] == 255)
+    assert np.all(bmp[:, -4:] == 255)
+    # Upper dot region must contain dark ink separated by white space above the stem
+    top_ink = int((bmp[8:18, :] < 180).sum())
+    gap_ink = int((bmp[20:26, :] < 180).sum())
+    stem_ink = int((bmp[32:78, :] < 180).sum())
+    assert top_ink >= 4
+    assert gap_ink == 0
+    assert stem_ink >= 15
+
+
+# 17. Hybrid offline + optional TrOCR adapter returns calibrated Top-3 and honest status.
+def test_hybrid_local_recognizer_returns_calibrated_top3_and_honest_trocr_status(tmp_path):
+    from core.line_aligner import Mark
+    from core.local_recognizer import (
+        HybridHandwritingRecognizer,
+        TrOCRAdapter,
+        _build_prototype_specs,
+    )
+
+    # Without cached TrOCR weights, adapter explicitly reports "TrOCR not downloaded"
+    adapter = TrOCRAdapter(model_id="nonexistent/model-not-downloaded")
+    avail_t, reason_t = adapter.available()
+    assert avail_t is False
+    assert "not downloaded" in reason_t.lower()
+
+    registry = RecognizerRegistry(include_local_fallback=True, personal_store_path=tmp_path / "hw.json")
+    default_prov, _ = registry.get_default()
+    assert default_prov is not None
+    local_prov = registry.providers.get("hybrid_trocr") or registry.providers.get("local_offline")
+    assert local_prov is not None
+    avail_l, reason_l = local_prov.available()
+    assert avail_l is True
+    assert "local offline" in reason_l.lower()
+
+    specs = _build_prototype_specs()
+    hi_marks = []
+    mid = 0
+    for off, ch in ((120.0, "h"), (188.0, "i")):
+        for k, st in enumerate(specs[ch][0]):
+            is_dot = k == 1 and ch == "i"
+            hi_marks.append(Mark(mid, tuple((x * 56.0 + off, y * 56.0 + 220.0) for x, y in st), 0, is_dot, is_dot, 1.0 + 0.1 * mid))
+            mid += 1
+    geom = WordGeometry(0, tuple(m.id for m in hi_marks), (120.0, 220.0, 240.0, 276.0), 276.0, 56.0, 120.0, 0)
+    res = local_prov.recognize(geom, hi_marks)
+    assert res.status == RecognitionStatus.OK
+    assert 1 <= len(res.candidates) <= 3
+    assert res.candidates[0][0].lower() == "hi"
+    for txt, conf in res.candidates:
+        assert isinstance(txt, str) and len(txt) > 0
+        assert 0.0 <= conf <= 1.0
+
+    # Optional Tier-2 TrOCR integration merges cleanly when adapter reports available
+    class FakeTrOCR:
+        def available(self):
+            return True, "TrOCR cached"
+
+        def recognize_bitmap(self, bitmap):
+            assert bitmap.ndim == 2
+            return [("hi", 0.94), ("his", 0.72)]
+
+    hyb_trocr = HybridHandwritingRecognizer(tmp_path / "hw.json", trocr_adapter=FakeTrOCR())
+    assert hyb_trocr.available()[1].startswith("TrOCR")
+    res2 = hyb_trocr.recognize(geom, hi_marks)
+    assert res2.status == RecognitionStatus.OK
+    assert res2.candidates[0][0] == "hi"
+    assert res2.candidates[0][1] >= 0.85
+
+
+# 18. Confirm & Learn persists personal templates and boosts subsequent recognition.
+def test_confirm_and_learn_persists_personal_store_and_boosts_repeat_recognition(tmp_path):
+    from pathlib import Path
+    from airwrite.web import WebRuntime
+    from core.local_recognizer import HybridHandwritingRecognizer, PersonalHandwritingStore
+    from core.profile_storage import ProfileLibrary
+
+    lib = ProfileLibrary(tmp_path / "profs")
+    entry = lib.create("LearnUser")
+    lib.select(entry["id"])
+
+    runtime = WebRuntime(
+        Config(dataset_data_root=str(tmp_path / "ds")),
+        profile_library=lib,
+        capture_factory=lambda _i: None,
+        dataset_root=tmp_path / "ds",
+    )
+    try:
+        # Draw a distinctive custom 2-stroke monogram onto the canvas and finalize word 0
+        c = runtime.session.canvas
+        c.start()
+        for pt in ((140.0, 260.0), (165.0, 210.0), (190.0, 260.0)):
+            c.append(pt)
+        c.end()
+        c.start()
+        for pt in ((150.0, 238.0), (195.0, 238.0)):
+            c.append(pt)
+        c.end()
+        c.complete_word()
+        wid = c.strokes[0].word_id
+        geom = c.word_geometries[wid]
+        marks = [m for m in c.strokes if m.word_id == wid]
+
+        # Confirm & Learn custom label "AX"
+        runtime.command({"action": "edit_word_text", "client": "c1", "word_id": wid, "text": "AX"})
+        store_path = Path(lib.folder(entry["id"])) / "personal_handwriting.json"
+        assert store_path.is_file()
+        loaded = PersonalHandwritingStore.load(store_path)
+        assert loaded.word_freq.get("AX", 0) >= 1
+
+        # Fresh recognizer loading the same user store recognizes slightly shifted repeat strongly as "AX"
+        shifted_marks = [
+            type(m)(
+                m.id,
+                tuple((x + 6.0, y - 3.0) for x, y in m.raw_points),
+                m.word_id,
+                m.accent,
+                m.is_dot,
+                m.ended,
+            )
+            for m in marks
+        ]
+        rec_after = HybridHandwritingRecognizer(store_path)
+        res = rec_after.recognize(geom, shifted_marks)
+        assert res.status == RecognitionStatus.OK
+        assert res.candidates[0][0] == "AX"
+        assert res.candidates[0][1] >= 0.85
+    finally:
+        runtime.close()
+
+
+# 19. Mid-word pause does not prematurely recognize, and late dot bumps generation to drop stale result.
+def test_midword_pause_and_late_dot_bump_generation_drop_stale_result():
+    from core.local_recognizer import HybridHandwritingRecognizer, _build_prototype_specs
+
+    clock = Clock(0.0)
+    specs = _build_prototype_specs()
+    rec = HybridHandwritingRecognizer()
+    delivered = {}
+
+    def on_result(wid, st):
+        delivered[wid] = (st.text, st.generation, st.candidates)
+
+    scheduler = RecognitionScheduler(rec, on_result=on_result, clock=clock)
+    try:
+        c = VectorCanvas(Config(), clock)
+        c.scheduler = scheduler
+        # Draw 'i' stem first and finalize temporarily
+        for x, y in specs["i"][0][0]:
+            if c.active is None:
+                c.start()
+            c.append((x * 60.0 + 160.0, y * 60.0 + 220.0))
+        c.end()
+        c.complete_word()
+        scheduler.tick()
+        # Before late-attach window closes, pausing mid-word must NOT trigger recognition yet
+        clock.t += LATE_ATTACH_WINDOW * 0.5
+        scheduler.tick()
+        assert 0 not in delivered
+
+        # Late dot attached within window bumps generation -> inject stale gen 0 result must be ignored
+        c.start()
+        for x, y in specs["i"][0][1]:
+            c.append((x * 60.0 + 160.0, y * 60.0 + 220.0))
+        c.end()
+        c.complete_word()
+        gen_now = c.recognition_states[0].generation
+        assert gen_now >= 1
+        scheduler._handle_result(
+            0,
+            0,
+            c.word_geometries[0].geometry_version,
+            RecognitionResult(status=RecognitionStatus.OK, candidates=(("l", 0.9),), provider="stale"),
+        )
+        assert 0 not in delivered
+
+        # Window closes -> worker runs cleanly on background thread and delivers top candidates with 'i'
+        clock.t += LATE_ATTACH_WINDOW + 0.1
+        scheduler.tick()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and 0 not in delivered:
+            time.sleep(0.01)
+        assert 0 in delivered
+        assert delivered[0][1] == gen_now
+        assert len(delivered[0][2]) >= 1
+    finally:
+        scheduler.close()

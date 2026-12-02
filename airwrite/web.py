@@ -219,9 +219,17 @@ class WebRuntime:
         self.camera_selector: dict | None = self._initial_selector_from_config(config)
         self.camera_error: dict | None = None
 
-        self.registry = RecognizerRegistry()
+        self.registry = RecognizerRegistry(include_local_fallback=True)
         default_provider, reason = self.registry.get_default()
-        self.provider = default_provider
+        provs = self.registry.providers
+        self.local_recognizer = provs.get("hybrid_trocr") or provs.get("local_offline")
+        if default_provider is not None and self.local_recognizer is not None and default_provider is not self.local_recognizer:
+            from core.local_recognizer import AdaptiveWebRecognizer
+
+            self.provider = AdaptiveWebRecognizer(default_provider, self.local_recognizer)
+            _, reason = self.provider.available()
+        else:
+            self.provider = default_provider
         self.provider_unavailable_reason = reason
         if self.provider is not None:
             try:
@@ -987,6 +995,17 @@ class WebRuntime:
             restored.config = config
             new_session.canvas = restored
         new_session.canvas.scheduler = self.scheduler
+        store_path = folder / "personal_handwriting.json"
+        if self.local_recognizer is not None and hasattr(self.local_recognizer, "set_personal_store_path"):
+            self.local_recognizer.set_personal_store_path(store_path)
+        if self.provider is not None and self.provider is not self.local_recognizer and hasattr(self.provider, "set_personal_store_path"):
+            self.provider.set_personal_store_path(store_path)
+        if self.provider is not None:
+            try:
+                self.provider_available_cached = tuple(self.provider.available())
+                self.provider_unavailable_reason = self.provider_available_cached[1]
+            except Exception:
+                pass
         self.config, self.session, self.tracker = config, new_session, HandTracker(config)
         self.practice, self.profile_settings = practice, stored
         self.tuning_report = {}
@@ -2011,7 +2030,16 @@ class WebRuntime:
             elif action == 'edit_word_text':
                 if self.free_session is not None:
                     raise ValueError('Exit practice before editing word text.')
-                session.canvas.edit_word_text(int(payload['word_id']), str(payload.get('text', '')))
+                wid = int(payload['word_id'])
+                confirmed = str(payload.get('text', '')).strip()
+                session.canvas.edit_word_text(wid, confirmed)
+                learn_prov = self.local_recognizer if hasattr(self.local_recognizer, 'confirm_and_learn') else self.provider
+                if confirmed and learn_prov is not None and hasattr(learn_prov, 'confirm_and_learn'):
+                    word_marks = [m for m in session.canvas.strokes if m.word_id == wid]
+                    geom = session.canvas.word_geometries.get(wid)
+                    if word_marks:
+                        learn_prov.confirm_and_learn(confirmed, geom, word_marks)
+                    self.message = f"Confirmed '{confirmed}' and learned handwriting pattern."
             elif action == 'typography_settings':
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing typography settings.')

@@ -83,7 +83,14 @@ _RAW_CAP_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 CAP_COLOR_PRESETS: dict[str, dict[str, Any]] = {
-    k: {"status": "ok", **v} for k, v in _RAW_CAP_PRESETS.items()
+    k: {
+        "status": "ok",
+        "min_area_px": 25,
+        "max_area_px": 12000,
+        "min_solidity": 0.45,
+        **v,
+    }
+    for k, v in _RAW_CAP_PRESETS.items()
 }
 
 
@@ -120,6 +127,9 @@ class CapColorProfile:
     preset_id: str | None = None
     strategy: str = "CAP_HYBRID"
     conf_threshold: float = 0.55
+    min_area_px: int = 25
+    max_area_px: int = 12000
+    min_solidity: float = 0.45
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -136,6 +146,9 @@ class CapColorProfile:
             preset_id=data.get("preset_id"),
             strategy=normalize_cap_strategy(data.get("strategy", "CAP_HYBRID")),
             conf_threshold=float(data.get("conf_threshold", 0.55)),
+            min_area_px=int(data.get("min_area_px", 25)),
+            max_area_px=int(data.get("max_area_px", 12000)),
+            min_solidity=float(data.get("min_solidity", 0.45)),
         )
 
 
@@ -215,11 +228,14 @@ def calibrate_cap_color_patch(
         "lab_center": [round(x, 2) for x in lab_med],
         "hsv_tol": [
             round(max(12.0, min(30.0, 3.0 * h_mad + 12.0)), 2),
-            round(max(45.0, min(110.0, 3.0 * s_mad + 45.0)), 2),
-            round(max(55.0, min(120.0, 3.0 * v_mad + 55.0)), 2),
+            round(max(95.0, min(140.0, 3.0 * s_mad + 95.0)), 2),
+            round(max(115.0, min(160.0, 3.0 * v_mad + 115.0)), 2),
         ],
-        "lab_tol": round(max(22.0, min(55.0, 3.0 * ab_mad + 22.0)), 2),
+        "lab_tol": round(max(48.0, min(68.0, 3.0 * ab_mad + 48.0)), 2),
         "hex_preview": f"#{bgr_med[2]:02x}{bgr_med[1]:02x}{bgr_med[0]:02x}",
+        "min_area_px": 25,
+        "max_area_px": 12000,
+        "min_solidity": 0.45,
     }
 
 
@@ -229,6 +245,8 @@ def _find_best_cap_component(
     *,
     apply_morphology: bool = True,
     min_area: int = 6,
+    max_area: int = 12000,
+    min_solidity: float = 0.0,
     anchor_local: tuple[float, float] | None = None,
 ) -> tuple[tuple[float, float] | None, float]:
     """Segment colored cap inside BGR patch; return ((local_x, local_y), conf)."""
@@ -274,17 +292,29 @@ def _find_best_cap_component(
 
     for idx in range(1, num_labels):
         area = int(stats[idx, cv2.CC_STAT_AREA])
-        if area < min_area:
+        if area < min_area or area > max_area:
             continue
         bw = max(1, int(stats[idx, cv2.CC_STAT_WIDTH]))
         bh = max(1, int(stats[idx, cv2.CC_STAT_HEIGHT]))
         aspect = max(bw / bh, bh / bw)
         if aspect > 4.5:
             continue
+        comp_mask = labels == idx
+        if min_solidity > 0.0 and area >= 16:
+            contours, _ = cv2.findContours(comp_mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if contours:
+                main_c = max(contours, key=cv2.contourArea)
+                c_area = float(cv2.contourArea(main_c))
+                h_area = float(cv2.contourArea(cv2.convexHull(main_c)))
+                if h_area > 4.0 and (c_area / h_area) < min_solidity:
+                    continue
         fill_ratio = float(area / (bw * bh))
         area_ratio = float(area / patch_area)
-        mean_ab = float(np.mean(ab_dist[labels == idx]))
-        color_score = max(0.0, 1.0 - mean_ab / max(lab_tol, 1e-6))
+        mean_ab = float(np.mean(ab_dist[comp_mask]))
+        mean_h_diff = float(np.mean(circular_hue_diff(hsv[:, :, 0][comp_mask], hc)))
+        ab_score = max(0.0, 1.0 - mean_ab / max(lab_tol, 1e-6))
+        hue_score = max(0.0, 1.0 - mean_h_diff / max(ht, 1e-6))
+        color_score = 0.55 * hue_score + 0.45 * ab_score
         size_score = min(1.0, area_ratio / 0.06) if patch_area <= 16000 else min(1.0, area / 120.0)
         conf = max(0.0, min(1.0, 0.55 * color_score + 0.30 * size_score + 0.15 * fill_ratio))
 
@@ -327,7 +357,14 @@ def detect_colored_cap_roi(
     roi_box = [x0 / max(1, w_img), y0 / max(1, h_img), x1 / max(1, w_img), y1 / max(1, h_img)]
 
     patch = bgr_frame[y0:y1, x0:x1]
-    best_xy, conf = _find_best_cap_component(patch, target_color, apply_morphology=False, min_area=6)
+    best_xy, conf = _find_best_cap_component(
+        patch,
+        target_color,
+        apply_morphology=False,
+        min_area=6,
+        max_area=int(target_color.get("max_area_px", 12000)),
+        min_solidity=float(target_color.get("min_solidity", 0.45)),
+    )
     if best_xy is None:
         return None, 0.0, roi_box
     gx = (x0 + best_xy[0]) / max(1.0, float(w_img - 1))
@@ -451,6 +488,10 @@ class CapTracker:
         roi_box: list[float] | None = None
 
         # Fast path: local ROI around previous cap location on Core i3 CPU
+        cfg_min_area = max(6, int(target_color.get("min_area_px", 25)))
+        cfg_max_area = max(cfg_min_area, int(target_color.get("max_area_px", 12000)))
+        cfg_min_solidity = float(target_color.get("min_solidity", 0.45))
+        roi_min_area = cfg_min_area if min(w_img, h_img) >= 200 else min(cfg_min_area, 12)
         if self.prev_xy is not None:
             side = max(84, min(180, int(round(0.24 * max(w_img, h_img)))))
             half = side // 2
@@ -463,7 +504,9 @@ class CapTracker:
                 patch,
                 target_color,
                 apply_morphology=True,
-                min_area=6,
+                min_area=roi_min_area,
+                max_area=cfg_max_area,
+                min_solidity=cfg_min_solidity,
                 anchor_local=(cx - x0, cy - y0),
             )
             if local_xy is not None and local_conf >= conf_threshold:
@@ -479,11 +522,15 @@ class CapTracker:
             scan = cv2.resize(bgr_frame, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr_frame
             sh, sw = scan.shape[:2]
             anchor = (self.prev_xy[0] * (sw - 1), self.prev_xy[1] * (sh - 1)) if self.prev_xy is not None else None
+            scan_min_area = max(6, int(round(roi_min_area * (scale ** 2))))
+            scan_max_area = max(scan_min_area, int(round(cfg_max_area * (scale ** 2))))
             scan_xy, scan_conf = _find_best_cap_component(
                 scan,
                 target_color,
                 apply_morphology=True,
-                min_area=4 if scale < 1.0 else 6,
+                min_area=scan_min_area,
+                max_area=scan_max_area,
+                min_solidity=cfg_min_solidity,
                 anchor_local=anchor,
             )
             if scan_xy is not None and scan_conf >= conf_threshold:

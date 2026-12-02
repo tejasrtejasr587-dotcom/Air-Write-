@@ -68,3 +68,51 @@ def test_snap_pad_timeout_and_overflow_fit():
         right=p[:,0].max(); assert p[:,1].max()<160 and right<=c.config.canvas_width-LEFT_MARGIN+.001
     stroke(c,[(200,400)]); c.clock.t+=.84; c.tick(); assert c.strokes[-1].id not in c.packed
     c.clock.t+=.02; c.tick(); assert c.strokes[-1].id in c.packed
+
+
+def test_bounded_deslant_straightens_italic_strokes_without_baseline_drift():
+    from core.line_aligner import Mark, deslant, pack
+
+    # Multi-character word with consistent 14-degree forward slant and flat baseline
+    slant = np.tan(np.deg2rad(14.0))
+    marks = []
+    for k in range(5):
+        bx = 120.0 + k * 28.0
+        down = [(bx + (280.0 - y) * slant, y) for y in np.linspace(224.0, 280.0, 10)]
+        floor = [(bx + dx, 280.0) for dx in np.linspace(0.0, 18.0, 5)]
+        marks.append(Mark(k, tuple(down + floor), 0, False, False, 1.0 + k * 0.1))
+
+    shear = deslant(marks, max_deg=18.0)
+    assert shear[1, 0] > 0.18
+
+    packed, zoom = pack(marks, width=1280)
+    assert zoom == pytest.approx(1.0, abs=1e-6)
+    for k in range(5):
+        aligned, _ = packed[k]
+        # Top-to-bottom stem segment (first 10 points) becomes nearly upright (orig horizontal skew ~14px -> < 1.5px)
+        stem_x = aligned[:10, 0]
+        assert np.ptp(stem_x) < 1.5
+        # Flat baseline floor preserved cleanly
+        floor_y = aligned[-5:, 1]
+        assert np.ptp(floor_y) < 1.5
+
+
+def test_pack_is_idempotent_on_already_aligned_strokes():
+    from core.line_aligner import Mark, deslant, pack
+
+    slant = np.tan(np.deg2rad(12.0))
+    marks = []
+    for k in range(5):
+        bx = 120.0 + k * 26.0
+        down = [(bx + (270.0 - y) * slant, y) for y in np.linspace(214.0, 270.0, 10)]
+        floor = [(bx + dx, 270.0) for dx in np.linspace(0.0, 16.0, 5)]
+        marks.append(Mark(k, tuple(down + floor), 0, False, False, 1.0 + k * 0.1))
+
+    first, _ = pack(marks, width=1280)
+    second_input = [Mark(m.id, tuple(map(tuple, first[m.id][0])), m.word_id, m.accent, m.is_dot, m.ended) for m in marks]
+    # Second pass must apply ZERO additional deslant shear and preserve geometry
+    assert np.allclose(deslant(second_input), np.eye(2), atol=1e-6)
+    second, _ = pack(second_input, width=1280)
+    for m in marks:
+        assert np.allclose(second[m.id][0], first[m.id][0], atol=2.0)
+
