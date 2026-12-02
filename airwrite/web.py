@@ -202,6 +202,7 @@ class WebRuntime:
         self.tip_xy = None
         self.active_capture = None
         self.epoch = 0
+        self._infer_gen = 0
         self.trail: list[tuple[float, float]] = []
         self.cap_tracker = CapTracker()
         self.cap_color_target: dict | None = (
@@ -794,6 +795,22 @@ class WebRuntime:
             "source": "mediapipe",
             "roi_box": None,
         }
+        self.cap_tracker.reset()
+
+    def _monotonic_packet_ts_locked(self, timestamp: float, now: float) -> float:
+        """Advance identical-tick capture timestamps minimally so sequential frames never fail <= checks."""
+        prev_ts = self.raw_timestamp if self.raw_timestamp is not None else self.last_frame
+        if prev_ts is not None and timestamp <= prev_ts:
+            if (prev_ts - timestamp) < 0.025 and (now - timestamp) <= 0.050:
+                return prev_ts + 1e-4
+        return timestamp
+
+    @staticmethod
+    def _infer_now(timestamp: float, now: float) -> float:
+        """Ensure sub-tick nudged timestamps are never treated as future frames."""
+        if now < timestamp and (timestamp - now) <= 0.025:
+            return timestamp
+        return now
 
     def _tracking_capability_status_locked(self, cfg: Config | None = None) -> tuple[str, str | None]:
         c = cfg or self.config
@@ -1198,6 +1215,7 @@ class WebRuntime:
         self._toggle_space_held = False
         self.trail.clear()
         self.session.filter.reset()
+        self._infer_gen += 1
         if any(k in cfg_updates for k in ("tracking_mode", "preferred_handedness", "cap_mode", "cap_assist_strategy", "cap_color_preset", "pen_finger")):
             self.tracker.reset_lock()
             self.cap_tracker.reset()
@@ -1768,6 +1786,8 @@ class WebRuntime:
             model_path = self.config.model
             det_obj = self._browser_detector
             prev_frame_ts = self.last_frame
+            t_frame = self._monotonic_packet_ts_locked(t_frame, now)
+            infer_now = self._infer_now(t_frame, now)
 
         t0_inf = self.clock()
         cap_track_res = cap_info_res = None
@@ -1776,7 +1796,7 @@ class WebRuntime:
             cap_track_res, cap_info_res = self.cap_tracker.update_cap_only(
                 frame,
                 t_frame,
-                now,
+                infer_now,
                 cap_target,
                 conf_threshold=cap_conf_thresh,
                 stale_ms=stale_ms_val,
@@ -1822,13 +1842,14 @@ class WebRuntime:
             self._last_infer_done_t = now_done
             self._last_raw_consumed_seq = self.raw_seq
             self.camera_lifecycle.mark_live(backend="BROWSER_WEBCAM")
+            done_infer_now = self._infer_now(t_frame, now_done)
             if is_cap_only and cap_track_res is not None:
                 track = cap_track_res
             else:
                 track = (
-                    self.tracker.invalid(Reason.STALE, t_frame, now_done)
+                    self.tracker.invalid(Reason.STALE, t_frame, done_infer_now)
                     if detections is None
-                    else self.tracker.update(detections, t_frame, now_done)
+                    else self.tracker.update(detections, t_frame, done_infer_now)
                 )
             self.reason = track.reason
             if self.session.pen.state == State.PAUSED and not self.calibrating:
@@ -2213,16 +2234,23 @@ class WebRuntime:
             elif action == "space":
                 if not isinstance(payload.get("held"), bool):
                     raise ValueError("held must be true or false")
+                prev_eff = self._toggle_space_held if c.trigger_mode == "toggle_space" else self.space_held
                 self.space_held = payload["held"]
-                if c.trigger_mode == "toggle_space":
-                    if self.space_held:
-                        self._toggle_space_held = not self._toggle_space_held
-                    if not self._toggle_space_held and session.pen.state == State.WRITING:
+                if c.trigger_mode == "toggle_space" and self.space_held:
+                    self._toggle_space_held = not self._toggle_space_held
+                eff_space = self._toggle_space_held if c.trigger_mode == "toggle_space" else self.space_held
+                if not eff_space:
+                    if session.pen.state == State.WRITING:
                         session.apply(session.pen.update(True, False))
                         self._interrupt_practice("pen_up")
-                elif not self.space_held and c.trigger_mode == "space" and session.pen.state == State.WRITING:
-                    session.apply(session.pen.update(True, False))
-                    self._interrupt_practice("pen_up")
+                    elif session.pen.state != State.PAUSED:
+                        session.pen.previous_trigger = False
+                        session.pen.require_fresh_trigger = False
+                elif not prev_eff and c.trigger_mode in ("space", "toggle_space") and session.pen.state == State.HOVER:
+                    # An explicit unheld->held space press is a fresh trigger even if resume
+                    # happened without an intervening frame while space_held was False.
+                    session.pen.previous_trigger = False
+                    session.pen.require_fresh_trigger = False
             elif action == "pause":
                 if self.calibrating:
                     if self.calibration.state in (CalState.RUNNING, CalState.STARTING_CAMERA, CalState.WAITING_FIRST_FRAME):
@@ -2268,6 +2296,14 @@ class WebRuntime:
                         self.collect.complete_rest()
                     session.resume()
                     self.message = "Release the trigger, then apply it to write."
+                    self._infer_gen += 1
+                    self.last_frame = None
+                    now_r = self.clock()
+                    with self.raw_lock:
+                        if self.raw_timestamp is not None and (now_r - self.raw_timestamp) * 1000 > self.config.stale_ms:
+                            self.raw_frame = self.raw_timestamp = None
+                    self.capture_wake.set()
+                    self.inference_wake.set()
             elif action in ("settings", "studio_settings"):
                 snap = self._apply_customization_locked(payload)
                 if self.calibrating:
@@ -2971,6 +3007,7 @@ class WebRuntime:
                 with self.lock:
                     if not self.enabled or self.epoch != epoch:
                         continue
+                    timestamp = self._monotonic_packet_ts_locked(timestamp, now)
                     with self.raw_lock:
                         if self.raw_frame is not None and self.raw_seq > self._last_raw_consumed_seq:
                             self.dropped_frames += 1
@@ -3024,6 +3061,7 @@ class WebRuntime:
                 with self.lock:
                     enabled = self.enabled
                     epoch = self.epoch
+                    infer_gen = self._infer_gen
                     calibrating = self.calibrating
                     start_mode = getattr(self, "_start_mode", "start")
                     model_path = self.config.model
@@ -3105,7 +3143,7 @@ class WebRuntime:
                 cap_info_res = None
                 detections = None
                 if is_cap_only:
-                    now_cap = self.clock()
+                    now_cap = self._infer_now(timestamp, self.clock())
                     if stale:
                         cap_track_res, cap_info_res = self.cap_tracker._invalid(
                             Reason.STALE, timestamp, now_cap, lock_rel_val, source="none"
@@ -3133,9 +3171,10 @@ class WebRuntime:
                 inference_done = self.clock()
                 brightness = self._last_brightness
                 with self.lock:
-                    if not self.enabled or self.epoch != epoch:
+                    if not self.enabled or self.epoch != epoch or self._infer_gen != infer_gen:
                         continue
                     now = self.clock()
+                    infer_now = self._infer_now(timestamp, now)
                     self._last_raw_consumed_seq = seq
                     if stale:
                         self.dropped_frames += 1
@@ -3150,11 +3189,11 @@ class WebRuntime:
                             track = cap_track_res
                         else:
                             track, cap_info_res = self.cap_tracker._invalid(
-                                Reason.STALE, timestamp, now, lock_rel_val, source="none"
+                                Reason.STALE, timestamp, infer_now, lock_rel_val, source="none"
                             )
                     else:
-                        track = (self.tracker.invalid(Reason.STALE, timestamp, now) if detections is None
-                                 else self.tracker.update(detections, timestamp, now))
+                        track = (self.tracker.invalid(Reason.STALE, timestamp, infer_now) if detections is None
+                                 else self.tracker.update(detections, timestamp, infer_now))
                     self.reason = track.reason
                     if self.calibrating:
                         self.calibration.on_track(track, brightness=brightness)
