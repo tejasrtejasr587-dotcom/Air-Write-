@@ -169,6 +169,7 @@ class WebRuntime:
         self.tracker_error: dict | None = None
         self.message = "Start your camera, then release and apply the drawing trigger."
         self.error = None
+        self._transient_infer_error: bool = False
         self.last_capture_fingerprint: dict | None = None
         self._open_holder = None
         self._open_epoch = -1
@@ -788,6 +789,7 @@ class WebRuntime:
         self.last_finger_overlay = None
         self.last_finger_warning = None
         self.last_pinch_ratio = None
+        self._transient_infer_error = False
         self.capture_fps = self.tracking_fps = 0.0
         self._last_infer_done_t = None
         self.last_cap_info = {
@@ -1633,6 +1635,39 @@ class WebRuntime:
             else:
                 self.session.pause()
 
+    @staticmethod
+    def _finite_xy_pair(point) -> tuple[float, float] | None:
+        if point is None or isinstance(point, (str, bytes)):
+            return None
+        try:
+            if len(point) < 2:
+                return None
+            px, py = float(point[0]), float(point[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return None
+        return (px, py)
+
+    def _safe_map_reach_locked(self, point, *, palm_scale: float | None = None) -> tuple[float, float] | None:
+        xy = self._finite_xy_pair(point)
+        if xy is None:
+            return None
+        ps = None
+        if palm_scale is not None:
+            try:
+                cand_ps = float(palm_scale)
+                if math.isfinite(cand_ps):
+                    ps = cand_ps
+            except (TypeError, ValueError):
+                ps = None
+        try:
+            mapped = map_reach(xy, self.config, palm_scale=ps)
+        except Exception as exc:
+            logger.warning("Reach mapping failed for point=%r: %s", xy, exc)
+            return self.session.cursor
+        return self._finite_xy_pair(mapped) or self.session.cursor
+
     def _observe_track(self, track, frame_age_ms=0.0, raw_frame=None, precomputed_cap=None):
         mode = normalize_tracking_mode(getattr(self.config, "tracking_mode", "LOCKED_HAND"))
         strategy = normalize_cap_strategy(getattr(self.config, "cap_assist_strategy", "CAP_HYBRID"))
@@ -1642,23 +1677,36 @@ class WebRuntime:
         style = self._style_from_config_locked()
         active_finger = self.config.pen_finger
         active_tip_idx = self.config.fingers.get(active_finger, self.config.index_tip)
+        lm_ok = bool(
+            lm is not None
+            and getattr(lm, "ndim", 0) == 2
+            and lm.shape[0] > active_tip_idx
+            and lm.shape[1] >= 2
+            and np.isfinite(lm[active_tip_idx, :2]).all()
+        )
         selected_mp_xy = (
             (float(lm[active_tip_idx, 0]), float(lm[active_tip_idx, 1]))
-            if (track.valid and lm is not None and np.isfinite(lm[active_tip_idx, :2]).all())
-            else track.point_xy
+            if (track.valid and lm_ok)
+            else self._finite_xy_pair(track.point_xy)
         )
         if precomputed_cap is not None:
-            cap_xy = tuple(precomputed_cap["xy"]) if precomputed_cap.get("xy") is not None else None
+            cap_xy = self._finite_xy_pair(precomputed_cap.get("xy"))
             cap_conf = float(precomputed_cap.get("conf", 0.0))
             roi_box = precomputed_cap.get("roi_box")
             tip_src = str(precomputed_cap.get("source", "cap"))
-            fused_tip = track.point_xy
+            fused_tip = self._finite_xy_pair(track.point_xy)
         else:
             cap_xy, cap_conf, roi_box = (None, 0.0, None)
             cap_enabled = bool(self.config.cap_mode or mode == "COLOR_CAP_FINGER")
-            if cap_enabled and self.cap_color_target is not None and (track.valid or (track.reason != Reason.STALE and strategy == "CAP_HYBRID")):
+            cap_frame = raw_frame if raw_frame is not None else self.raw_frame
+            if (
+                cap_enabled
+                and self.cap_color_target is not None
+                and cap_frame is not None
+                and (track.valid or (track.reason != Reason.STALE and strategy == "CAP_HYBRID"))
+            ):
                 fused_tip, cap_conf, tip_src, roi_box = self.cap_tracker.update_hybrid(
-                    raw_frame if raw_frame is not None else self.raw_frame,
+                    cap_frame,
                     selected_mp_xy if track.valid else None,
                     track.palm_scale if track.valid else 0.20,
                     self.cap_color_target,
@@ -1667,6 +1715,7 @@ class WebRuntime:
                     max_jump=max(float(self.config.max_jump), 0.35),
                     reference_fps=float(self.config.reference_fps),
                 )
+                fused_tip = self._finite_xy_pair(fused_tip)
                 cap_xy = fused_tip if tip_src == "cap" else None
                 if not track.valid and tip_src == "cap" and cap_xy is not None:
                     track = TrackResult(
@@ -1712,9 +1761,9 @@ class WebRuntime:
             or active_anchor == "whole_hand"
             or getattr(track, "stabilized_carry", False)
         )
-        overlay_tip = self.tip_xy if use_track_tip else selected_mp_xy
+        overlay_tip = self._finite_xy_pair(self.tip_xy if use_track_tip else selected_mp_xy)
         if track.valid and overlay_tip is not None and style.trail_length > 0:
-            self.trail.append((float(overlay_tip[0]), float(overlay_tip[1])))
+            self.trail.append(overlay_tip)
             if len(self.trail) > style.trail_length:
                 self.trail = self.trail[-style.trail_length:]
         elif not track.valid:
@@ -1736,7 +1785,7 @@ class WebRuntime:
             tip_xy_override=overlay_tip,
             cap_info=self.last_cap_info,
             tracking_anchor=active_anchor,
-            palm_anchor_xy=getattr(track, "palm_anchor_xy", None),
+            palm_anchor_xy=self._finite_xy_pair(getattr(track, "palm_anchor_xy", None)),
             stabilized_carry=bool(getattr(track, "stabilized_carry", False)),
             handedness=(det.handedness if (det is not None and track.valid) else None),
         )
@@ -1752,9 +1801,12 @@ class WebRuntime:
         if self.collect is not None:
             prev_idx = self.collect._prompt_index
             prev_saved = len(self.collect._samples)
-            active_raw_pt = (self.tip_xy if (tip_src == "cap" or cap_only) else None) or track.point_xy
+            active_raw_pt = (
+                self._finite_xy_pair(self.tip_xy if (tip_src == "cap" or cap_only) else None)
+                or self._finite_xy_pair(track.point_xy)
+            )
             raw_2d_pt = (
-                map_reach(active_raw_pt, self.config, palm_scale=track.palm_scale)
+                self._safe_map_reach_locked(active_raw_pt, palm_scale=track.palm_scale)
                 if (track.valid and active_raw_pt is not None)
                 else self.session.cursor
             )
@@ -1778,16 +1830,19 @@ class WebRuntime:
                     wid = self._writer_id_locked()
                     slices = self.collect.latest_sample_slices()
                     if wid and slices is not None:
-                        pred_out = self.training_studio.predict_live(
-                            wid,
-                            raw_strokes=slices["raw_strokes"],
-                            landmarks=slices["landmarks"],
-                            tracking_valid=slices["tracking_valid"],
-                            pen_state=slices["pen_state"],
-                            cap_xy=slices["cap_xy"],
-                            finger=str(slices["finger"]),
-                        )
-                        self.last_training_prediction = pred_out.get("prediction")
+                        try:
+                            pred_out = self.training_studio.predict_live(
+                                wid,
+                                raw_strokes=slices["raw_strokes"],
+                                landmarks=slices["landmarks"],
+                                tracking_valid=slices["tracking_valid"],
+                                pen_state=slices["pen_state"],
+                                cap_xy=slices["cap_xy"],
+                                finger=str(slices["finger"]),
+                            )
+                            self.last_training_prediction = pred_out.get("prediction")
+                        except Exception as exc:
+                            logger.exception("Live training preview prediction failed: %s", exc)
 
     def _interrupt_practice(self, reason):
         if self.free_session is not None:
@@ -1829,6 +1884,21 @@ class WebRuntime:
             except Exception:
                 pass
         self.camera_lifecycle.close(timeout_s=self.config.capture_join_seconds * 2)
+
+    def _record_transient_infer_error_locked(self, exc: Exception, epoch: int | None = None) -> dict:
+        code = classify_tracker_error(exc)
+        err = error_payload(code, str(exc))
+        self.tracker_error = err
+        if (epoch is None or self.epoch == epoch) and self.enabled and (self.error is None or self._transient_infer_error):
+            self.error = f"[{err['code']}] {exc}"
+            self._transient_infer_error = True
+        return err
+
+    def _clear_transient_infer_error_locked(self) -> None:
+        self.tracker_error = None
+        if self._transient_infer_error:
+            self.error = None
+            self._transient_infer_error = False
 
     def process_browser_frame(self, payload: dict) -> dict:
         """Process one in-memory JPEG/PNG data-URL frame pushed from browser getUserMedia fallback."""
@@ -1932,23 +2002,34 @@ class WebRuntime:
                 t_frame,
                 t0_inf if (detections is not None or cap_track_res is not None) else now_done,
             )
-            if is_cap_only and cap_track_res is not None:
-                track = cap_track_res
-            else:
-                track = (
-                    self.tracker.invalid(Reason.STALE, t_frame, done_infer_now)
-                    if detections is None
-                    else self.tracker.update(detections, t_frame, done_infer_now)
+            try:
+                if is_cap_only and cap_track_res is not None:
+                    track = cap_track_res
+                else:
+                    track = (
+                        self.tracker.invalid(Reason.STALE, t_frame, done_infer_now)
+                        if detections is None
+                        else self.tracker.update(detections, t_frame, done_infer_now)
+                    )
+                self.reason = track.reason
+                if self.session.pen.state == State.PAUSED and not self.calibrating:
+                    self.session.resume()
+                self._observe_track(
+                    track,
+                    frame_age_ms=max(0.0, (now_done - t_frame) * 1000.0),
+                    raw_frame=frame,
+                    precomputed_cap=cap_info_res if is_cap_only else None,
                 )
-            self.reason = track.reason
-            if self.session.pen.state == State.PAUSED and not self.calibrating:
-                self.session.resume()
-            self._observe_track(
-                track,
-                frame_age_ms=max(0.0, (now_done - t_frame) * 1000.0),
-                raw_frame=frame,
-                precomputed_cap=cap_info_res if is_cap_only else None,
-            )
+                self._clear_transient_infer_error_locked()
+            except Exception as exc:
+                logger.exception("Browser frame tracking error: %s", exc)
+                err = self._record_transient_infer_error_locked(exc)
+                return {
+                    "ok": False,
+                    "error": err,
+                    "state": self.session.pen.state.value,
+                    "reason": self.reason.value,
+                }
             return {
                 "ok": True,
                 "state": self.session.pen.state.value,
@@ -3364,110 +3445,121 @@ class WebRuntime:
                                 self.error = f"[{err['code']}] {exc}"
                                 self.message = f"Camera unavailable: {exc}"
                         continue
-                if last_active_epoch != epoch:
-                    if last_active_epoch != -1:
-                        self.camera_lifecycle.record_detector_ready(reused=True)
-                    elif is_cap_only:
-                        self.camera_lifecycle.record_detector_ready(reused=False)
-                    if hasattr(detector, "reset_gate"):
-                        detector.reset_gate()
-                    last_active_epoch = epoch
-                with self.raw_lock:
-                    seq = self.raw_seq
-                    frame = self.raw_frame
-                    timestamp = self.raw_timestamp
-                    if seq != last_seq and frame is not None and timestamp is not None:
-                        self._last_raw_consumed_seq = seq
-                if seq == last_seq or frame is None or timestamp is None:
-                    with self.lock:
-                        if self.enabled and self.last_frame is not None and epoch == self.epoch and (self.clock() - self.last_frame) * 1000 > self.config.stale_ms:
-                            track = self.tracker.invalid(Reason.STALE, self.last_frame, self.clock())
-                            self.reason = track.reason
-                            if self.calibrating:
-                                self.calibration.on_track(track)
-                                self.message = self.calibration.wizard.message
-                            if self.free_session is not None:
-                                if self.session.pen.state != State.SUSPENDED:
-                                    self._interrupt_practice("stale_frame")
-                                self.session.update(track, self.space_held)
-                                self.tip_xy = None
-                            else:
-                                self._observe_track(track, frame_age_ms=float(self.config.stale_ms))
-                    continue
-                last_seq = seq
-                # Inference runs outside self.lock and never blocks the capture or preview threads.
-                inference_start = self.clock()
-                stale = (inference_start - timestamp) * 1000 > stale_ms_val
-                cap_track_res = None
-                cap_info_res = None
-                detections = None
-                if is_cap_only:
-                    now_cap = self._infer_now(timestamp, inference_start)
-                    if stale:
-                        cap_track_res, cap_info_res = self.cap_tracker._invalid(
-                            Reason.STALE, timestamp, now_cap, lock_rel_val, source="none"
-                        )
-                    else:
-                        cap_track_res, cap_info_res = self.cap_tracker.update_cap_only(
-                            frame,
-                            timestamp,
-                            now_cap,
-                            cap_target_snap,
-                            conf_threshold=cap_conf_thresh,
-                            stale_ms=stale_ms_val,
-                            max_jump=max(max_jump_val, 0.35),
-                            reference_fps=ref_fps_val,
-                            lock_release_ms=lock_rel_val,
-                        )
-                else:
-                    try:
-                        detections = None if stale else detector.detect(frame, timestamp)
-                    except Exception as exc:
-                        err = error_payload("TRACKER_INIT_FAILED", str(exc))
+                try:
+                    if last_active_epoch != epoch:
+                        if last_active_epoch != -1:
+                            self.camera_lifecycle.record_detector_ready(reused=True)
+                        elif is_cap_only:
+                            self.camera_lifecycle.record_detector_ready(reused=False)
+                        if hasattr(detector, "reset_gate"):
+                            try:
+                                detector.reset_gate()
+                            except Exception as exc:
+                                logger.warning("Detector reset_gate failed (epoch=%s): %s", epoch, exc)
+                        last_active_epoch = epoch
+                    with self.raw_lock:
+                        seq = self.raw_seq
+                        frame = self.raw_frame
+                        timestamp = self.raw_timestamp
+                        if seq != last_seq and frame is not None and timestamp is not None:
+                            self._last_raw_consumed_seq = seq
+                    if seq == last_seq or frame is None or timestamp is None:
                         with self.lock:
-                            self.tracker_error = err
+                            if self.enabled and self.last_frame is not None and epoch == self.epoch and (self.clock() - self.last_frame) * 1000 > self.config.stale_ms:
+                                track = self.tracker.invalid(Reason.STALE, self.last_frame, self.clock())
+                                self.reason = track.reason
+                                if self.calibrating:
+                                    self.calibration.on_track(track)
+                                    self.message = self.calibration.wizard.message
+                                if self.free_session is not None:
+                                    if self.session.pen.state != State.SUSPENDED:
+                                        self._interrupt_practice("stale_frame")
+                                    self.session.update(track, self.space_held)
+                                    self.tip_xy = None
+                                else:
+                                    self._observe_track(track, frame_age_ms=float(self.config.stale_ms))
                         continue
-                inference_done = self.clock()
-                brightness = self._last_brightness
-                with self.lock:
-                    if not self.enabled or self.epoch != epoch or self._infer_gen != infer_gen:
-                        continue
-                    now = self.clock()
-                    # Anchor valid-detection age at inference start so slow CPU inference does not turn
-                    # a fresh capture packet + valid hand detection into Reason.STALE.
-                    infer_now = self._infer_now(
-                        timestamp,
-                        inference_start if (detections is not None or cap_track_res is not None) else now,
-                    )
-                    if stale:
-                        self.dropped_frames += 1
-                    if self._last_infer_done_t is not None and now > self._last_infer_done_t:
-                        inst_tfps = 1.0 / max(now - self._last_infer_done_t, 1e-4)
-                        self.tracking_fps = inst_tfps if self.tracking_fps <= 0 else (0.7 * self.tracking_fps + 0.3 * inst_tfps)
-                    self._last_infer_done_t = now
-                    self.detect_ms = (inference_done - inference_start) * 1000
-                    self.wait_ms = (now - inference_done) * 1000
+                    last_seq = seq
+                    # Inference runs outside self.lock and never blocks the capture or preview threads.
+                    inference_start = self.clock()
+                    stale = (inference_start - timestamp) * 1000 > stale_ms_val
+                    cap_track_res = None
+                    cap_info_res = None
+                    detections = None
                     if is_cap_only:
-                        if cap_track_res is not None:
-                            track = cap_track_res
+                        now_cap = self._infer_now(timestamp, inference_start)
+                        if stale:
+                            cap_track_res, cap_info_res = self.cap_tracker._invalid(
+                                Reason.STALE, timestamp, now_cap, lock_rel_val, source="none"
+                            )
                         else:
-                            track, cap_info_res = self.cap_tracker._invalid(
-                                Reason.STALE, timestamp, infer_now, lock_rel_val, source="none"
+                            cap_track_res, cap_info_res = self.cap_tracker.update_cap_only(
+                                frame,
+                                timestamp,
+                                now_cap,
+                                cap_target_snap,
+                                conf_threshold=cap_conf_thresh,
+                                stale_ms=stale_ms_val,
+                                max_jump=max(max_jump_val, 0.35),
+                                reference_fps=ref_fps_val,
+                                lock_release_ms=lock_rel_val,
                             )
                     else:
-                        track = (self.tracker.invalid(Reason.STALE, timestamp, infer_now) if detections is None
-                                 else self.tracker.update(detections, timestamp, infer_now))
-                    self.reason = track.reason
-                    if self.calibrating:
-                        self.calibration.on_track(track, brightness=brightness)
-                        if self.calibration.state in (CalState.RUNNING, CalState.PAUSED, CalState.COMPLETE):
-                            self.message = self.calibration.wizard.message
-                    self._observe_track(
-                        track,
-                        frame_age_ms=max(0.0, (now - timestamp) * 1000.0),
-                        raw_frame=frame,
-                        precomputed_cap=cap_info_res if is_cap_only else None,
-                    )
+                        try:
+                            detections = None if stale else detector.detect(frame, timestamp)
+                        except Exception as exc:
+                            logger.exception("Detector detect() raised (epoch=%s): %s", epoch, exc)
+                            with self.lock:
+                                self._record_transient_infer_error_locked(exc, epoch=epoch)
+                            continue
+                    inference_done = self.clock()
+                    brightness = self._last_brightness
+                    with self.lock:
+                        if not self.enabled or self.epoch != epoch or self._infer_gen != infer_gen:
+                            continue
+                        now = self.clock()
+                        # Anchor valid-detection age at inference start so slow CPU inference does not turn
+                        # a fresh capture packet + valid hand detection into Reason.STALE.
+                        infer_now = self._infer_now(
+                            timestamp,
+                            inference_start if (detections is not None or cap_track_res is not None) else now,
+                        )
+                        if stale:
+                            self.dropped_frames += 1
+                        if self._last_infer_done_t is not None and now > self._last_infer_done_t:
+                            inst_tfps = 1.0 / max(now - self._last_infer_done_t, 1e-4)
+                            self.tracking_fps = inst_tfps if self.tracking_fps <= 0 else (0.7 * self.tracking_fps + 0.3 * inst_tfps)
+                        self._last_infer_done_t = now
+                        self.detect_ms = (inference_done - inference_start) * 1000
+                        self.wait_ms = (now - inference_done) * 1000
+                        if is_cap_only:
+                            if cap_track_res is not None:
+                                track = cap_track_res
+                            else:
+                                track, cap_info_res = self.cap_tracker._invalid(
+                                    Reason.STALE, timestamp, infer_now, lock_rel_val, source="none"
+                                )
+                        else:
+                            track = (self.tracker.invalid(Reason.STALE, timestamp, infer_now) if detections is None
+                                     else self.tracker.update(detections, timestamp, infer_now))
+                        self.reason = track.reason
+                        if self.calibrating:
+                            self.calibration.on_track(track, brightness=brightness)
+                            if self.calibration.state in (CalState.RUNNING, CalState.PAUSED, CalState.COMPLETE):
+                                self.message = self.calibration.wizard.message
+                        self._observe_track(
+                            track,
+                            frame_age_ms=max(0.0, (now - timestamp) * 1000.0),
+                            raw_frame=frame,
+                            precomputed_cap=cap_info_res if is_cap_only else None,
+                        )
+                        self._clear_transient_infer_error_locked()
+                except Exception as exc:
+                    logger.exception("Unhandled error in airwrite-inference loop (epoch=%s): %s", epoch, exc)
+                    with self.lock:
+                        self._record_transient_infer_error_locked(exc, epoch=epoch)
+                    time.sleep(min(0.05, max(0.005, float(self.config.ui_poll_ms) / 1000.0)))
+                    continue
         finally:
             if detector is not None:
                 detector.close()

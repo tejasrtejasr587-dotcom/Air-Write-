@@ -1541,8 +1541,11 @@ async function readState(forceRefresh=false){
   const s=await response.json();
   if(request>=lastRenderedRequest){lastRenderedRequest=request;render(s);}
   return s;
+ }catch(err){
+  if(err?.name==='AbortError')return state;
+  throw err;
  }finally{
-  stateInFlight=false;
+  if(request===stateRequest)stateInFlight=false;
   if(stateAbort===controller)stateAbort=null;
  }
 }
