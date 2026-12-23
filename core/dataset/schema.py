@@ -18,6 +18,8 @@ from airwrite.tracker import Reason
 
 DATASET_SCHEMA_VERSION = 2
 SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2)
+MIN_FRAME_DT_S: float = 1e-3
+MAX_VALID_FPS: float = 240.0
 
 FORBIDDEN_MEDIA_EXTENSIONS: frozenset[str] = frozenset({
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tiff", ".tif",

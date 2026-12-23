@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from core.dataset.config import DatasetConfig
-from core.dataset.schema import DATASET_SCHEMA_VERSION, DataOrigin
+from core.dataset.schema import DATASET_SCHEMA_VERSION, DataOrigin, MAX_VALID_FPS
 from core.dataset.storage import DatasetStorage
 
 
@@ -53,6 +53,7 @@ def compute_dataset_card(
     total_duration_s = 0.0
     sample_duration_s = 0.0
     all_valid_fps: list[float] = []
+    fps_outliers_ignored = 0
 
     writers = storage.list_writers()
     for wid in writers:
@@ -81,7 +82,10 @@ def compute_dataset_card(
             valid_frames += n_valid
             total_duration_s += dur
 
-            valid_fps = sess.measured_fps[np.isfinite(sess.measured_fps) & (sess.measured_fps > 0)]
+            fps_arr_s = np.asarray(sess.measured_fps, dtype=np.float64)
+            valid_fps_mask = np.isfinite(fps_arr_s) & (fps_arr_s > 0.0) & (fps_arr_s <= MAX_VALID_FPS)
+            valid_fps = fps_arr_s[valid_fps_mask]
+            fps_outliers_ignored += int(fps_arr_s.size - valid_fps.size)
             if valid_fps.size > 0:
                 all_valid_fps.extend(float(x) for x in valid_fps)
 
@@ -204,6 +208,7 @@ def compute_dataset_card(
         "counts_by_condition": counts_by_condition,
         "counts_by_block": counts_by_block,
         "measured_fps": fps_summary,
+        "fps_outliers_ignored": fps_outliers_ignored,
     }
 
 
@@ -224,6 +229,7 @@ def format_dataset_card(card: dict[str, Any]) -> str:
         f"Counts by writer: {card['counts_by_writer']}",
         f"Counts by condition: {card['counts_by_condition']}",
         f"Blocks recorded: {len(card['counts_by_block'])}",
-        f"Measured FPS: {card['measured_fps'] if card['measured_fps'] is not None else 'NOT MEASURED'}",
+        f"Measured FPS: {card['measured_fps'] if card['measured_fps'] is not None else 'NOT MEASURED'} "
+        f"(outliers_ignored={card.get('fps_outliers_ignored', 0)})",
     ]
     return "\n".join(lines)

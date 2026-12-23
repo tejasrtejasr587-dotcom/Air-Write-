@@ -33,6 +33,8 @@ from core.dataset.schema import (
     DatasetSessionMetadata,
     EventType,
     LabelType,
+    MAX_VALID_FPS,
+    MIN_FRAME_DT_S,
     PenStateLabel,
     PenStateQuality,
     TriggerType,
@@ -679,26 +681,39 @@ class DatasetRecorder:
             }
         val_slice = self._tracking_valid[s0:s1]
         t_slice = self._t[s0:s1]
-        fps_slice = [x for x in self._measured_fps[s0:s1] if math.isfinite(x) and x > 0]
-        n_valid = sum(1 for v in val_slice if v)
-        vis_pct = round(100.0 * n_valid / n, 2)
+        pen_slice = self._pen_state[s0:s1]
+        fps_slice = [x for x in self._measured_fps[s0:s1] if math.isfinite(x) and 0.0 < x <= MAX_VALID_FPS]
+
+        # Measure visibility and gaps over the active INK window so empty pre-roll or
+        # post-release idle frames (before idle_timeout_s) do not falsely flag clean strokes.
+        ink_idxs = [idx for idx, p in enumerate(pen_slice) if p == PenStateLabel.INK.value]
+        if ink_idxs:
+            active_val = val_slice[ink_idxs[0]:ink_idxs[-1] + 1]
+            active_t = t_slice[ink_idxs[0]:ink_idxs[-1] + 1]
+        else:
+            active_val = val_slice
+            active_t = t_slice
+
+        n_active = len(active_val)
+        n_valid = sum(1 for v in active_val if v)
+        vis_pct = round(100.0 * n_valid / n_active, 2) if n_active > 0 else 0.0
 
         longest_gap_ms = 0.0
         gap_start_t: float | None = None
-        for idx, is_val in enumerate(val_slice):
+        for idx, is_val in enumerate(active_val):
             if not is_val and gap_start_t is None:
-                gap_start_t = t_slice[idx - 1] if idx > 0 else t_slice[idx]
+                gap_start_t = active_t[idx - 1] if idx > 0 else active_t[idx]
             elif is_val and gap_start_t is not None:
-                longest_gap_ms = max(longest_gap_ms, (t_slice[idx] - gap_start_t) * 1000.0)
+                longest_gap_ms = max(longest_gap_ms, (active_t[idx] - gap_start_t) * 1000.0)
                 gap_start_t = None
         if gap_start_t is not None:
-            longest_gap_ms = max(longest_gap_ms, (t_slice[-1] - gap_start_t) * 1000.0)
+            longest_gap_ms = max(longest_gap_ms, (active_t[-1] - gap_start_t) * 1000.0)
 
         span = t_slice[-1] - t_slice[0] if n >= 2 else 0.0
-        if n >= 2 and span > 0:
-            meas_fps: float | None = round((n - 1) / span, 2)
+        if n >= 2 and span >= MIN_FRAME_DT_S:
+            meas_fps: float | None = round(min(MAX_VALID_FPS, (n - 1) / span), 2)
         elif fps_slice:
-            meas_fps = round(float(np.median(fps_slice)), 2)
+            meas_fps = round(min(MAX_VALID_FPS, float(np.median(fps_slice))), 2)
         else:
             meas_fps = None
 
@@ -1294,14 +1309,20 @@ class DatasetRecorder:
                 hand_str = self.hand if self.hand in ("Left", "Right") else ""
                 conf = 1.0
 
-            if measured_fps is not None and math.isfinite(measured_fps) and measured_fps > 0:
+            last_valid_fps = next(
+                (x for x in reversed(self._measured_fps) if math.isfinite(x) and 0.0 < x <= MAX_VALID_FPS),
+                None,
+            )
+            if measured_fps is not None and math.isfinite(measured_fps) and 0.0 < measured_fps <= MAX_VALID_FPS:
                 fps_val = float(measured_fps)
-            elif self._last_observed_t is not None and (t - self._last_observed_t) > 0:
-                fps_val = float(1.0 / (t - self._last_observed_t))
-            elif len(self._t) > 0 and (t - self._t[-1]) > 0:
-                fps_val = float(1.0 / (t - self._t[-1]))
+            elif self._last_observed_t is not None and (t - self._last_observed_t) >= MIN_FRAME_DT_S:
+                fps_val = min(MAX_VALID_FPS, float(1.0 / (t - self._last_observed_t)))
+            elif len(self._t) > 0 and (t - self._t[-1]) >= MIN_FRAME_DT_S:
+                fps_val = min(MAX_VALID_FPS, float(1.0 / (t - self._t[-1])))
+            elif last_valid_fps is not None:
+                fps_val = float(last_valid_fps)
             else:
-                fps_val = float(self.app_config.reference_fps)
+                fps_val = min(MAX_VALID_FPS, max(0.0, float(self.app_config.reference_fps)))
             self._last_observed_t = t
 
             if self.trigger_type == TriggerType.HOLD_SPACE.value:

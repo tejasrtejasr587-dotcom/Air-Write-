@@ -1,4 +1,5 @@
-# Standalone runtime; Python 3.10+ with the native Qt whiteboard.
+# Standalone desktop + webcam runtime; Python 3.10+ with native Qt whiteboard.
+# For headless ML/CI workers without Qt/OpenGL, use requirements-headless.txt.
 numpy>=1.24
 opencv-python>=4.8
 mediapipe>=0.10.14

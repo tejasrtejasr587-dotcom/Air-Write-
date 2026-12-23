@@ -18,6 +18,8 @@ from core.dataset.schema import (
     DATASET_SCHEMA_VERSION,
     DatasetSample,
     DatasetSession,
+    MAX_VALID_FPS,
+    MIN_FRAME_DT_S,
     PenStateLabel,
 )
 from core.dataset.storage import DatasetStorage
@@ -110,14 +112,22 @@ def _sample_kinematics_summary(
 
     n = s1 - s0
     duration_s = float(t_sl[-1] - t_sl[0]) if n >= 2 else 0.0
-    valid_count = int(np.count_nonzero(val_sl))
-    vis_pct = (100.0 * valid_count / n) if n > 0 else 0.0
-    longest_gap_ms, max_dt_ms = _longest_invalid_gap_ms(t_sl, val_sl)
-
-    if n >= 2 and duration_s > 0:
-        eff_fps = float((n - 1) / duration_s)
+    ink_pos = np.flatnonzero(pen_sl == PenStateLabel.INK.value)
+    if ink_pos.size > 0:
+        a0, a1 = int(ink_pos[0]), int(ink_pos[-1]) + 1
+        active_val = val_sl[a0:a1]
+        active_t = t_sl[a0:a1]
     else:
-        pos_fps = fps_sl[np.isfinite(fps_sl) & (fps_sl > 0)]
+        active_val = val_sl
+        active_t = t_sl
+    valid_count = int(np.count_nonzero(active_val))
+    vis_pct = (100.0 * valid_count / len(active_val)) if len(active_val) > 0 else 0.0
+    longest_gap_ms, max_dt_ms = _longest_invalid_gap_ms(active_t, active_val)
+
+    if n >= 2 and duration_s >= MIN_FRAME_DT_S:
+        eff_fps = float(min(MAX_VALID_FPS, (n - 1) / duration_s))
+    else:
+        pos_fps = fps_sl[np.isfinite(fps_sl) & (fps_sl > 0.0) & (fps_sl <= MAX_VALID_FPS)]
         eff_fps = float(np.median(pos_fps)) if pos_fps.size > 0 else 0.0
 
     ink_mask = val_sl & (pen_sl == PenStateLabel.INK.value) & np.isfinite(xy_sl[:, 0]) & np.isfinite(xy_sl[:, 1])
@@ -476,7 +486,9 @@ def compute_dataset_dashboard(
         n_f = sess.num_frames
         v_f = int(np.count_nonzero(sess.tracking_valid))
         dur = float(sess.t[-1] - sess.t[0]) if n_f >= 2 else 0.0
-        pos_fps = sess.measured_fps[np.isfinite(sess.measured_fps) & (sess.measured_fps > 0)]
+        pos_fps = sess.measured_fps[
+            np.isfinite(sess.measured_fps) & (sess.measured_fps > 0.0) & (sess.measured_fps <= MAX_VALID_FPS)
+        ]
         med_fps = round(float(np.median(pos_fps)), 2) if pos_fps.size > 0 else None
 
         s_flagged = sum(1 for a in audits if a["flagged"])

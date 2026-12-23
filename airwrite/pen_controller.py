@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from .config import Config
+from core.transit.edge_trim import TrimOp, TrimReason, TrimResult
 
 
 class State(str, Enum):

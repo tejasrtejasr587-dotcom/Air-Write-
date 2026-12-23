@@ -783,6 +783,7 @@ def train_and_evaluate_writer_model(
     exclude_flagged: bool = False,
     force_promote: bool = False,
     now_ts: float | None = None,
+    checkpoint_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Train dual-stream model on writer's saved dataset with honest validation gate."""
     ts = float(now_ts if now_ts is not None else time.time())
@@ -813,7 +814,7 @@ def train_and_evaluate_writer_model(
             "dataset_stats": stats,
         }
 
-    ckpt_store = ModelCheckpointStore(storage.root)
+    ckpt_store = ModelCheckpointStore(checkpoint_root if checkpoint_root is not None else storage.root)
     prev_model = ckpt_store.load_active(writer_id)
     prev_eval = _evaluate_split(prev_model, val_feats) if prev_model is not None else None
     before_top1 = prev_eval["top1_accuracy"] if prev_eval is not None else None
