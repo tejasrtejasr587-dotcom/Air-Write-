@@ -1,63 +1,72 @@
-# AirWrite
+# ✍️ AirWrite
 
-Privacy-first, CPU-friendly mid-air handwriting with MediaPipe 21-landmark hand
-tracking, a native PySide6/QPainter whiteboard, and a localhost browser studio
-for writing, dataset collection, quality control, and dual-stream model training.
+### Your finger is the pen. The air is the paper.
 
-## Requirements & Setup
+Mid-air handwriting with just a webcam. **Privacy-first. CPU-friendly.**
 
-- **Python:** `Python 3.10+` (tested on Windows with `py -3.11`; on machines where
-  generic `python` points to Python 3.8, invoke `py -3.11` or activate a 3.11 venv).
-- **Node.js:** `Node 20+` is used only for running frontend JavaScript unit tests
-  (`tests/test_*.js`); runtime apps serve static assets directly from Python.
-- **Desktop + webcam runtime:** `requirements.txt` delegates to
-  `requirements-airwrite.txt` (`numpy`, `opencv-python`, `mediapipe`, `PySide6`, `pytest`).
-- **Headless ML / dataset training & CI (zero Qt/OpenGL):** `requirements-headless.txt`
-  (`numpy`, `pytest`).
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Tracking](https://img.shields.io/badge/MediaPipe-21_landmarks-00A98F)
+![Tests](https://img.shields.io/badge/tests-453_Python_%2B_32_Node-success)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+No stylus. No touchscreen. Raise your hand and write, on a native PySide6 whiteboard or in a localhost browser studio that also collects data, checks its quality and trains a model on your writing.
+
+```mermaid
+flowchart LR
+    A[📷 Webcam] --> B[🖐️ 21 hand landmarks]
+    B --> C[🎯 Stabilize + filter]
+    C --> D[✒️ Pen state machine]
+    D --> E[🖼️ Whiteboard]
+    D --> F[🧠 Landmark + stroke dataset]
+    F --> G[🏋️ Your model]
+```
+
+## 🔒 What gets saved
+
+| ✅ Stored in `data/dataset/` | 🚫 Never saved to the dataset |
+|---|---|
+| Landmarks, 2D strokes, events, metadata | Camera frames, photos, video |
+
+A strict media-extension blocklist enforces it.
+
+## ⚡ Launch in 60 Seconds*
 
 ```powershell
 py -3.11 -m venv .venv-airwrite
 .\.venv-airwrite\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-airwrite\Scripts\python.exe -m airwrite --web --port 8765
 ```
 
-For a headless training worker without Qt/OpenGL libraries:
+Open **http://localhost:8765**, start the camera and keep the terminal open. Port busy? Use `--port 8766`.
+
+<sub>*Three commands. Install time depends on your connection.</sub>
+
+| Mode | Run |
+|---|---|
+| 🌐 Browser studio | `.\run_localhost_web.bat` |
+| 🖥️ Native whiteboard | `.\run_airwrite.bat` (alias: `run_all.bat`) |
+
+## 🧰 Requirements
+
+- **Python 3.10+**, tested on Windows with `py -3.11`. If `python` points to 3.8, use `py -3.11` or a 3.11 venv.
+- **Node 20+**, only for frontend unit tests.
+- **Desktop + webcam:** `requirements.txt` → `requirements-airwrite.txt` (`numpy`, `opencv-python`, `mediapipe`, `PySide6`, `pytest`).
+- **Headless training / CI (no Qt/OpenGL):** `numpy`, `pytest`:
 
 ```bash
 python3.11 -m pip install -r requirements-headless.txt
 ```
 
-## Quick Start
+## ✨ Under the Hood
 
-- **Localhost browser studio (`http://localhost:8765`):**
-  ```powershell
-  .\run_localhost_web.bat
-  # or directly:
-  py -3.11 -m airwrite --web --port 8765
-  ```
-  Start the camera from the browser page and keep the server terminal open. Pass
-  `--port 8766` to run on another port.
-- **Native PySide6 whiteboard:**
-  ```powershell
-  .\run_airwrite.bat
-  ```
-  `run_all.bat` is a compatibility alias for the native launcher.
+- **🎯 Steady tip:** session hand lock (`LOCKED_HAND`, `ANYONE_HAND`, `COLOR_CAP_FINGER`), overlap rejection, palm-frame stabilization, one mirrored coordinate convention.
+- **🌊 Smooth ink:** One-Euro filtering with optional calibration (reach box / homography + jitter RMS).
+- **✒️ No bridge strokes:** anti-bridge fresh-trigger recovery (`space`, `toggle_space`, `pinch`).
+- **🧠 Dual-stream brain:** pure-NumPy predictor fusing 7D hand kinematics (Sakoe-Chiba banded DTW) with 80-D ink geometry.
+- **🛡️ Safe training:** versioned checkpoints, promotion gate, rollback, leak-free session/writer splits.
+- **🤖 Headless CLI:** training, evaluation and 30 Hz feature export with `ink_vs_transit` labels and session-disjoint split manifests.
 
-## Features
-
-- Single mirrored-capture coordinate convention, session hand lock (`LOCKED_HAND`,
-  `ANYONE_HAND`, `COLOR_CAP_FINGER`), overlap rejection, and rigid palm-frame tip stabilization.
-- One-Euro filtering, optional calibration (reach box / homography + jitter RMS),
-  and anti-bridge fresh-trigger recovery (`space`, `toggle_space`, `pinch`).
-- Browser Collect Data & Train My Model studios storing **only** landmarks, 2D strokes,
-  events, and metadata under `data/dataset/` (strict media-extension blocklist — zero
-  camera frames, photos, or video saved).
-- Dual-stream pure-NumPy predictor (`core/dataset/combined_model.py`): 7D hand-movement
-  kinematics (Sakoe-Chiba banded DTW) fused with 80-D 2D whiteboard ink geometry,
-  versioned checkpoints, promotion gate, rollback, and leak-free session/writer splits.
-- Headless CLI (`scripts/train_writer.py`) for training, evaluation, and fixed-rate 30 Hz
-  feature export (with `ink_vs_transit` labels and session-disjoint split manifests).
-
-## Project Layout
+## 🗺️ Project Map
 
 ```text
 main.py                        CLI entry point
@@ -95,34 +104,41 @@ docs/                          project notes and improvement roadmap
 data/notes/                    preserved notes
 ```
 
-> **Note on user data & remote ML training:** `data/dataset/`, `profiles/airwrite/`,
-> `my_setup.json`, and `airwrite-config.json` are local user data and are gitignored.
-> Remote/cloud training hosts will not receive `data/dataset/` from Git — mount or
-> upload your landmark-only dataset directory separately and pass `--data-root <path>`.
+## ☁️ Training Remotely?
 
-## Verify
+`data/dataset/`, `profiles/airwrite/`, `my_setup.json` and `airwrite-config.json` are local and gitignored. Cloning won't bring your data: upload or mount the landmark-only dataset and pass `--data-root <path>`.
+
+## ✅ Prove It Works
 
 ```powershell
-# Python AST check (in-memory)
+# AST check
 py -3.11 -c "import ast, pathlib; files=[p for d in ('airwrite','core','scripts','tests') for p in pathlib.Path(d).rglob('*.py')]; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p)) for p in files]; print(f'AST_OK files={len(files)}')"
 
-# Full unfiltered Python test suite (453 tests)
+# Python tests (453)
 py -3.11 -m pytest -q
 
-# Full Node.js UI test suite (32 tests)
+# Node UI tests (32)
 node --test tests/test_collect_studio_ui.js tests/test_studio_ui.js tests/test_training_studio_ui.js tests/test_typography.js tests/test_wizard.js
 
-# Dataset card & headless training CLI smoke checks
+# Smoke checks
 py -3.11 scripts/dataset_card.py --data-root data/dataset
 py -3.11 scripts/train_writer.py --data-root data/dataset
 py -3.11 scripts/train_writer.py --data-root data/dataset --out-dir artifacts/model --export-features artifacts/features_30hz.npz
 ```
 
-Real-camera FPS and end-to-end latency depend heavily on CPU load, lighting, and
-webcam backend drivers; measure them on your own machine with
-`py -3.11 scripts/measure_tracking_and_toggle.py` rather than relying on synthetic
-fixture replays.
+## 📏 Real-World Speed
 
-Detailed tracking, calibration, and coordinate conventions are in
-[the AirWrite guide](airwrite/README.md). See [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md)
-for the prioritized roadmap.
+FPS and latency depend on CPU load, lighting and webcam drivers. Measure on your machine:
+
+```powershell
+py -3.11 scripts/measure_tracking_and_toggle.py
+```
+
+## 📚 Dig Deeper
+
+- [AirWrite guide](airwrite/README.md): tracking, calibration, coordinates
+- [Roadmap](docs/IMPROVEMENTS.md): what's next
+
+---
+
+**MIT licensed.** See [LICENSE](LICENSE). Now go write on thin air. ✨
