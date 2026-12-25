@@ -65,6 +65,27 @@ class Stroke:
         return len(self.points) == 1 or self.length < config.dot_length_px
 
 
+def smooth_live_quadratic_path(points, samples_per_segment: int = 6) -> np.ndarray:
+    """Smooth active in-progress stroke via midpoint quadratic Bezier curves."""
+    raw = np.asarray(points, dtype=float).reshape(-1, 2)
+    n = len(raw)
+    if n < 3:
+        return raw.copy()
+    out = [raw[0]]
+    segs = max(2, int(samples_per_segment))
+    for i in range(1, n - 1):
+        p0 = out[-1] if i == 1 else 0.5 * (raw[i - 1] + raw[i])
+        ctrl = raw[i]
+        p2 = 0.5 * (raw[i] + raw[i + 1])
+        for k in range(1, segs + 1):
+            t = k / segs
+            inv = 1.0 - t
+            pt = (inv * inv) * p0 + (2.0 * inv * t) * ctrl + (t * t) * p2
+            out.append(pt)
+    out.append(raw[-1])
+    return np.asarray(out)
+
+
 def draw_stroke(image: np.ndarray, stroke: Stroke, config: Config, finished=True):
     if not stroke.points:
         return
@@ -76,7 +97,7 @@ def draw_stroke(image: np.ndarray, stroke: Stroke, config: Config, finished=True
         cv2.circle(image, center, round(config.pen_width / 2 * unit), config.ink_bgr,
                    -1, cv2.LINE_AA, shift=shift)
         return
-    points = smooth_path(stroke.points, config) if finished else np.asarray(stroke.points)
+    points = smooth_path(stroke.points, config) if finished else smooth_live_quadratic_path(stroke.points)
     fixed = np.rint(points * unit).astype(np.int32).reshape(-1, 1, 2)
     width = max(1, round(config.pen_width))
     cv2.polylines(image, [fixed], False, config.ink_bgr, width, cv2.LINE_AA, shift=shift)
@@ -103,7 +124,14 @@ class Canvas:
     def append(self, point):
         if self.active is None:
             raise RuntimeError("No active stroke")
-        self.active.append(tuple(map(float, point)))
+        px, py = float(point[0]), float(point[1])
+        if self.active:
+            min_d = float(getattr(self.config, "min_point_dist_px", 0.0) or 0.0)
+            if min_d > 0.0:
+                lx, ly = self.active[-1]
+                if float(np.hypot(px - lx, py - ly)) < min_d:
+                    return
+        self.active.append((px, py))
 
     def end(self):
         if self.active:

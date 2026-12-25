@@ -50,6 +50,12 @@ ERROR_HINTS: dict[str, str] = {
     "INVALID_STATE": (
         "That action is not allowed in the current calibration state or step order."
     ),
+    "INVALID_ARGUMENT": (
+        "One or more command arguments are invalid."
+    ),
+    "MISSING_FIELD": (
+        "One or more required fields are missing."
+    ),
     "HOLD_INCOMPLETE": (
         "Hold your index fingertip steady inside the green guide until the countdown finishes."
     ),

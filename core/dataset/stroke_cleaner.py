@@ -268,6 +268,7 @@ def clean_strokes(
             "raw_strokes": norm_raw,
             "cleaned_strokes": [list(list(p) for p in st) for st in norm_raw],
             "removed_segments": [],
+            "hook_trimmed_count": 0,
             "diacritics_protected": 0,
             "corners_preserved": 0,
             "config": asdict(cfg),
@@ -334,10 +335,12 @@ def clean_strokes(
     else:
         cleaned = stage1
 
+    hook_trimmed = sum(1 for seg in removed if seg.get("reason") in ("ENTRY_HOOK", "EXIT_HOOK"))
     return {
         "raw_strokes": norm_raw,
         "cleaned_strokes": cleaned,
         "removed_segments": removed,
+        "hook_trimmed_count": hook_trimmed,
         "diacritics_protected": diacritics_protected,
         "corners_preserved": corners_total,
         "config": asdict(cfg),

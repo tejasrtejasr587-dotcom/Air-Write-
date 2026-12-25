@@ -736,6 +736,7 @@ def collect_writer_training_features(
     *,
     cleaner_strength: str = "balanced",
     exclude_flagged: bool = False,
+    target_filter: set[str] | None = None,
 ) -> tuple[list[ModelSampleFeatures], dict[str, Any]]:
     """Load non-discarded writer sessions and extract dual-stream features cleanly."""
     wid = validate_safe_id(writer_id, "writer_id")
@@ -743,7 +744,10 @@ def collect_writer_training_features(
     features: list[ModelSampleFeatures] = []
     total_samples = 0
     flagged_count = 0
+    discarded_count = 0
+    discarded_total = 0
     sessions_seen = 0
+    allowed = {str(t).strip() for t in target_filter if str(t).strip()} if target_filter else None
 
     if sparent.is_dir():
         for sdir in sorted(sparent.iterdir(), key=lambda p: p.name):
@@ -752,7 +756,14 @@ def collect_writer_training_features(
             sess = storage.load_session(wid, sdir.name)
             sessions_seen += 1
             for smp in sess.samples:
+                eff_lbl = effective_target_text(smp)
+                in_filter = allowed is None or eff_lbl in allowed
                 if smp.discarded:
+                    discarded_total += 1
+                    if in_filter:
+                        discarded_count += 1
+                    continue
+                if not in_filter:
                     continue
                 total_samples += 1
                 is_flagged = bool(smp.fps_flag or smp.visibility_flag)
@@ -769,9 +780,36 @@ def collect_writer_training_features(
         "total_non_discarded": total_samples,
         "flagged_samples": flagged_count,
         "flagged_pct": round(100.0 * flagged_count / total_samples, 1) if total_samples > 0 else 0.0,
+        "discarded_samples": discarded_count,
+        "discarded_total": discarded_total,
         "usable_samples": len(features),
     }
     return features, stats
+
+
+def _build_per_target_metrics(
+    cand_eval: dict[str, Any],
+    class_counts: Counter[str],
+) -> dict[str, dict[str, Any]]:
+    cm = cand_eval.get("confusion_matrix") or {}
+    per_cls_acc = cand_eval.get("per_class_accuracy") or {}
+    out: dict[str, dict[str, Any]] = {}
+    for lbl in sorted(set(class_counts.keys()) | set(cm.keys()) | set(per_cls_acc.keys())):
+        row = cm.get(lbl) or {}
+        val_total = sum(int(v) for v in row.values())
+        confused = [
+            {"label": p_lbl, "count": int(cnt)}
+            for p_lbl, cnt in row.items()
+            if p_lbl and p_lbl != lbl and int(cnt) > 0
+        ]
+        confused.sort(key=lambda r: (-r["count"], r["label"]))
+        out[lbl] = {
+            "acc": per_cls_acc.get(lbl),
+            "sample_count": int(class_counts.get(lbl, 0)),
+            "val_count": val_total,
+            "confused_with": confused[:5],
+        }
+    return out
 
 
 def train_and_evaluate_writer_model(
@@ -784,34 +822,106 @@ def train_and_evaluate_writer_model(
     force_promote: bool = False,
     now_ts: float | None = None,
     checkpoint_root: str | Path | None = None,
+    target_filter: list[str] | set[str] | tuple[str, ...] | None = None,
+    focus_target: str | None = None,
+    subset_only: bool | None = None,
+    allow_single_session: bool = True,
 ) -> dict[str, Any]:
     """Train dual-stream model on writer's saved dataset with honest validation gate."""
     ts = float(now_ts if now_ts is not None else time.time())
+    clean_targets: list[str] = []
+    for t in (target_filter or []):
+        s = str(t or "").strip()
+        if s and s not in clean_targets:
+            clean_targets.append(s)
+
+    eff_focus = str(focus_target or "").strip() or None
+    if eff_focus is None and len(clean_targets) == 1:
+        eff_focus = clean_targets[0]
+        eff_subset = bool(subset_only) if subset_only is not None else False
+    elif len(clean_targets) >= 2:
+        eff_subset = True if subset_only is None else bool(subset_only)
+    else:
+        eff_subset = bool(subset_only) if (subset_only is not None and clean_targets) else False
+
+    active_filter = set(clean_targets) if (eff_subset and clean_targets) else None
     features, stats = collect_writer_training_features(
         storage,
         writer_id,
         cleaner_strength=cleaner_strength,
         exclude_flagged=exclude_flagged,
+        target_filter=active_filter,
     )
     class_counts = Counter(f.target_text for f in features if f.target_text)
+    discarded_excluded = int(stats.get("discarded_samples", 0))
+
+    if eff_focus is not None and class_counts.get(eff_focus, 0) < 2:
+        have = int(class_counts.get(eff_focus, 0))
+        need = max(1, 2 - have)
+        return {
+            "status": "NOT_ENOUGH_DATA",
+            "reason": (
+                f"Need at least 2 clean samples of '{eff_focus}' — record {need} more "
+                f"(currently {have} usable, {discarded_excluded} discarded excluded)."
+            ),
+            "class_counts": dict(class_counts),
+            "dataset_stats": stats,
+            "targets_trained": clean_targets or ([eff_focus] if eff_focus else []),
+            "samples_used": len(features),
+            "samples_discarded_excluded": discarded_excluded,
+            "focus_metrics": {
+                "target": eff_focus,
+                "acc": None,
+                "sample_count": have,
+                "val_count": 0,
+                "confused_with": [],
+            },
+            "per_target_metrics": {},
+        }
+
     if len(class_counts) < 2 or sum(1 for c in class_counts.values() if c >= 2) < 2:
         return {
             "status": "NOT_ENOUGH_DATA",
             "reason": (
                 "Need at least 2 distinct characters with at least 2 non-discarded attempts each "
-                f"(currently {len(class_counts)} classes, {len(features)} usable attempts)."
+                f"(currently {len(class_counts)} classes, {len(features)} usable attempts, "
+                f"{discarded_excluded} discarded excluded)."
             ),
             "class_counts": dict(class_counts),
             "dataset_stats": stats,
+            "targets_trained": sorted(class_counts.keys()) if not active_filter else clean_targets,
+            "samples_used": len(features),
+            "samples_discarded_excluded": discarded_excluded,
+            "focus_metrics": None,
+            "per_target_metrics": {},
         }
 
     train_feats, val_feats, eval_mode = _split_train_validation(features)
+    split_mode = "MULTI_SESSION" if eval_mode == "CROSS_SESSION" else "SINGLE_SESSION_ESTIMATE"
     if not val_feats:
         return {
             "status": "NOT_ENOUGH_DATA",
             "reason": "Insufficient attempts to form a non-empty validation split.",
             "class_counts": dict(class_counts),
             "dataset_stats": stats,
+            "targets_trained": sorted(class_counts.keys()),
+            "samples_used": len(features),
+            "samples_discarded_excluded": discarded_excluded,
+            "focus_metrics": None,
+            "per_target_metrics": {},
+        }
+    if not allow_single_session and eval_mode != "CROSS_SESSION":
+        return {
+            "status": "NOT_ENOUGH_DATA",
+            "reason": "Need at least 2 overlapping sessions for MULTI_SESSION evaluation.",
+            "split_mode": split_mode,
+            "class_counts": dict(class_counts),
+            "dataset_stats": stats,
+            "targets_trained": sorted(class_counts.keys()),
+            "samples_used": len(features),
+            "samples_discarded_excluded": discarded_excluded,
+            "focus_metrics": None,
+            "per_target_metrics": {},
         }
 
     ckpt_store = ModelCheckpointStore(checkpoint_root if checkpoint_root is not None else storage.root)
@@ -824,22 +934,43 @@ def train_and_evaluate_writer_model(
     cand_eval = _evaluate_split(val_candidate, val_feats)
     after_top1 = cand_eval["top1_accuracy"]
     after_top3 = cand_eval["top3_accuracy"]
+    per_target_metrics = _build_per_target_metrics(cand_eval, class_counts)
+    focus_metrics = None
+    if eff_focus is not None:
+        fm = per_target_metrics.get(eff_focus) or {
+            "acc": None,
+            "sample_count": int(class_counts.get(eff_focus, 0)),
+            "val_count": 0,
+            "confused_with": [],
+        }
+        focus_metrics = {"target": eff_focus, **fm}
 
     should_promote = (
         force_promote
         or before_top1 is None
         or (after_top1 is not None and after_top1 >= before_top1 - 1e-9)
     )
+    targets_trained = sorted(class_counts.keys())
     eval_metrics = {
         "evaluation_mode": eval_mode,
+        "split_mode": split_mode,
+        "targets_trained": targets_trained,
+        "focus_target": eff_focus,
+        "subset_only": eff_subset,
         "train_count": len(train_feats),
         "val_count": cand_eval["val_count"],
         "total_usable": len(features),
+        "samples_used": len(features),
+        "samples_discarded_excluded": discarded_excluded,
         "before_top1": before_top1,
         "before_top3": before_top3,
         "after_top1": after_top1,
         "after_top3": after_top3,
+        "before_acc": before_top1,
+        "after_acc": after_top1,
         "per_class_accuracy": cand_eval["per_class_accuracy"],
+        "per_target_metrics": per_target_metrics,
+        "focus_metrics": focus_metrics,
         "confusion_matrix": cand_eval["confusion_matrix"],
         "confusion_pairs": cand_eval["confusion_pairs"],
         "weak_letters": cand_eval["weak_letters"],

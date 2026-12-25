@@ -684,29 +684,61 @@ class LatestFrameCapture:
 
 
 class MediaPipeDetector:
-    """Tasks VIDEO adapter. Import lazily so tests/help never require a model."""
-    def __init__(self, config: Config):
+    """Tasks VIDEO adapter with reusable RGB/downscale buffers & auto fast tier."""
+    def __init__(self, config: Config, *, num_hands_override: int | None = None):
         import mediapipe as mp
         self.mp = mp
         self.gate = TimestampGate()
+        self._inf_w = int(getattr(config, "inference_width", 320))
+        self._inf_h = int(getattr(config, "inference_height", 240))
+        self._fast_w = int(getattr(config, "inference_fast_width", 256))
+        self._fast_h = int(getattr(config, "inference_fast_height", 192))
+        self._fast_thresh_ms = float(getattr(config, "inference_fast_threshold_ms", 25.0))
+        self._ema_detect_ms: float | None = None
+        self._use_fast_tier = False
+        self._small_bgr_buf: np.ndarray | None = None
+        self._rgb_buf: np.ndarray | None = None
+        n_hands = int(num_hands_override) if num_hands_override is not None else int(config.num_hands)
         options = mp.tasks.vision.HandLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=config.model),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
-            num_hands=config.num_hands,
+            num_hands=max(1, min(2, n_hands)),
             min_hand_detection_confidence=config.min_detection_confidence,
             min_hand_presence_confidence=config.min_presence_confidence,
             min_tracking_confidence=config.min_tracking_confidence,
         )
         self.landmarker = mp.tasks.vision.HandLandmarker.create_from_options(options)
 
-    def detect(self, bgr, timestamp: float) -> list[Detection] | None:
+    def _prepare_rgb(self, bgr: np.ndarray) -> np.ndarray:
         import cv2
+        h, w = bgr.shape[:2]
+        tw = self._fast_w if self._use_fast_tier else self._inf_w
+        th = self._fast_h if self._use_fast_tier else self._inf_h
+        if tw > 0 and th > 0 and (w > tw or h > th):
+            if self._small_bgr_buf is None or self._small_bgr_buf.shape[:2] != (th, tw):
+                self._small_bgr_buf = np.empty((th, tw, 3), dtype=np.uint8)
+            cv2.resize(bgr, (tw, th), dst=self._small_bgr_buf, interpolation=cv2.INTER_AREA)
+            src = self._small_bgr_buf
+        else:
+            src = bgr
+        sh, sw = src.shape[:2]
+        if self._rgb_buf is None or self._rgb_buf.shape != (sh, sw, 3):
+            self._rgb_buf = np.empty((sh, sw, 3), dtype=np.uint8)
+        cv2.cvtColor(src, cv2.COLOR_BGR2RGB, dst=self._rgb_buf)
+        return self._rgb_buf
+
+    def detect(self, bgr, timestamp: float) -> list[Detection] | None:
         ms = self.gate.accept(timestamp)
         if ms is None:
             return None
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        t0 = time.perf_counter()
+        rgb = self._prepare_rgb(bgr)
         result = self.landmarker.detect_for_video(
             self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb), ms)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self._ema_detect_ms = dt_ms if self._ema_detect_ms is None else (0.8 * self._ema_detect_ms + 0.2 * dt_ms)
+        if self._ema_detect_ms > self._fast_thresh_ms and not self._use_fast_tier:
+            self._use_fast_tier = True
         detections = []
         world_lists = getattr(result, "hand_world_landmarks", None) or []
         for idx, (landmarks, categories) in enumerate(zip(result.hand_landmarks, result.handedness)):

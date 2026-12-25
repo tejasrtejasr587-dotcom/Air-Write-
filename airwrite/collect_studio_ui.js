@@ -248,6 +248,279 @@
     };
   }
 
+  function formatHistorySummary(payload = {}) {
+    const p = payload || {};
+    const total = Number(p.total_count) || 0;
+    const sess = Number(p.session_count) || 0;
+    const ok = Number(p.valid_count) || 0;
+    const flagged = Number(p.flagged_count) || 0;
+    return `${total} sample${total === 1 ? '' : 's'} · ${sess} session${sess === 1 ? '' : 's'} · ${ok} OK / ${flagged} Flagged`;
+  }
+
+  function isHistoryLabelEditing(activeEl) {
+    if (!activeEl) return false;
+    const tag = activeEl.tagName ? activeEl.tagName.toUpperCase() : '';
+    const cls = String(activeEl.className || '');
+    return (tag === 'INPUT' || tag === 'TEXTAREA') && cls.includes('history-label-input');
+  }
+
+  function drawMiniPreviewStrokes(canvas, strokes) {
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width || 110;
+    const h = canvas.height || 80;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    // Subtle baseline guide
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(6, h * 0.78);
+    ctx.lineTo(w - 6, h * 0.78);
+    ctx.stroke();
+
+    const list = Array.isArray(strokes) ? strokes : [];
+    let startDrawn = false;
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const st of list) {
+      if (!Array.isArray(st) || !st.length) continue;
+      if (!startDrawn) {
+        const [sx, sy] = st[0];
+        ctx.fillStyle = '#059669';
+        ctx.beginPath();
+        ctx.arc(sx * w, sy * h, 3, 0, Math.PI * 2);
+        ctx.fill();
+        startDrawn = true;
+      }
+      ctx.beginPath();
+      if (st.length === 1) {
+        ctx.fillStyle = '#1e293b';
+        ctx.arc(st[0][0] * w, st[0][1] * h, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.moveTo(st[0][0] * w, st[0][1] * h);
+        for (let i = 1; i < st.length; i++) ctx.lineTo(st[i][0] * w, st[i][1] * h);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function sampleKey(smp) {
+    if (!smp) return '';
+    return `${String(smp.session_id || '')}|${String(smp.sample_id || '')}`;
+  }
+
+  function toggleTrainTarget(queue, target) {
+    const t = String(target || '').trim();
+    const cur = Array.isArray(queue) ? queue.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    if (!t) return cur;
+    if (cur.includes(t)) return cur.filter((x) => x !== t);
+    return [...cur, t];
+  }
+
+  function addTrainTargets(queue, items) {
+    const out = [];
+    const seen = new Set();
+    for (const src of [queue, items]) {
+      for (const raw of Array.isArray(src) ? src : []) {
+        const s = String(raw || '').trim();
+        if (s && !seen.has(s)) {
+          seen.add(s);
+          out.push(s);
+        }
+      }
+    }
+    return out;
+  }
+
+  function selectFlaggedSampleKeys(samples) {
+    const keys = [];
+    for (const smp of Array.isArray(samples) ? samples : []) {
+      if (!smp) continue;
+      const st = String(smp.status || '').toUpperCase();
+      if (st === 'DISCARDED') continue;
+      const hasFlag = st === 'FLAGGED' || (Array.isArray(smp.flags) && smp.flags.some((f) => f && String(f).toUpperCase() !== 'DISCARDED'));
+      if (hasFlag) keys.push(sampleKey(smp));
+    }
+    return keys;
+  }
+
+  function formatTargetedTrainResult(res = {}) {
+    const r = res || {};
+    const status = String(r.status || 'IDLE').toUpperCase();
+    if (status === 'IDLE') {
+      return { tone: 'info', headline: 'Pick letters above or click Train on the active letter to run a targeted model update.', detail: '', confusions: [] };
+    }
+    if (status === 'RUNNING') {
+      const list = Array.isArray(r.targets) && r.targets.length ? r.targets.join(', ') : (r.focus_target || 'all clean letters');
+      return { tone: 'info', headline: `Training in background on "${list}"…`, detail: 'Live camera and UI stay responsive.', confusions: [] };
+    }
+    if (status === 'NOT_ENOUGH_DATA') {
+      return { tone: 'warn', headline: 'Not enough clean data yet', detail: String(r.reason || 'Record more clean samples and try again.'), confusions: [] };
+    }
+    if (status === 'ERROR') {
+      return { tone: 'error', headline: 'Training error', detail: String(r.reason || 'Unknown training error.'), confusions: [] };
+    }
+    const fmtPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—');
+    const mode = r.split_mode || 'SINGLE_SESSION_ESTIMATE';
+    const used = Number(r.samples_used) || 0;
+    const disc = Number(r.samples_discarded_excluded) || 0;
+    const promo = r.promoted ? 'Promoted' : 'Kept Previous';
+    const headline = `Mode: ${mode} · Samples used: ${used} (${disc} discarded skipped) · Before: ${fmtPct(r.before_acc)} → After: ${fmtPct(r.after_acc)} · ${promo}`;
+    const details = [];
+    const confusions = [];
+    if (r.focus_metrics && r.focus_metrics.target) {
+      const fm = r.focus_metrics;
+      details.push(`Focus "${fm.target}": ${fmtPct(fm.acc)} (${fm.sample_count || 0} samples)`);
+      for (const c of Array.isArray(fm.confused_with) ? fm.confused_with : []) {
+        if (c && c.label) confusions.push({ label: String(c.label), count: Number(c.count) || 0 });
+      }
+    } else if (Array.isArray(r.targets_trained) && r.targets_trained.length) {
+      details.push(`Targets: ${r.targets_trained.join(', ')}`);
+      const ptm = r.per_target_metrics || {};
+      const seenConf = new Set();
+      for (const t of r.targets_trained) {
+        const tm = ptm[t];
+        if (!tm) continue;
+        for (const c of Array.isArray(tm.confused_with) ? tm.confused_with : []) {
+          if (c && c.label && !seenConf.has(c.label)) {
+            seenConf.add(c.label);
+            confusions.push({ label: String(c.label), count: Number(c.count) || 0 });
+          }
+        }
+      }
+    }
+    return {
+      tone: r.promoted ? 'ok' : 'warn',
+      headline,
+      detail: details.join(' · '),
+      confusions: confusions.slice(0, 4),
+    };
+  }
+
+  function renderLetterHistoryCards(container, payload, handlers = {}) {
+    if (!container) return;
+    const p = payload || {};
+    const target = p.target || '';
+    const samples = Array.isArray(p.samples) ? p.samples : [];
+    const selected = handlers.selectedKeys instanceof Set ? handlers.selectedKeys : new Set();
+    if (!samples.length) {
+      const empty = document.createElement('div');
+      empty.className = 'history-empty';
+      empty.textContent = `No previous recordings for '${target}' yet — turn the camera ON and record to save your first sample.`;
+      container.replaceChildren(empty);
+      return;
+    }
+    const nodes = [];
+    for (const smp of samples) {
+      const key = sampleKey(smp);
+      const stKey = String(smp.status || 'OK').toUpperCase();
+      const card = document.createElement('article');
+      card.className = `history-card${selected.has(key) ? ' history-card-selected' : ''}`;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'history-card-top';
+      const selLbl = document.createElement('label');
+      selLbl.className = 'history-select-label';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'history-select-cb';
+      cb.checked = selected.has(key);
+      cb.disabled = stKey === 'DISCARDED' && !handlers.allowSelectDiscarded;
+      cb.setAttribute('aria-label', `Select sample ${smp.sample_id || ''}`);
+      cb.onchange = () => handlers.onToggleSelect && handlers.onToggleSelect(smp, cb.checked);
+      selLbl.appendChild(cb);
+      const selTxt = document.createElement('span');
+      selTxt.textContent = 'Select';
+      selLbl.appendChild(selTxt);
+      const badge = document.createElement('span');
+      badge.className = `history-status-pill history-status-${stKey.toLowerCase()}`;
+      badge.textContent = stKey;
+      badge.title = Array.isArray(smp.flags) && smp.flags.length ? smp.flags.join(', ') : stKey;
+      topRow.appendChild(selLbl);
+      topRow.appendChild(badge);
+      card.appendChild(topRow);
+
+      const cv = document.createElement('canvas');
+      cv.className = 'history-mini-canvas';
+      cv.width = 110;
+      cv.height = 80;
+      drawMiniPreviewStrokes(cv, smp.preview_strokes);
+      card.appendChild(cv);
+
+      const meta = document.createElement('div');
+      meta.className = 'history-card-meta';
+      const shortSid = String(smp.session_id || '').slice(-4);
+      const title = document.createElement('span');
+      title.className = 'history-card-title';
+      title.textContent = `Session …${shortSid} · #${smp.attempt_index || 1}`;
+      meta.appendChild(title);
+      card.appendChild(meta);
+
+      const stats = document.createElement('div');
+      stats.className = 'history-card-stats';
+      stats.textContent = `${smp.effective_fps ?? 0} fps · ${smp.tracking_valid_pct ?? 0}% vis`;
+      card.appendChild(stats);
+
+      const actions = document.createElement('div');
+      actions.className = 'history-card-actions';
+      const makeBtn = (label, cls, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = cls;
+        b.textContent = label;
+        b.onclick = fn;
+        return b;
+      };
+      actions.appendChild(makeBtn('Replay', 'history-btn', () => handlers.onReplay && handlers.onReplay(smp)));
+      actions.appendChild(makeBtn('OK', 'history-btn', () => handlers.onConfirm && handlers.onConfirm(smp)));
+      const fixWrap = document.createElement('div');
+      fixWrap.className = 'history-fix-wrap';
+      fixWrap.hidden = true;
+      const fixInput = document.createElement('input');
+      fixInput.type = 'text';
+      fixInput.className = 'history-label-input';
+      fixInput.value = smp.effective_label || smp.target_text || '';
+      fixInput.maxLength = 32;
+      const fixSave = makeBtn('Save', 'history-btn primary', () => {
+        const nv = String(fixInput.value || '').trim();
+        if (nv && handlers.onRevise) handlers.onRevise(smp, nv);
+      });
+      fixWrap.appendChild(fixInput);
+      fixWrap.appendChild(fixSave);
+
+      actions.appendChild(makeBtn('Fix', 'history-btn', () => {
+        fixWrap.hidden = !fixWrap.hidden;
+        if (!fixWrap.hidden && typeof fixInput.focus === 'function') fixInput.focus();
+      }));
+      if (stKey === 'DISCARDED') {
+        actions.appendChild(makeBtn('Restore', 'history-btn primary', () => handlers.onRestore && handlers.onRestore(smp)));
+      } else {
+        actions.appendChild(makeBtn('Discard', 'history-btn danger', () => handlers.onDiscard && handlers.onDiscard(smp)));
+      }
+      card.appendChild(actions);
+      card.appendChild(fixWrap);
+      nodes.push(card);
+    }
+    container.replaceChildren(...nodes);
+  }
+
+  function shouldShowRestoreTargetBtn(payload = {}) {
+    return (Number(payload?.discarded_count) || 0) > 0;
+  }
+
+  function formatTrashSummary(payload = {}) {
+    const p = payload || {};
+    const tc = Number(p.trashed_count) || 0;
+    const dc = Number(p.discarded_count) || 0;
+    const total = Number(p.total_recoverable_samples) || dc;
+    return `${tc} trashed archive${tc === 1 ? '' : 's'} · ${dc} discarded sample${dc === 1 ? '' : 's'} · ${total} recoverable`;
+  }
+
   return {
     CHAR_SETS,
     CHARACTER_PRESETS,
@@ -262,5 +535,16 @@
     summarizeCollectStats,
     getCoverageTier,
     formatCharacterCoverageSummary,
+    formatHistorySummary,
+    isHistoryLabelEditing,
+    sampleKey,
+    toggleTrainTarget,
+    addTrainTargets,
+    selectFlaggedSampleKeys,
+    formatTargetedTrainResult,
+    shouldShowRestoreTargetBtn,
+    formatTrashSummary,
+    drawMiniPreviewStrokes,
+    renderLetterHistoryCards,
   };
 }));

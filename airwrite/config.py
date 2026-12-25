@@ -10,6 +10,50 @@ from pathlib import Path
 TRACKING_MODES: tuple[str, ...] = ("LOCKED_HAND", "ANYONE_HAND", "COLOR_CAP_FINGER")
 CAP_ASSIST_STRATEGIES: tuple[str, ...] = ("CAP_HYBRID", "CAP_ONLY")
 TRACKING_ANCHORS: tuple[str, ...] = ("stabilized_tip", "whole_hand")
+SMOOTHNESS_PRESETS: dict[str, dict[str, float]] = {
+    "responsive": {
+        "deadband_px": 1.5,
+        "min_cutoff": 0.90,
+        "beta": 0.05,
+        "d_cutoff": 1.20,
+        "vel_deadzone_px_s": 20.0,
+        "ema_post_alpha": 1.0,
+        "min_point_dist_px": 1.5,
+        "predictive_lead_max_ms": 8.0,
+    },
+    "smooth": {
+        "deadband_px": 3.0,
+        "min_cutoff": 0.45,
+        "beta": 0.05,
+        "d_cutoff": 0.80,
+        "vel_deadzone_px_s": 35.0,
+        "ema_post_alpha": 1.0,
+        "min_point_dist_px": 2.5,
+        "predictive_lead_max_ms": 6.0,
+    },
+    "ultra_smooth": {
+        "deadband_px": 4.5,
+        "min_cutoff": 0.25,
+        "beta": 0.035,
+        "d_cutoff": 0.65,
+        "vel_deadzone_px_s": 45.0,
+        "ema_post_alpha": 0.55,
+        "min_point_dist_px": 3.5,
+        "predictive_lead_max_ms": 4.0,
+    },
+}
+
+
+def normalize_smoothness_preset(value: str | None) -> str:
+    """Normalize smoothness preset name ('responsive' | 'smooth' | 'ultra_smooth')."""
+    raw = str(value or "smooth").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw in ("", "smooth", "default", "balanced"):
+        return "smooth"
+    if raw in ("responsive", "fast", "sketch"):
+        return "responsive"
+    if raw in ("ultra_smooth", "ultra", "ultrasmooth", "steady"):
+        return "ultra_smooth"
+    raise ValueError(f"Unsupported smoothness_preset: {value!r}")
 
 
 def normalize_tracking_mode(value: str | None) -> str:
@@ -104,9 +148,22 @@ class Config:
     baseline_palm_scale: float = 0.0  # UNVALIDATED (>0 enables depth compensation)
     depth_compensation_enabled: bool = True  # UNVALIDATED
     depth_scale_bounds: tuple[float, float] = (0.75, 1.35)  # UNVALIDATED
-    predictive_lead_max_ms: float = 12.0  # UNVALIDATED [0..25]ms (0ms stationary)
-    stationary_lead_speed_px_s: float = 35.0  # UNVALIDATED
+    predictive_lead_max_ms: float = 6.0  # bounded [0..18]ms velocity-gated lead (0ms stationary)
+    stationary_lead_speed_px_s: float = 42.0  # UNVALIDATED
     spike_guard_enabled: bool = True  # UNVALIDATED causal 3-sample median spike guard
+    smoothness_preset: str = "smooth"  # responsive | smooth | ultra_smooth
+    deadband_px: float = 3.0  # soft radial micro-tremor anchor radius (px in canvas space)
+    deadzone_radius_norm: float = 0.0022  # normalized fallback reference
+    vel_deadzone_px_s: float = 35.0  # velocity noise floor preventing tremor from inflating cutoff
+    ema_post_alpha: float = 1.0  # gentle EMA post-glide (0.55 for ultra_smooth, 1.0 = bypass)
+    min_point_dist_px: float = 2.5  # minimum live stroke vertex spacing (dots preserved)
+    blur_coast_max_ms: float = 70.0  # short blur/drop coast tolerance (< Anti-Bridge)
+    inference_width: int = 320  # CPU-friendly MediaPipe inference width
+    inference_height: int = 240  # CPU-friendly MediaPipe inference height
+    inference_fast_width: int = 256  # auto fast-tier width if CPU detect > threshold
+    inference_fast_height: int = 192  # auto fast-tier height if CPU detect > threshold
+    inference_fast_threshold_ms: float = 25.0  # auto downshift threshold (ms)
+    browser_gpu_tracking: bool = False  # optional WebGL @mediapipe/tasks-vision GPU hook
     auto_reacquire_seconds: float = 3.0  # UNVALIDATED controlled LOCKED_HAND re-acquire window
     auto_reacquire_radius: float = 0.25  # UNVALIDATED normalized region radius
     mirror: bool = True  # compatibility field; capture mirroring is mandatory
@@ -202,6 +259,15 @@ class Config:
             raise ValueError("baseline_palm_scale and auto_reacquire settings must be valid")
         if not 0.0 <= float(self.predictive_lead_max_ms) <= 25.0 or float(self.stationary_lead_speed_px_s) < 0.0:
             raise ValueError("predictive_lead_max_ms must be in [0, 25] ms and speed threshold >= 0")
+        if float(self.deadzone_radius_norm) < 0.0 or float(self.blur_coast_max_ms) < 0.0:
+            raise ValueError("deadzone_radius_norm and blur_coast_max_ms must be non-negative")
+        normalize_smoothness_preset(self.smoothness_preset)
+        if float(self.deadband_px) < 0.0 or float(self.vel_deadzone_px_s) < 0.0 or float(self.min_point_dist_px) < 0.0:
+            raise ValueError("deadband_px, vel_deadzone_px_s, and min_point_dist_px must be non-negative")
+        if not 0.0 < float(self.ema_post_alpha) <= 1.0:
+            raise ValueError("ema_post_alpha must be in (0, 1]")
+        if int(self.inference_width) < 64 or int(self.inference_height) < 64:
+            raise ValueError("inference_width and inference_height must be >= 64")
         if len(self.depth_scale_bounds) != 2 or not (0.2 <= float(self.depth_scale_bounds[0]) <= 1.0 <= float(self.depth_scale_bounds[1]) <= 3.0):
             raise ValueError("depth_scale_bounds must be ordered (lo <= 1.0 <= hi)")
         if self.pen_finger not in self.fingers or self.trigger_mode not in ("space", "toggle_space", "pinch"):

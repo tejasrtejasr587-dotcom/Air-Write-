@@ -132,3 +132,90 @@ def pack(strokes, width, baseline=BASELINE_Y):
     zoom = min(1., max(1.,width-2*LEFT_MARGIN)/max(1.,left-WORD_GAP-LEFT_MARGIN))
     origin = np.array([LEFT_MARGIN,baseline])
     return {k:((p-origin)*zoom+origin, scale*zoom) for k,(p,scale) in out.items()}, zoom
+
+
+def extract_alignment_metadata(
+    marks,
+    *,
+    packed_layout=None,
+    baseline: float = BASELINE_Y,
+    corner_deg: float = 60.0,
+) -> dict:
+    """Emit geometric metadata for alphanumeric disambiguation without mutating raw_points."""
+    mark_list = list(marks or [])
+    if not mark_list:
+        return {
+            "baseline_y": float(baseline),
+            "x_height": float(TARGET_X_HEIGHT),
+            "cap_height_ratio": 1.0,
+            "has_descender": False,
+            "slant_deg": 0.0,
+            "skew_deg": 0.0,
+            "sharp_corner_count": 0,
+            "diacritic_count": 0,
+            "aspect_ratio": 1.0,
+        }
+    body_pts = [
+        p
+        for m in mark_list
+        if not m.accent and not m.is_dot
+        for p in m.raw_points
+    ] or list(mark_list[0].raw_points)
+    body = np.asarray(body_pts, dtype=float)
+    rot = rotation(body)
+    shear = deslant(mark_list, rot=rot)
+    skew_deg = float(np.degrees(np.arctan2(-rot[0, 1], rot[0, 0])))
+    slant_deg = float(np.degrees(np.arctan(shear[1, 0])))
+
+    aligned_list = []
+    if packed_layout is not None:
+        for m in mark_list:
+            if m.id in packed_layout:
+                aligned_list.append(np.asarray(packed_layout[m.id][0], dtype=float))
+    if not aligned_list:
+        aligned_list = [np.asarray(m.raw_points, dtype=float) for m in mark_list if m.raw_points]
+
+    all_pts = np.vstack(aligned_list)
+    lo = all_pts.min(axis=0)
+    hi = all_pts.max(axis=0)
+    w = max(1e-6, float(hi[0] - lo[0]))
+    h = max(1e-6, float(hi[1] - lo[1]))
+    body_aligned = (
+        np.vstack([np.asarray(packed_layout[m.id][0], dtype=float) for m in mark_list if (not m.accent and not m.is_dot and m.id in packed_layout)])
+        if packed_layout is not None and any((not m.accent and not m.is_dot and m.id in packed_layout) for m in mark_list)
+        else body
+    )
+    body_h = max(1.0, float(body_aligned[:, 1].max() - body_aligned[:, 1].min()))
+    cap_height_ratio = body_h / max(1.0, float(TARGET_X_HEIGHT))
+    if packed_layout is not None:
+        has_descender = bool(all_pts[:, 1].max() > float(baseline) + 0.20 * TARGET_X_HEIGHT)
+    else:
+        p85 = float(np.percentile(body[:, 1], 85))
+        has_descender = bool(body[:, 1].max() > p85 + 0.22 * max(1.0, body_h))
+
+    sharp_corners = 0
+    for m in mark_list:
+        pts = np.asarray(m.raw_points, dtype=float)
+        if len(pts) < 3:
+            continue
+        segs = np.diff(pts, axis=0)
+        norms = np.linalg.norm(segs, axis=1)
+        for i in range(len(segs) - 1):
+            if norms[i] <= 1e-6 or norms[i + 1] <= 1e-6:
+                continue
+            cos_a = float(np.clip(np.dot(segs[i], segs[i + 1]) / (norms[i] * norms[i + 1]), -1.0, 1.0))
+            if float(np.degrees(np.arccos(cos_a))) >= corner_deg:
+                sharp_corners += 1
+
+    diacritic_count = sum(1 for m in mark_list if m.accent or m.is_dot)
+    return {
+        "baseline_y": round(float(baseline), 2),
+        "x_height": round(float(TARGET_X_HEIGHT), 2),
+        "cap_height_ratio": round(float(cap_height_ratio), 3),
+        "has_descender": has_descender,
+        "slant_deg": round(slant_deg, 2),
+        "skew_deg": round(skew_deg, 2),
+        "sharp_corner_count": int(sharp_corners),
+        "diacritic_count": int(diacritic_count),
+        "aspect_ratio": round(float(w / h), 3),
+    }

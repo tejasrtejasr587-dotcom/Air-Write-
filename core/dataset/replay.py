@@ -151,15 +151,21 @@ def replay_filtered(
         if valid:
             rx, ry = float(pt[0]), float(pt[1])
             raw_xy[i] = (rx, ry)
+            p_scale = None
+            if np.isfinite(lm[cfg.middle_mcp, :2]).all() and np.isfinite(lm[cfg.wrist, :2]).all():
+                p_scale = float(np.linalg.norm(lm[cfg.middle_mcp, :2] - lm[cfg.wrist, :2]))
             mx, my = map_reach((rx, ry), cfg)
             mapped_xy[i] = (mx, my)
+            try:
+                fx, fy = flt.update((mx, my), t, palm_scale=p_scale)
+            except ValueError:
+                fx, fy = mx, my
+            filtered_xy[i] = (fx, fy)
             if event.append:
-                fx, fy = flt.update((mx, my), t)
-                filtered_xy[i] = (fx, fy)
-                active.append((fx, fy))
-                append_mask[i] = True
-            else:
-                filtered_xy[i] = (mx, my)
+                min_d = float(getattr(cfg, "min_point_dist_px", 0.0) or 0.0)
+                if (not active) or min_d <= 0.0 or math.hypot(fx - active[-1][0], fy - active[-1][1]) >= min_d:
+                    active.append((fx, fy))
+                    append_mask[i] = True
 
         pen_states.append(
             PenStateLabel.INK.value if pen.state.value == "WRITING" else PenStateLabel.TRANSIT.value

@@ -22,7 +22,14 @@ from uuid import uuid4
 import webbrowser
 import cv2
 import numpy as np
-from .config import Config, normalize_cap_strategy, normalize_tracking_anchor, normalize_tracking_mode
+from .config import (
+    Config,
+    SMOOTHNESS_PRESETS,
+    normalize_cap_strategy,
+    normalize_smoothness_preset,
+    normalize_tracking_anchor,
+    normalize_tracking_mode,
+)
 from core.cap_tracker import (
     CAP_COLOR_PRESETS,
     CapTracker,
@@ -84,13 +91,20 @@ from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorag
 from core.web_practice import WebPractice
 from core.dual_view import (
     WindowsInkProvider,
+    RecognitionResult,
     RecognitionStatus,
+    RecognizerProvider,
     RecognizerRegistry,
     RecognitionScheduler,
     ViewMode,
     WordGeometry,
 )
-from core.line_aligner import Mark
+from core.alphanum_disambiguator import normalize_input_mode
+from core.hybrid_recognizer import HybridCascadeRecognizer
+from core.recognition import PersonalPredictor
+from core.sentence_composer import SentenceComposer
+from core.word_predictor import WordPredictor
+from core.line_aligner import Mark, extract_alignment_metadata
 from core.typography import TypographyConfig, list_available_fonts
 from .filters import map_reach, preview_point
 from .session import InkSession
@@ -103,6 +117,112 @@ def encoded_image(image, extension=".png") -> bytes:
     if not ok:
         raise RuntimeError("Image encoding failed")
     return result.tobytes()
+
+
+class _HybridCascadeAdapter(RecognizerProvider):
+    """Bridges live RecognitionScheduler -> AdaptiveWebRecognizer (timeout-guarded) -> HybridCascadeRecognizer."""
+
+    def __init__(self, runtime: "WebRuntime", base_provider: RecognizerProvider | None, timeout_s: float = 2.5):
+        self.runtime = runtime
+        self.base_provider = base_provider
+        self.timeout_s = max(0.05, float(timeout_s))
+
+    @property
+    def name(self) -> str:
+        return "hybrid_cascade"
+
+    def available(self) -> tuple[bool, str]:
+        if self.base_provider is not None:
+            try:
+                ok, reason = self.base_provider.available()
+                if ok:
+                    return True, f"{reason} + C5 Cascade"
+            except Exception:
+                pass
+        return True, self.runtime.hybrid_recognizer.backend_status()["label"]
+
+    def _call_base_bounded(self, word_geometry: WordGeometry, strokes: list[Mark]) -> list[dict]:
+        if self.base_provider is None:
+            return []
+        box: dict = {"res": None}
+
+        def _run():
+            try:
+                box["res"] = self.base_provider.recognize(word_geometry, strokes)
+            except Exception:
+                box["res"] = None
+
+        th = threading.Thread(target=_run, daemon=True, name="airwrite-base-rec")
+        th.start()
+        th.join(timeout=self.timeout_s)
+        if th.is_alive() or box["res"] is None:
+            return []
+        res = box["res"]
+        if res.status in (RecognitionStatus.OK, RecognitionStatus.LOW_CONFIDENCE) and res.candidates:
+            return [{"text": str(t), "confidence": float(c)} for t, c in res.candidates]
+        return []
+
+    def recognize(
+        self,
+        word_geometry: WordGeometry,
+        strokes: list[Mark],
+        language: str = "en",
+    ) -> RecognitionResult:
+        t0 = time.perf_counter()
+        raw_strokes = [list(m.raw_points) for m in strokes if m.raw_points]
+        geom_meta = extract_alignment_metadata(
+            strokes,
+            baseline=word_geometry.baseline_y,
+        )
+        with self.runtime.lock:
+            mode = self.runtime.recognition_mode
+            geoms = self.runtime.session.canvas.word_geometries
+            recs = self.runtime.session.canvas.recognition_states
+            ordered = sorted(geoms.keys(), key=lambda w: geoms[w].bbox[0]) if geoms else []
+            prev_tok = ""
+            if word_geometry.word_id in ordered:
+                idx = ordered.index(word_geometry.word_id)
+                if idx > 0:
+                    prev_st = recs.get(ordered[idx - 1])
+                    prev_tok = (getattr(prev_st, "text", None) or "").strip()
+            gen_st = recs.get(word_geometry.word_id)
+            gen_id = int(gen_st.generation) if gen_st is not None else 0
+
+        extra_cands = self._call_base_bounded(word_geometry, strokes)
+        fused = self.runtime.hybrid_recognizer.recognize_word(
+            word_geometry.word_id,
+            gen_id,
+            raw_strokes,
+            geom_meta=geom_meta,
+            prev_token=prev_tok,
+            input_mode=mode,
+            extra_candidates=extra_cands,
+        )
+        latency = (time.perf_counter() - t0) * 1000.0
+        if fused is None:
+            return RecognitionResult(
+                status=RecognitionStatus.FAILED,
+                provider=self.name,
+                latency_ms=latency,
+                error_reason="Superseded stale generation",
+            )
+        top_k = fused.get("top_k") or []
+        cands = tuple((str(c["text"]), float(c["confidence"])) for c in top_k[:5] if str(c.get("text") or "").strip())
+        if not cands:
+            return RecognitionResult(
+                status=RecognitionStatus.FAILED,
+                provider=self.name,
+                latency_ms=latency,
+                error_reason="No recognition candidates produced",
+            )
+        status = RecognitionStatus.LOW_CONFIDENCE if fused.get("low_confidence_flag") else RecognitionStatus.OK
+        prov_lbl = (self.base_provider.name if (self.base_provider is not None and extra_cands) else self.name)
+        return RecognitionResult(
+            status=status,
+            candidates=cands,
+            provider=prov_lbl,
+            latency_ms=latency,
+        )
 
 
 class WebRuntime:
@@ -124,6 +244,13 @@ class WebRuntime:
         resolved_ds_root = dataset_root if dataset_root is not None else self.dataset_config.resolved_data_root()
         self.dataset_storage = DatasetStorage(data_root=resolved_ds_root, config=self.dataset_config)
         self.training_studio = TrainingStudioManager(self.dataset_storage)
+        self._personal_predictors: dict[str, PersonalPredictor] = {}
+        self.word_predictor = WordPredictor()
+        self.sentence_composer = SentenceComposer(self.word_predictor)
+        self.hybrid_recognizer = HybridCascadeRecognizer(word_predictor=self.word_predictor)
+        self.recognition_mode: str = "AUTO"
+        self._accepted_suggestion_tokens: list[str] = []
+        self._composed_sentence_cache: dict = self.sentence_composer.latest()
         self.last_training_prediction: dict | None = None
         self.session = InkSession(config, VectorCanvas(config, self.clock))
         self.session.pause()
@@ -244,10 +371,14 @@ class WebRuntime:
         else:
             self.provider_available_cached = (False, self.provider_unavailable_reason)
 
-        if self.provider is not None:
-            self.scheduler = RecognitionScheduler(self.provider, on_result=self._on_recognition_result, clock=self.clock)
-        else:
-            self.scheduler = None
+        self.cascade_adapter = _HybridCascadeAdapter(self, self.provider, timeout_s=2.5)
+        self.scheduler = RecognitionScheduler(
+            self.cascade_adapter,
+            on_result=self._on_recognition_result,
+            clock=self.clock,
+            job_timeout_s=2.8,
+            fallback_provider=self.local_recognizer,
+        )
         self.session.canvas.scheduler = self.scheduler
 
         try:
@@ -566,6 +697,331 @@ class WebRuntime:
         data["ok"] = True
         return data
 
+    @staticmethod
+    def _downsample_norm_strokes(raw_strokes: list, max_pts: int = 48) -> list[list[list[float]]]:
+        """Normalize stroke polylines into [0.08..0.92]^2 aspect-preserving coordinates (<= max_pts/stroke)."""
+        cleaned: list[list[tuple[float, float]]] = []
+        for st in raw_strokes or []:
+            if isinstance(st, dict):
+                raw_pts = st.get("display_points") or st.get("raw_points") or st.get("points") or []
+            elif isinstance(st, (str, bytes)):
+                continue
+            else:
+                raw_pts = st or []
+            pts: list[tuple[float, float]] = []
+            for p in raw_pts:
+                if isinstance(p, dict):
+                    try:
+                        px, py = float(p.get("x")), float(p.get("y"))
+                    except (TypeError, ValueError):
+                        continue
+                elif isinstance(p, (str, bytes)) or not hasattr(p, "__len__") or len(p) < 2:
+                    continue
+                else:
+                    try:
+                        px, py = float(p[0]), float(p[1])
+                    except (TypeError, ValueError):
+                        continue
+                if math.isfinite(px) and math.isfinite(py):
+                    pts.append((px, py))
+            if pts:
+                cleaned.append(pts)
+        if not cleaned:
+            return []
+        all_x = [p[0] for st in cleaned for p in st]
+        all_y = [p[1] for st in cleaned for p in st]
+        lo_x, hi_x = min(all_x), max(all_x)
+        lo_y, hi_y = min(all_y), max(all_y)
+        span = max(hi_x - lo_x, hi_y - lo_y, 1e-6)
+        cx, cy = 0.5 * (lo_x + hi_x), 0.5 * (lo_y + hi_y)
+        out: list[list[list[float]]] = []
+        for st in cleaned:
+            if len(st) > max_pts:
+                idxs = np.linspace(0, len(st) - 1, max_pts).round().astype(int)
+                st = [st[int(i)] for i in idxs]
+            out.append([
+                [
+                    round(max(0.0, min(1.0, 0.5 + ((px - cx) / span) * 0.80)), 4),
+                    round(max(0.0, min(1.0, 0.5 + ((py - cy) / span) * 0.80)), 4),
+                ]
+                for px, py in st
+            ])
+        return out
+
+    @staticmethod
+    def _effective_sample_label(smp: dict) -> str:
+        vt = str(smp.get("verified_text") or "").strip()
+        if vt:
+            return vt
+        revs = smp.get("label_revisions")
+        if isinstance(revs, list) and revs:
+            for rev in reversed(revs):
+                if isinstance(rev, dict):
+                    nt = str(rev.get("new_text") or rev.get("target_text") or "").strip()
+                    if nt:
+                        return nt
+        return str(smp.get("target_text") or "").strip()
+
+    def target_history(
+        self,
+        target: str,
+        *,
+        include_discarded: bool = False,
+        limit: int = 60,
+    ) -> dict:
+        """On-demand per-letter/symbol previous sample history (never called on /api/state)."""
+        tgt = str(target or "")
+        lim = max(1, min(200, int(limit or 60)))
+        if not tgt:
+            return {
+                "ok": True,
+                "target": tgt,
+                "total_count": 0,
+                "valid_count": 0,
+                "flagged_count": 0,
+                "discarded_count": 0,
+                "session_count": 0,
+                "samples": [],
+            }
+
+        with self.lock:
+            wid = self._writer_id_locked()
+        root = Path(self.dataset_storage.root)
+        try:
+            sess_rows = self.dataset_storage.list_sessions(writer_id=wid) if wid else self.dataset_storage.list_sessions()
+        except Exception:
+            sess_rows = []
+
+        matched: list[dict] = []
+        valid_count = 0
+        flagged_count = 0
+        discarded_count = 0
+        sessions_with_matches: set[str] = set()
+        finger_map = FINGER_LANDMARK_MAP
+
+        for row in sess_rows:
+            man_rel = row.get("manifest_relpath")
+            man_path = (root / man_rel) if man_rel else None
+            if man_path is None or not man_path.is_file():
+                continue
+            try:
+                man = json.loads(man_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            raw_samples = man.get("samples") if isinstance(man.get("samples"), list) else []
+            hits = [
+                smp for smp in raw_samples
+                if isinstance(smp, dict) and self._effective_sample_label(smp) == tgt
+            ]
+            if not hits:
+                continue
+
+            # Lazily load .npz once per matching session ONLY when manifest lacks stroke arrays.
+            npz_arrays: dict | None = None
+            npz_rel = row.get("npz_relpath")
+            npz_path = (root / npz_rel) if npz_rel else None
+
+            sid = str(row.get("session_id") or "")
+            s_created = float(row.get("created_at") or man.get("created_at") or 0.0)
+            s_hand = str(man.get("hand") or row.get("hand") or "")
+            s_trigger = str(man.get("trigger_type") or row.get("trigger_type") or "")
+
+            for smp in hits:
+                discarded = bool(smp.get("discarded", False))
+                fps_flag = bool(smp.get("fps_flag", False))
+                vis_flag = bool(smp.get("visibility_flag", False))
+                flags = []
+                if fps_flag:
+                    flags.append("LOW_FPS")
+                if vis_flag:
+                    flags.append("LOW_VIS")
+                if discarded:
+                    flags.append("DISCARDED")
+                status = "DISCARDED" if discarded else ("FLAGGED" if (fps_flag or vis_flag) else "OK")
+
+                if discarded:
+                    discarded_count += 1
+                    if not include_discarded:
+                        continue
+                elif flags:
+                    flagged_count += 1
+                else:
+                    valid_count += 1
+
+                sessions_with_matches.add(sid)
+
+                # Extract preview_strokes strictly from stored landmark/stroke vectors.
+                raw_st = smp.get("strokes_2d") or smp.get("cleaned_strokes") or smp.get("raw_strokes")
+                preview_strokes = self._downsample_norm_strokes(raw_st) if raw_st else []
+                if not preview_strokes and npz_path is not None and npz_path.is_file():
+                    if npz_arrays is None:
+                        try:
+                            with np.load(npz_path, allow_pickle=False) as z:
+                                npz_arrays = {
+                                    "landmarks_raw": z["landmarks_raw"] if "landmarks_raw" in z else None,
+                                    "pen_state": z["pen_state"] if "pen_state" in z else None,
+                                    "tracking_valid": z["tracking_valid"] if "tracking_valid" in z else None,
+                                }
+                        except Exception:
+                            npz_arrays = {}
+                    lm = npz_arrays.get("landmarks_raw")
+                    ps_arr = npz_arrays.get("pen_state")
+                    tv_arr = npz_arrays.get("tracking_valid")
+                    if lm is not None and len(lm) > 0:
+                        sf = max(0, int(smp.get("start_frame", 0) or 0))
+                        ef = min(len(lm) - 1, int(smp.get("end_frame", len(lm) - 1) or (len(lm) - 1)))
+                        if ef >= sf:
+                            f_name = str(smp.get("finger") or "index")
+                            tip_idx = int(finger_map.get(f_name, 8))
+                            seg_strokes: list[list[tuple[float, float]]] = []
+                            cur: list[tuple[float, float]] = []
+                            for fi in range(sf, ef + 1):
+                                valid_f = bool(tv_arr[fi]) if tv_arr is not None and fi < len(tv_arr) else True
+                                pen_s = str(ps_arr[fi]) if ps_arr is not None and fi < len(ps_arr) else "INK"
+                                pt = lm[fi, tip_idx, :2]
+                                if valid_f and np.isfinite(pt).all() and pen_s == "INK":
+                                    cur.append((float(pt[0]), float(pt[1])))
+                                else:
+                                    if cur:
+                                        seg_strokes.append(cur)
+                                        cur = []
+                            if cur:
+                                seg_strokes.append(cur)
+                            # Fallback to all valid fingertip points if sample has no INK-flagged frames.
+                            if not seg_strokes:
+                                fallback_pts = [
+                                    (float(lm[fi, tip_idx, 0]), float(lm[fi, tip_idx, 1]))
+                                    for fi in range(sf, ef + 1)
+                                    if (tv_arr is None or fi >= len(tv_arr) or bool(tv_arr[fi]))
+                                    and np.isfinite(lm[fi, tip_idx, :2]).all()
+                                ]
+                                if fallback_pts:
+                                    seg_strokes.append(fallback_pts)
+                            preview_strokes = self._downsample_norm_strokes(seg_strokes)
+
+                matched.append({
+                    "sample_id": str(smp.get("sample_id") or ""),
+                    "session_id": sid,
+                    "writer_id": str(row.get("writer_id") or ""),
+                    "created_at": s_created,
+                    "target_text": str(smp.get("target_text") or ""),
+                    "effective_label": self._effective_sample_label(smp),
+                    "status": status,
+                    "flags": flags,
+                    "tracking_valid_pct": round(float(smp.get("visible_hand_pct", 0.0) or 0.0), 1),
+                    "effective_fps": round(float(smp.get("measured_fps", 0.0) or 0.0), 1),
+                    "trigger_type": s_trigger,
+                    "tracking_mode": str(smp.get("tracking_mode") or ""),
+                    "finger_id": str(smp.get("finger") or "index"),
+                    "hand": s_hand,
+                    "attempt_index": int(smp.get("attempt_index", 0) or 0),
+                    "_sort_end": int(smp.get("end_frame", 0) or 0),
+                    "preview_strokes": preview_strokes,
+                })
+
+        matched.sort(key=lambda x: (-x["created_at"], x["session_id"], -x["attempt_index"], -x["_sort_end"]))
+        for item in matched:
+            item.pop("_sort_end", None)
+        total_out = len(matched)
+        return {
+            "ok": True,
+            "target": tgt,
+            "total_count": total_out,
+            "valid_count": valid_count,
+            "flagged_count": flagged_count,
+            "discarded_count": discarded_count,
+            "session_count": len(sessions_with_matches),
+            "samples": matched[:lim],
+        }
+
+    def dataset_trash_state(self, writer_id: str | None = None) -> dict:
+        """On-demand snapshot of trashed sessions/writers and discarded active samples."""
+        with self.lock:
+            wid = str(writer_id or "").strip() or self._writer_id_locked()
+        trashed_items = self.dataset_storage.list_trash(writer_id=wid)
+        discarded_samples: list[dict] = []
+        root = Path(self.dataset_storage.root)
+        try:
+            sess_rows = self.dataset_storage.list_sessions(writer_id=wid) if wid else self.dataset_storage.list_sessions()
+        except Exception:
+            sess_rows = []
+        finger_map = FINGER_LANDMARK_MAP
+
+        for row in sess_rows:
+            man_rel = row.get("manifest_relpath")
+            man_path = (root / man_rel) if man_rel else None
+            if man_path is None or not man_path.is_file():
+                continue
+            try:
+                man = json.loads(man_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            raw_samples = man.get("samples") if isinstance(man.get("samples"), list) else []
+            disc_hits = [s for s in raw_samples if isinstance(s, dict) and bool(s.get("discarded", False))]
+            if not disc_hits:
+                continue
+            sid = str(row.get("session_id") or "")
+            s_wid = str(row.get("writer_id") or wid or "")
+            s_created = float(row.get("created_at") or man.get("created_at") or 0.0)
+            npz_rel = row.get("npz_relpath")
+            npz_path = (root / npz_rel) if npz_rel else None
+            npz_arrays: dict | None = None
+            for smp in disc_hits:
+                flags = []
+                if bool(smp.get("fps_flag", False)):
+                    flags.append("LOW_FPS")
+                if bool(smp.get("visibility_flag", False)):
+                    flags.append("LOW_VIS")
+                flags.append("DISCARDED")
+                raw_st = smp.get("strokes_2d") or smp.get("cleaned_strokes") or smp.get("raw_strokes")
+                preview_strokes = self._downsample_norm_strokes(raw_st) if raw_st else []
+                if not preview_strokes and npz_path is not None and npz_path.is_file():
+                    if npz_arrays is None:
+                        try:
+                            with np.load(npz_path, allow_pickle=False) as z:
+                                npz_arrays = {
+                                    "landmarks_raw": z["landmarks_raw"] if "landmarks_raw" in z else None,
+                                    "tracking_valid": z["tracking_valid"] if "tracking_valid" in z else None,
+                                }
+                        except Exception:
+                            npz_arrays = {}
+                    lm = npz_arrays.get("landmarks_raw")
+                    tv_arr = npz_arrays.get("tracking_valid")
+                    if lm is not None and len(lm) > 0:
+                        sf = max(0, int(smp.get("start_frame", 0) or 0))
+                        ef = min(len(lm) - 1, int(smp.get("end_frame", len(lm) - 1) or (len(lm) - 1)))
+                        tip_idx = int(finger_map.get(str(smp.get("finger") or "index"), 8))
+                        pts = [
+                            (float(lm[fi, tip_idx, 0]), float(lm[fi, tip_idx, 1]))
+                            for fi in range(sf, ef + 1)
+                            if (tv_arr is None or fi >= len(tv_arr) or bool(tv_arr[fi]))
+                            and np.isfinite(lm[fi, tip_idx, :2]).all()
+                        ]
+                        if pts:
+                            preview_strokes = self._downsample_norm_strokes([pts])
+                discarded_samples.append({
+                    "writer_id": s_wid,
+                    "session_id": sid,
+                    "sample_id": str(smp.get("sample_id") or ""),
+                    "target_text": str(smp.get("target_text") or ""),
+                    "effective_label": self._effective_sample_label(smp),
+                    "created_at": s_created,
+                    "flags": flags,
+                    "preview_strokes": preview_strokes,
+                })
+
+        discarded_samples.sort(key=lambda x: (-x["created_at"], x["session_id"], x["sample_id"]))
+        trashed_sample_total = sum(int(i.get("sample_count") or 0) for i in trashed_items)
+        return {
+            "ok": True,
+            "writer_id": wid,
+            "trashed_items": trashed_items,
+            "discarded_samples": discarded_samples,
+            "trashed_count": len(trashed_items),
+            "discarded_count": len(discarded_samples),
+            "total_recoverable_samples": len(discarded_samples) + trashed_sample_total,
+        }
+
     def dataset_replay(
         self,
         writer_id: str,
@@ -604,12 +1060,62 @@ class WebRuntime:
             )
             return st
 
+    def _personal_predictor_locked(self, writer_id: str) -> PersonalPredictor:
+        pred = self._personal_predictors.get(writer_id)
+        if pred is None:
+            p_path = Path(self.dataset_storage.root) / "models" / writer_id / "personal_predictor.json"
+            pred = PersonalPredictor(storage_path=p_path)
+            self._personal_predictors[writer_id] = pred
+        return pred
+
+    def _collect_strokes_for_prediction_locked(self, payload: dict) -> list:
+        raw_strokes = payload.get("raw_strokes")
+        if raw_strokes is not None:
+            return raw_strokes
+        if self.collect is not None:
+            slices = self.collect.latest_sample_slices()
+            if slices and slices.get("raw_strokes"):
+                return slices["raw_strokes"]
+        if self.session.canvas.active and len(self.session.canvas.active) >= 2:
+            return [list(self.session.canvas.active)]
+        if self.session.canvas.strokes:
+            return [list(self.session.canvas.strokes[-1].raw_points)]
+        return []
+
     def training_command(self, op: str, payload: dict | None = None) -> dict:
         data = payload or {}
         with self.lock:
             wid = self._writer_id_locked()
             if not wid:
                 raise ValueError("INVALID_STATE: Select or create a profile first.")
+            if op == "personal_predict":
+                strokes = self._collect_strokes_for_prediction_locked(data)
+                pred = self._personal_predictor_locked(wid).predict(strokes, top_k=3)
+                self.last_training_prediction = pred
+                return {"ok": True, "prediction": pred}
+            if op == "correct_and_learn":
+                label = str(data.get("label") or "").strip()
+                if not label:
+                    raise ValueError("label is required")
+                strokes = self._collect_strokes_for_prediction_locked(data)
+                if not strokes:
+                    raise ValueError("No stroke available to learn from")
+                val_set = data.get("val_set")
+                parsed_val = None
+                if isinstance(val_set, list):
+                    parsed_val = [
+                        (str(item["label"]), item["strokes"])
+                        for item in val_set
+                        if isinstance(item, dict) and item.get("label") and item.get("strokes")
+                    ]
+                pp = self._personal_predictor_locked(wid)
+                res = pp.correct_and_learn(label, strokes, val_set=parsed_val)
+                pred = pp.predict(strokes, top_k=3)
+                self.last_training_prediction = pred
+                return {**res, "prediction": pred}
+            if op == "personal_rollback":
+                rolled = self._personal_predictor_locked(wid).rollback()
+                return {"ok": True, "rolled_back": rolled}
             if op == "train":
                 force_p = bool(data.get("force_promote", False))
                 if data.get("sync"):
@@ -776,7 +1282,12 @@ class WebRuntime:
 
     def _on_recognition_result(self, word_id, state):
         with self.lock:
-            pass
+            self.session.canvas.invalidate()
+            raw_sent = self._sentence_text_locked()
+            self._composed_sentence_cache = self.sentence_composer.compose_stage1(
+                raw_sent,
+                input_mode=self.recognition_mode,
+            )
 
     def _clear_live_buffers_locked(self):
         self.frame = self.last_frame = self.tip_xy = None
@@ -881,6 +1392,10 @@ class WebRuntime:
             "track_selected_finger": bool(getattr(c, "track_selected_finger", False)),
             "tracking_mode": t_mode,
             "tracking_anchor": normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip")),
+            "smoothness_preset": normalize_smoothness_preset(getattr(c, "smoothness_preset", "smooth")),
+            "deadband_px": float(getattr(c, "deadband_px", 3.0)),
+            "min_point_dist_px": float(getattr(c, "min_point_dist_px", 2.5)),
+            "browser_gpu_tracking": bool(getattr(c, "browser_gpu_tracking", False)),
             "tracking_status": t_status,
             "tracking_reason": t_reason,
             "finger_warning": self.last_finger_warning,
@@ -1181,6 +1696,14 @@ class WebRuntime:
             cfg_updates["cap_mode"] = bool(payload["cap_mode"])
         if "cap_conf_threshold" in payload:
             cfg_updates["cap_conf_threshold"] = float(payload["cap_conf_threshold"])
+        if "browser_gpu_tracking" in payload:
+            cfg_updates["browser_gpu_tracking"] = bool(payload["browser_gpu_tracking"])
+        if "smoothness_preset" in payload:
+            sp_name = normalize_smoothness_preset(payload["smoothness_preset"])
+            cfg_updates["smoothness_preset"] = sp_name
+            for k, v in SMOOTHNESS_PRESETS[sp_name].items():
+                if k not in payload:
+                    cfg_updates[k] = float(v)
         if "tracking_mode" in payload:
             t_mode = normalize_tracking_mode(payload["tracking_mode"])
             cfg_updates["tracking_mode"] = t_mode
@@ -2183,6 +2706,16 @@ class WebRuntime:
                 self.error = None
                 self.message = f"Dataset consent v{rec.consent_version} saved for pseudonymous writer {wid}."
             elif action == "dataset_delete_my_data":
+                if bool(payload.get("move_to_trash", False)):
+                    wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                    if not wid:
+                        raise ValueError("MISSING_FIELD: Select a profile before moving dataset files to Trash.")
+                    reason = str(payload.get("reason") or "user_delete").strip()[:200] or "user_delete"
+                    result = self.dataset_storage.trash_writer_data(wid, reason=reason, timestamp=self.wall_clock())
+                    self._invalidate_dataset_cache_locked()
+                    self.error = None
+                    self.message = f"Moved {result['sample_count']} sample(s) for writer {wid} to Trash (recoverable)."
+                    return result
                 if self.profile is None or self.profile_settings is None:
                     raise ValueError("INVALID_STATE: Select a profile before deleting dataset files.")
                 if self.enabled or self.calibrating:
@@ -2192,19 +2725,137 @@ class WebRuntime:
                 self._invalidate_dataset_cache_locked()
                 self.error = None
                 self.message = f"Deleted {result['files_removed']} dataset file(s) for writer {wid}."
+            elif action == "dataset_trash_writer":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                if not wid:
+                    raise ValueError("MISSING_FIELD: Select a profile before moving dataset files to Trash.")
+                reason = str(payload.get("reason") or "user_delete").strip()[:200] or "user_delete"
+                result = self.dataset_storage.trash_writer_data(wid, reason=reason, timestamp=self.wall_clock())
+                self._invalidate_dataset_cache_locked()
+                self.error = None
+                self.message = f"Moved {result['sample_count']} sample(s) for writer {wid} to Trash (recoverable)."
+                return result
+            elif action == "dataset_trash_session":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                sid = str(payload.get("session_id") or "").strip()
+                if not wid or not sid:
+                    raise ValueError("MISSING_FIELD: writer_id and session_id are required to delete a session.")
+                reason = str(payload.get("reason") or "user_delete").strip()[:200] or "user_delete"
+                result = self.dataset_storage.trash_session(wid, sid, reason=reason, timestamp=self.wall_clock())
+                self._invalidate_dataset_cache_locked()
+                self.error = None
+                self.message = f"Moved session {sid} to Trash (recoverable)."
+                return result
+            elif action == "dataset_samples_restore":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                if not wid:
+                    raise ValueError("MISSING_FIELD: writer_id or active profile is required to restore samples.")
+                raw_samples = payload.get("samples")
+                target_lbl = str(payload.get("target") or "").strip() if payload.get("target") is not None else None
+                restore_all = bool(payload.get("restore_all", False))
+                if isinstance(raw_samples, list) and raw_samples:
+                    res = self.dataset_storage.restore_discarded_samples(
+                        wid,
+                        samples=raw_samples,
+                        timestamp=self.wall_clock(),
+                    )
+                elif target_lbl:
+                    res = self.dataset_storage.restore_discarded_samples(
+                        wid,
+                        target=target_lbl,
+                        timestamp=self.wall_clock(),
+                    )
+                elif restore_all:
+                    res = self.dataset_storage.restore_discarded_samples(
+                        wid,
+                        timestamp=self.wall_clock(),
+                    )
+                else:
+                    raise ValueError("MISSING_FIELD: Provide samples, target, or restore_all=true.")
+                self._invalidate_dataset_cache_locked()
+                self.error = None
+                self.message = f"Restored {res['restored_count']} discarded sample(s)."
+                return res
+            elif action == "dataset_restore_trash":
+                tid = str(payload.get("trash_id") or "").strip()
+                restore_all = bool(payload.get("restore_all", False))
+                if restore_all:
+                    wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or None)
+                    items = self.dataset_storage.list_trash(writer_id=wid)
+                    restored_sessions: list[str] = []
+                    restored_samples = 0
+                    restored_count = 0
+                    errs: list[dict[str, str]] = []
+                    for item in items:
+                        try:
+                            r = self.dataset_storage.restore_trash(item["trash_id"])
+                            restored_count += 1
+                            restored_sessions.extend(r.get("restored_sessions") or [])
+                            restored_samples += int(r.get("restored_samples") or 0)
+                        except Exception as exc:
+                            errs.append({"trash_id": item["trash_id"], "error": str(exc)})
+                    self._invalidate_dataset_cache_locked()
+                    self.error = None
+                    self.message = f"Restored {restored_count} trash item(s) ({restored_samples} sample(s))."
+                    return {
+                        "ok": True,
+                        "restored_count": restored_count,
+                        "restored_sessions": restored_sessions,
+                        "restored_samples": restored_samples,
+                        "errors": errs,
+                    }
+                if not tid:
+                    raise ValueError("MISSING_FIELD: trash_id or restore_all=true is required.")
+                res = self.dataset_storage.restore_trash(tid)
+                self._invalidate_dataset_cache_locked()
+                self.error = None
+                self.message = f"Restored {res['restored_samples']} sample(s) from Trash."
+                return res
+            elif action == "dataset_purge_trash":
+                tid = str(payload.get("trash_id") or "").strip() or None
+                empty_all = bool(payload.get("empty_all", False))
+                if tid is None and not empty_all:
+                    raise ValueError("MISSING_FIELD: trash_id or empty_all=true is required.")
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or None)
+                res = self.dataset_storage.purge_trash(trash_id=tid, writer_id=None if tid else wid)
+                self.error = None
+                self.message = f"Permanently removed {res['purged_count']} item(s) from Trash."
+                return res
             elif action == "dataset_sample_revise":
                 wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
                 sid = str(payload.get("session_id") or "").strip()
                 smp_id = str(payload.get("sample_id") or "").strip()
-                rev_action = str(payload.get("revision_action") or "").strip()
+                raw_rev = str(payload.get("revision_action") or "").strip().upper()
+                status_hint = str(payload.get("status") or "").strip().lower()
+                corrected_text = (
+                    payload.get("corrected_text")
+                    if payload.get("corrected_text") is not None
+                    else payload.get("target_text")
+                )
+                if raw_rev:
+                    rev_action = {"RESTORE": "CORRECT", "REVISE": "WRONG_TEXT"}.get(raw_rev, raw_rev)
+                elif status_hint in ("discarded", "discard"):
+                    rev_action = "DISCARD"
+                elif status_hint in ("ok", "correct", "restored", "restore"):
+                    rev_action = "CORRECT"
+                elif payload.get("discarded") is True:
+                    rev_action = "DISCARD"
+                elif payload.get("discarded") is False or payload.get("restore") is True or payload.get("correct") is True:
+                    rev_action = "CORRECT"
+                elif corrected_text is not None and str(corrected_text).strip():
+                    rev_action = "WRONG_TEXT"
+                else:
+                    rev_action = ""
                 if not wid or not sid or not smp_id or not rev_action:
-                    raise ValueError("writer_id, session_id, sample_id, and revision_action are required")
+                    raise ValueError(
+                        "MISSING_FIELD: writer_id, session_id, sample_id, and revision_action are required"
+                    )
                 updated = self.dataset_storage.revise_sample_label(
                     wid,
                     sid,
                     smp_id,
                     action=rev_action,
-                    corrected_text=payload.get("corrected_text"),
+                    corrected_text=corrected_text,
                     letter_boundaries=payload.get("letter_boundaries"),
                     note=str(payload.get("note") or ""),
                     timestamp=self.wall_clock(),
@@ -2212,12 +2863,182 @@ class WebRuntime:
                 self._invalidate_dataset_cache_locked()
                 self.error = None
                 self.message = f"Updated sample {updated.sample_id} ({rev_action.upper()})."
+                return {
+                    "ok": True,
+                    "sample_id": updated.sample_id,
+                    "session_id": sid,
+                    "writer_id": wid,
+                    "revision_action": rev_action,
+                    "discarded": bool(updated.discarded),
+                    "confirmed": bool(updated.confirmed),
+                }
+            elif action == "dataset_samples_bulk_discard":
+                default_wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                items = payload.get("samples")
+                if not isinstance(items, list) or not items:
+                    raise ValueError("MISSING_FIELD: samples list is required for bulk discard")
+                reason = str(payload.get("reason") or "user_discard").strip()[:200] or "user_discard"
+                discarded_count = 0
+                errs: list[dict[str, str]] = []
+                for entry in items:
+                    if not isinstance(entry, dict):
+                        errs.append({"sample_id": "", "error": "Invalid sample entry"})
+                        continue
+                    e_wid = str(entry.get("writer_id") or default_wid).strip()
+                    e_sid = str(entry.get("session_id") or "").strip()
+                    e_smp = str(entry.get("sample_id") or "").strip()
+                    if not e_wid or not e_sid or not e_smp:
+                        errs.append({"sample_id": e_smp, "error": "Missing writer_id, session_id, or sample_id"})
+                        continue
+                    try:
+                        self.dataset_storage.revise_sample_label(
+                            e_wid,
+                            e_sid,
+                            e_smp,
+                            action="DISCARD",
+                            note=reason,
+                            timestamp=self.wall_clock(),
+                        )
+                        discarded_count += 1
+                    except Exception as exc:
+                        errs.append({"sample_id": e_smp, "session_id": e_sid, "error": str(exc)})
+                self._invalidate_dataset_cache_locked()
+                self.error = None
+                self.message = f"Discarded {discarded_count} sample(s)."
+                return {"ok": True, "discarded_count": discarded_count, "errors": errs}
+            elif action == "training_train_targeted":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                if not wid:
+                    raise ValueError("MISSING_FIELD: Select or create a profile before training.")
+                raw_targets = payload.get("targets")
+                targets = [str(t).strip() for t in raw_targets if str(t).strip()] if isinstance(raw_targets, list) else []
+                focus_t = str(payload.get("focus_target") or "").strip() or None
+                subset_only = payload.get("subset_only")
+                if subset_only is not None:
+                    subset_only = bool(subset_only)
+                include_flagged = bool(payload.get("include_flagged", False))
+                allow_single = bool(payload.get("allow_single_session", True))
+                force_p = bool(payload.get("force_promote", False))
+                return self.training_studio.start_targeted_training_async(
+                    wid,
+                    targets=targets or None,
+                    focus_target=focus_t,
+                    subset_only=subset_only,
+                    include_flagged=include_flagged,
+                    allow_single_session=allow_single,
+                    force_promote=force_p,
+                )
+            elif action == "training_rollback":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                if not wid:
+                    raise ValueError("MISSING_FIELD: Select or create a profile before rolling back.")
+                ver = payload.get("target_version")
+                reg = self.training_studio.rollback_model(wid, int(ver) if ver is not None else None)
+                return {"ok": True, "registry": reg, "training": self.training_studio.targeted_status(wid)}
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
             elif isinstance(action, str) and action.startswith("collect_"):
                 self._collect_command(action, payload)
             elif (self.free_session is not None or self.collect is not None) and action in ("settings", "calibrate", "clear", "undo", "redo", "save"):
                 raise ValueError("Finish practice or Collect Data before editing the free-writing canvas or settings.")
+            elif action == 'set_recognition_mode':
+                self.recognition_mode = normalize_input_mode(payload.get('mode'))
+                self.message = f"Recognition mode: {self.recognition_mode}"
+                return {"ok": True, "recognition_mode": self.recognition_mode}
+            elif action == 'confirm_word':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before confirming word text.')
+                wid = int(payload['word_id'])
+                confirmed = str(payload.get('text', '')).strip()
+                raw_guess = str(payload.get('raw_guess', '')).strip()
+                session.canvas.edit_word_text(wid, confirmed)
+                word_marks = [m for m in session.canvas.strokes if m.word_id == wid]
+                strokes_raw = [list(m.raw_points) for m in word_marks]
+                prev_tok = ""
+                pp_tok = ""
+                geoms = session.canvas.word_geometries
+                ordered_wids = sorted(geoms.keys(), key=lambda w: geoms[w].bbox[0]) if geoms else []
+                if wid in ordered_wids:
+                    idx = ordered_wids.index(wid)
+                    if idx >= 1:
+                        rs = session.canvas.recognition_states.get(ordered_wids[idx - 1])
+                        prev_tok = (getattr(rs, "text", None) or "").strip()
+                    if idx >= 2:
+                        rs2 = session.canvas.recognition_states.get(ordered_wids[idx - 2])
+                        pp_tok = (getattr(rs2, "text", None) or "").strip()
+                self.word_predictor.confirm_and_learn(
+                    strokes_raw,
+                    strokes_raw,
+                    raw_guess,
+                    confirmed,
+                    prev_token=prev_tok,
+                    prev_prev_token=pp_tok,
+                    run_async=True,
+                )
+                self.sentence_composer.invalidate_polish()
+                raw_sent = self._sentence_text_locked()
+                self._composed_sentence_cache = self.sentence_composer.compose_stage1(raw_sent, input_mode=self.recognition_mode)
+                self.message = f"Confirmed '{confirmed}' and scheduled learning."
+                return {"ok": True, "sentence": self._composed_sentence_cache}
+            elif action == 'accept_word_suggestion':
+                word = str(payload.get('text') or payload.get('word') or '').strip()
+                if not word:
+                    raise ValueError('Suggestion word is required.')
+                # Text-only append (never synthesizes fake ink strokes on canvas).
+                self._accepted_suggestion_tokens.append(word)
+                self.sentence_composer.invalidate_polish()
+                raw_sent = self._sentence_text_locked()
+                self._composed_sentence_cache = self.sentence_composer.compose_stage1(raw_sent, input_mode=self.recognition_mode)
+                self.message = f"Appended '{word}' to sentence."
+                return {"ok": True, "tokens": list(self._accepted_suggestion_tokens), "sentence": self._composed_sentence_cache}
+            elif action == 'undo_word_suggestion':
+                popped = self._accepted_suggestion_tokens.pop() if self._accepted_suggestion_tokens else None
+                self.sentence_composer.invalidate_polish()
+                raw_sent = self._sentence_text_locked()
+                self._composed_sentence_cache = self.sentence_composer.compose_stage1(raw_sent, input_mode=self.recognition_mode)
+                return {"ok": True, "undone": popped, "tokens": list(self._accepted_suggestion_tokens), "sentence": self._composed_sentence_cache}
+            elif action == 'polish_sentence':
+                raw_sent = str(payload.get('text') or self._sentence_text_locked()).strip()
+                def _on_polished(res):
+                    with self.lock:
+                        self._composed_sentence_cache = {k: v for k, v in res.items() if k != "cancelled"}
+                gen = self.sentence_composer.schedule_polish(raw_sent, input_mode=self.recognition_mode, on_done=_on_polished)
+                return {"ok": True, "scheduled": True, "generation": gen}
+            elif action == 'replace_canvas_clean_script':
+                if self.free_session is not None:
+                    raise ValueError('Exit practice before applying clean script.')
+                canvas = session.canvas
+                if canvas.word_buffer.state.value == 'OPEN' or canvas.active:
+                    canvas.end()
+                    canvas.complete_word()
+                chosen_text = str(payload.get('text') or '').strip()
+                if not chosen_text:
+                    chosen_text = str(
+                        self._composed_sentence_cache.get('professional')
+                        or self._composed_sentence_cache.get('clean_grammar')
+                        or self._composed_sentence_cache.get('raw')
+                        or self._sentence_text_locked()
+                    ).strip()
+                # Non-destructive switch to FONT view; map words onto recognition_states via edit_word_text
+                # so Undo restores exact prior states and raw_points remain completely untouched.
+                words = [w for w in chosen_text.split() if w]
+                ordered_wids = sorted(canvas.word_geometries.keys(), key=lambda w: canvas.word_geometries[w].bbox[0]) if canvas.word_geometries else []
+                if ordered_wids and words:
+                    if len(words) == len(ordered_wids):
+                        for wid, w_txt in zip(ordered_wids, words):
+                            canvas.edit_word_text(wid, w_txt)
+                    elif len(ordered_wids) == 1:
+                        canvas.edit_word_text(ordered_wids[0], chosen_text)
+                    else:
+                        for i, wid in enumerate(ordered_wids):
+                            w_txt = words[i] if i < len(words) else ""
+                            if w_txt:
+                                canvas.edit_word_text(wid, w_txt)
+                self._previous_view_mode_before_clean = canvas.view_mode.value if hasattr(canvas.view_mode, 'value') else str(canvas.view_mode)
+                canvas.set_view_mode('FONT')
+                canvas.invalidate()
+                self.message = f"Clean script ready: {chosen_text}"
+                return {"ok": True, "view_mode": "FONT", "text": chosen_text, "reversible": True}
             elif action == 'view_mode':
                 if self.free_session is not None:
                     raise ValueError('Exit practice before changing view mode.')
@@ -2562,6 +3383,42 @@ class WebRuntime:
                 self.message = f"Detected pointing finger: {res['finger']}."
             elif action in ("apply_calibration", "save_calibration"):
                 return self._apply_calibration_locked()
+            elif action == "reset_calibration_defaults":
+                defaults = Config()
+                self.config = replace(
+                    self.config,
+                    reach_box=defaults.reach_box,
+                    reach_quad=None,
+                    min_cutoff=defaults.min_cutoff,
+                    beta=defaults.beta,
+                    d_cutoff=defaults.d_cutoff,
+                    baseline_palm_scale=0.0,
+                )
+                self.session.config = self.config
+                self.session.canvas.config = self.config
+                self.session.filter.config = self.config
+                self.session.filter.reset()
+                if self.profile_settings is not None:
+                    self.profile_settings = replace(
+                        self.profile_settings,
+                        reach_box=defaults.reach_box,
+                        reach_quad=None,
+                        min_cutoff=defaults.min_cutoff,
+                        beta=defaults.beta,
+                        d_cutoff=defaults.d_cutoff,
+                        palm_scale=0.0,
+                        short_calibration=None,
+                        full_calibration=None,
+                        updated_at=self.wall_clock(),
+                    )
+                    if self.profile and self.profile.get("folder"):
+                        try:
+                            storage = ProfileStorage(Path(self.profile["folder"]) / PROFILE_FILENAME)
+                            storage.save(self.profile_settings)
+                        except OSError:
+                            pass
+                self.message = "Calibration reset to safe defaults. Collected dataset samples were kept."
+                return {"ok": True, "board_unlocked": True, "calibration_data": self.calibration_data()}
             elif action in ("clear", "undo", "redo", "save"):
                 session.interrupt()
                 if action == "save":
@@ -2607,6 +3464,245 @@ class WebRuntime:
         if expired is not None:
             self.camera_lifecycle.wait_pending_releases(timeout_s=min(0.25, self.config.capture_join_seconds))
         return snap
+
+    def calibration_data(self) -> dict:
+        """Fast, non-blocking read-only summary of profile, calibration, and cached dataset stats."""
+        with self.lock:
+            c = self.config
+            ps = self.profile_settings
+            prof = self.profile
+            wid = self._writer_id_locked()
+            record, sessions = (
+                self._cached_writer_consent_and_sessions_locked(wid)
+                if wid is not None
+                else (None, [])
+            )
+            total_samples = sum(int(s.get("num_samples", 0)) for s in sessions)
+            flagged_samples = sum(int(s.get("flagged_samples", s.get("num_flagged", 0)) or 0) for s in sessions)
+            valid_samples = max(0, total_samples - flagged_samples)
+
+            short_cal = getattr(ps, "short_calibration", None) if ps is not None else None
+            full_cal = getattr(ps, "full_calibration", None) if ps is not None else None
+            has_saved_cal = bool(short_cal or full_cal)
+            ns = getattr(ps, "noise_summary", None) if ps is not None else None
+            rms_jitter = None
+            if isinstance(short_cal, dict) and short_cal.get("rms_jitter") is not None:
+                rms_jitter = float(short_cal["rms_jitter"])
+            elif ns is not None and getattr(ns, "stationary_rms_px", 0.0):
+                rms_jitter = float(ns.stationary_rms_px)
+            last_saved_at = None
+            if isinstance(full_cal, dict) and full_cal.get("saved_at"):
+                last_saved_at = full_cal.get("saved_at")
+            elif isinstance(short_cal, dict) and short_cal.get("saved_at"):
+                last_saved_at = short_cal.get("saved_at")
+            elif ps is not None and getattr(ps, "updated_at", 0.0):
+                last_saved_at = float(ps.updated_at)
+
+            prof_folder = Path(prof["folder"]) if (prof and prof.get("folder")) else None
+            prof_file_path = str(prof_folder / PROFILE_FILENAME) if prof_folder else None
+            finger_name = str(getattr(c, "pen_finger", "index"))
+            finger_idx = c.fingers.get(finger_name, c.index_tip)
+            cam_fp = getattr(ps, "camera_fingerprint", None) if ps is not None else None
+            if not isinstance(cam_fp, dict):
+                cam_fp = {"camera_id": c.camera, "width": c.camera_width, "height": c.camera_height, "fps": c.reference_fps}
+
+            profile_info = {
+                "id": prof.get("id") if prof else None,
+                "name": prof.get("name") if prof else "Guest",
+                "hand_preference": str(c.preferred_handedness or getattr(ps, "handedness", "Right") or "Right"),
+                "selected_fingertip": f"{finger_name.title()} ({finger_idx})",
+                "mirror_state": bool(c.mirror),
+                "file_path": prof_file_path,
+            }
+            cal_info = {
+                "status": "SAVED" if has_saved_cal else "DEFAULT",
+                "reach_box": [round(float(x), 4) for x in c.reach_box],
+                "rms_jitter": round(rms_jitter, 4) if rms_jitter is not None else None,
+                "min_cutoff": round(float(c.min_cutoff), 4),
+                "beta": round(float(c.beta), 4),
+                "d_cutoff": round(float(c.d_cutoff), 4),
+                "palm_scale": round(float(getattr(c, "baseline_palm_scale", 0.0) or getattr(ps, "palm_scale", 0.0) or 0.0), 4),
+                "camera_fingerprint": cam_fp,
+                "using_defaults": not has_saved_cal,
+                "last_saved_at": last_saved_at,
+            }
+            dataset_summary = {
+                "writer_id": wid,
+                "consent_accepted": bool(record is not None and record.is_active()),
+                "session_count": len(sessions),
+                "total_samples": total_samples,
+                "valid_samples": valid_samples,
+                "flagged_samples": flagged_samples,
+                "data_root": str(self.dataset_storage.root),
+            }
+            raw_json = {
+                "profile": profile_info,
+                "calibration": cal_info,
+                "dataset_summary": dataset_summary,
+                "smoothness_preset": getattr(c, "smoothness_preset", "smooth"),
+                "tracking_mode": normalize_tracking_mode(getattr(c, "tracking_mode", "LOCKED_HAND")),
+                "tracking_anchor": normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip")),
+                "board_unlocked": True,
+                "calibration_required": False,
+            }
+            return {
+                "ok": True,
+                "profile": profile_info,
+                "calibration": cal_info,
+                "dataset_summary": dataset_summary,
+                "raw_profile_json": raw_json,
+            }
+
+    def database_overview(self) -> dict:
+        """On-demand read-only database overview (never called from /api/state)."""
+        cal_data = self.calibration_data()
+        root = Path(self.dataset_storage.root)
+        prof = cal_data["profile"]
+        cal = cal_data["calibration"]
+        wid_active = cal_data["dataset_summary"]["writer_id"]
+
+        # Pre-seed canonical coverage buckets so UI tiles always render cleanly even when empty.
+        lower_chars = {chr(c): 0 for c in range(ord("a"), ord("z") + 1)}
+        upper_chars = {chr(c): 0 for c in range(ord("A"), ord("Z") + 1)}
+        digit_chars = {chr(c): 0 for c in range(ord("0"), ord("9") + 1)}
+        symbol_list = [".", ",", "!", "?", "-", "'", ":", ";", "(", ")", "/", "+", "=", "@"]
+        symbol_chars = {s: 0 for s in symbol_list}
+        other_targets: dict[str, int] = {}
+
+        try:
+            sess_rows = self.dataset_storage.list_sessions(writer_id=wid_active) if wid_active else self.dataset_storage.list_sessions()
+        except Exception:
+            sess_rows = []
+
+        disk_bytes = 0
+        if root.is_dir():
+            for fp in root.rglob("*"):
+                if fp.is_file():
+                    try:
+                        disk_bytes += int(fp.stat().st_size)
+                    except OSError:
+                        pass
+
+        sessions_out: list[dict] = []
+        total_samples = 0
+        valid_samples = 0
+        flagged_samples = 0
+        discarded_samples = 0
+
+        for row in sess_rows:
+            man_rel = row.get("manifest_relpath")
+            man_path = (root / man_rel) if man_rel else None
+            man_data: dict = {}
+            if man_path is not None and man_path.is_file():
+                try:
+                    man_data = json.loads(man_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    man_data = {}
+            raw_samples = man_data.get("samples") if isinstance(man_data.get("samples"), list) else []
+            s_out: list[dict] = []
+            s_valid = 0
+            s_flagged = 0
+            for smp in raw_samples:
+                if not isinstance(smp, dict):
+                    continue
+                target = str(smp.get("target_text") or smp.get("label") or "").strip()
+                discarded = bool(smp.get("discarded", False))
+                fps_flag = bool(smp.get("fps_flag", False))
+                vis_flag = bool(smp.get("visibility_flag", False))
+                flags = []
+                if fps_flag:
+                    flags.append("LOW_FPS")
+                if vis_flag:
+                    flags.append("LOW_VIS")
+                if discarded:
+                    flags.append("DISCARDED")
+                status = "DISCARDED" if discarded else ("FLAGGED" if (fps_flag or vis_flag) else "VALID")
+
+                total_samples += 1
+                if discarded:
+                    discarded_samples += 1
+                elif flags:
+                    flagged_samples += 1
+                    s_flagged += 1
+                else:
+                    valid_samples += 1
+                    s_valid += 1
+
+                if not discarded and target:
+                    if len(target) == 1 and target in lower_chars:
+                        lower_chars[target] += 1
+                    elif len(target) == 1 and target in upper_chars:
+                        upper_chars[target] += 1
+                    elif len(target) == 1 and target in digit_chars:
+                        digit_chars[target] += 1
+                    elif len(target) == 1 and target in symbol_chars:
+                        symbol_chars[target] += 1
+                    else:
+                        other_targets[target] = other_targets.get(target, 0) + 1
+
+                s_out.append({
+                    "sample_id": str(smp.get("sample_id") or ""),
+                    "target_text": target,
+                    "label_type": str(smp.get("prompt_type") or smp.get("label_type") or ("char" if len(target) == 1 else "word")),
+                    "status": status,
+                    "flags": flags,
+                    "tracking_valid_pct": round(float(smp.get("visible_hand_pct", 0.0) or 0.0), 1),
+                    "effective_fps": round(float(smp.get("measured_fps", 0.0) or 0.0), 1),
+                })
+
+            sessions_out.append({
+                "session_id": str(row.get("session_id") or ""),
+                "writer_id": str(row.get("writer_id") or ""),
+                "protocol_id": str(row.get("protocol_id") or ""),
+                "created_at": float(row.get("created_at") or 0.0),
+                "sample_count": len(s_out),
+                "valid_count": s_valid,
+                "flagged_count": s_flagged,
+                "trigger_type": str(row.get("trigger_type") or ""),
+                "samples": s_out,
+            })
+
+        sessions_out.sort(key=lambda x: -x["created_at"])
+        unique_targets = (
+            sum(1 for v in lower_chars.values() if v > 0)
+            + sum(1 for v in upper_chars.values() if v > 0)
+            + sum(1 for v in digit_chars.values() if v > 0)
+            + sum(1 for v in symbol_chars.values() if v > 0)
+            + len(other_targets)
+        )
+        return {
+            "ok": True,
+            "data_root": str(root),
+            "active_profile": {
+                "id": prof["id"],
+                "name": prof["name"],
+                "hand_preference": prof["hand_preference"],
+                "selected_fingertip": prof["selected_fingertip"],
+                "reach_box": cal["reach_box"],
+                "rms_jitter": cal["rms_jitter"],
+                "min_cutoff": cal["min_cutoff"],
+                "beta": cal["beta"],
+                "using_defaults": cal["using_defaults"],
+            },
+            "consent_accepted": bool(cal_data["dataset_summary"]["consent_accepted"]),
+            "summary": {
+                "session_count": len(sessions_out),
+                "total_samples": total_samples,
+                "valid_samples": valid_samples,
+                "flagged_samples": flagged_samples,
+                "discarded_samples": discarded_samples,
+                "disk_bytes": disk_bytes,
+                "unique_targets": unique_targets,
+            },
+            "coverage": {
+                "lowercase_az": lower_chars,
+                "uppercase_az": upper_chars,
+                "digits_09": digit_chars,
+                "symbols": symbol_chars,
+                "other": other_targets,
+            },
+            "sessions": sessions_out,
+        }
 
     def _resolve_for_capture_start_locked(self) -> tuple[dict | None, bool]:
         if (self.camera_lifecycle.has_cached_target()
@@ -2935,13 +4031,45 @@ class WebRuntime:
                 last_epoch = epoch
                 last_encode_t = now
 
-    def snapshot(self, known=None):
+    def _sentence_text_locked(self) -> str:
+        canvas = self.session.canvas
+        geoms = canvas.word_geometries
+        recs = canvas.recognition_states
+        toks: list[str] = []
+        if geoms:
+            for wid in sorted(geoms.keys(), key=lambda w: geoms[w].bbox[0]):
+                rs = recs.get(wid)
+                txt = (getattr(rs, "text", None) or "").strip() if rs is not None else ""
+                if txt:
+                    toks.append(txt)
+        toks.extend(self._accepted_suggestion_tokens)
+        return " ".join(toks)
+
+    def _c5_snapshot_locked(self) -> dict:
+        raw_sent = self._sentence_text_locked()
+        tokens = [t for t in raw_sent.split() if t]
+        sugs = self.word_predictor.predict_next_words(tokens, limit=3)
+        if raw_sent != self._composed_sentence_cache.get("raw", ""):
+            self._composed_sentence_cache = self.sentence_composer.compose_stage1(raw_sent, input_mode=self.recognition_mode)
+        return {
+            "recognition_mode": self.recognition_mode,
+            "backend_status": self.hybrid_recognizer.backend_status(),
+            "next_words": sugs,
+            "accepted_tokens": list(self._accepted_suggestion_tokens),
+            "can_undo_suggestion": bool(self._accepted_suggestion_tokens),
+            "sentence": dict(self._composed_sentence_cache),
+        }
+
+    def snapshot(self, known=None, since_seq=None):
         with self.lock:
             self._tick_calibration_watchdogs_locked()
             c = self.config
             canvas = self.session.canvas
-            if not self.space_held: canvas.tick()
-            vectors = canvas.payload(known)
+            if not self.space_held:
+                canvas.tick()
+            elif canvas.scheduler is not None:
+                canvas.scheduler.tick()
+            vectors = canvas.payload(known, since_seq=since_seq)
             practice_state = None
             if self.free_session is not None:
                 practice_state = self.practice.state()
@@ -3025,7 +4153,19 @@ class WebRuntime:
                     tracking_anchor=normalize_tracking_anchor(getattr(c, "tracking_anchor", "stabilized_tip")),
                     handedness=None,
                 )
+            if not self.enabled:
+                health_status = "Off"
+            elif not self.camera_ready:
+                health_status = "Starting"
+            elif not finger_det and self.reason in (Reason.NO_HAND, Reason.STALE, Reason.HIJACK_OVERLAP):
+                health_status = "Hand Lost"
+            elif self.fps > 0 and self.fps < float(self.dataset_config.min_fps_gate):
+                health_status = "Low FPS"
+            else:
+                health_status = "Ready"
             return dict(state=self.session.pen.state.value, reason=self.reason.value,
+                        health_status=health_status,
+                        browser_gpu_tracking=bool(getattr(c, "browser_gpu_tracking", False)),
                         gate=gate,
                         board_unlocked=True,
                         can_open_board=True,
@@ -3081,6 +4221,7 @@ class WebRuntime:
                             reason=self.provider_available_cached[1],
                         ),
                         next_word_suggestions=next_suggestions,
+                        c5_cascade=self._c5_snapshot_locked(),
                         calibration_step=cal_state.get("step"),
                         poll_ms=c.browser_poll_ms, heartbeat_ms=c.browser_heartbeat_ms)
 
@@ -3574,6 +4715,9 @@ ROUTE_GROUPS = {
         "/api/dataset/consent",
         "/api/dataset/dashboard",
         "/api/dataset/replay",
+        "/api/dataset/target_history",
+        "/api/dataset/trash",
+        "/api/database/overview",
         "/api/fonts",
         "/favicon.ico",
         "/typography.js",
@@ -3591,10 +4735,12 @@ ROUTE_GROUPS = {
         "/training_studio_ui.js",
         "/airwrite/training_studio_ui.js",
         "/api/training/state",
+        "/api/training/targeted_status",
     },
     "B": {
         "/api/preview.jpg",
         "/api/calibration/state",
+        "/api/calibration/data",
         "/api/calibration/command",
     },
     "C": {
@@ -3609,18 +4755,23 @@ COMMAND_GROUPS = {
         "heartbeat",
         "camera_select", "camera_refresh",
         "dataset_consent_accept", "dataset_delete_my_data", "dataset_sample_revise",
+        "dataset_samples_bulk_discard", "training_train_targeted", "training_rollback",
+        "dataset_samples_restore", "dataset_trash_session", "dataset_trash_writer",
+        "dataset_restore_trash", "dataset_purge_trash",
         "profile_create", "profile_list", "profile_select",
         "profile_rename", "profile_delete", "profile_export", "profile_import",
         "profile_rollback", "profile_delete_samples"
     },
     "B": {
         "camera_start", "camera_stop", "stop", "pause",
-        "apply_calibration", "save_calibration",
+        "apply_calibration", "save_calibration", "reset_calibration_defaults",
         "studio_settings", "cap_pick_color", "cap_calibrate", "detect_pointing_finger"
     },
     "C": {
         "space", "clear", "undo", "redo", "save",
-        "edit_word_text", "insert_suggested_word", "align_toggle", "line_mode", "align_now",
+        "edit_word_text", "insert_suggested_word", "confirm_word", "set_recognition_mode",
+        "accept_word_suggestion", "undo_word_suggestion", "polish_sentence", "replace_canvas_clean_script",
+        "align_toggle", "line_mode", "align_now",
         "commit_word", "word_complete", "view_mode", "typography_settings",
         "practice_start", "practice_save", "practice_retry", "practice_next",
         "practice_target", "practice_exit", "profile_fit", "profile_apply", "profile_restore",
@@ -3675,12 +4826,19 @@ def make_server(runtime: WebRuntime, port: int):
                 known = params.get('revision', [None])[0]
                 client = params.get('client', [None])[0]
                 preview_vis = params.get('preview_visible', [None])[0]
+                since_seq_raw = params.get('since_seq', [None])[0]
+                since_seq = None
+                if since_seq_raw is not None:
+                    try:
+                        since_seq = int(since_seq_raw)
+                    except (TypeError, ValueError):
+                        since_seq = None
                 with runtime.lock:
                     if client and (runtime.owner == client or runtime.owner is None):
                         runtime.last_contact = runtime.clock()
                     if preview_vis is not None:
                         runtime.preview_requested = preview_vis not in ("0", "false", "no")
-                return self.reply(200, runtime.snapshot(known))
+                return self.reply(200, runtime.snapshot(known, since_seq=since_seq))
             if route == "/api/gate":
                 return self.reply(200, runtime.gate_info)
             if route == "/api/cameras":
@@ -3694,6 +4852,21 @@ def make_server(runtime: WebRuntime, port: int):
                 inc_syn = params.get("include_synthetic", ["1"])[0].lower() not in ("0", "false", "no")
                 use_rec = params.get("recognize", ["0"])[0].lower() in ("1", "true", "yes")
                 return self.reply(200, runtime.dataset_dashboard(include_synthetic=inc_syn, use_recognizer=use_rec))
+            if route == "/api/database/overview":
+                return self.reply(200, runtime.database_overview())
+            if route == "/api/dataset/target_history":
+                params = parse_qs(urlsplit(self.path).query)
+                tgt = params.get("target", [""])[0]
+                inc_disc = params.get("include_discarded", ["0"])[0].lower() in ("1", "true", "yes")
+                try:
+                    lim = int(params.get("limit", ["60"])[0])
+                except (TypeError, ValueError):
+                    lim = 60
+                return self.reply(200, runtime.target_history(tgt, include_discarded=inc_disc, limit=lim))
+            if route == "/api/dataset/trash":
+                params = parse_qs(urlsplit(self.path).query)
+                wid = params.get("writer_id", [""])[0].strip() or None
+                return self.reply(200, runtime.dataset_trash_state(writer_id=wid))
             if route == "/api/dataset/replay":
                 params = parse_qs(urlsplit(self.path).query)
                 wid = params.get("writer_id", [""])[0]
@@ -3733,6 +4906,13 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(200, js_file.read_bytes(), "application/javascript")
             if route == "/api/training/state":
                 return self.reply(200, runtime.training_state())
+            if route == "/api/training/targeted_status":
+                params = parse_qs(urlsplit(self.path).query)
+                wid = params.get("writer_id", [""])[0].strip() or None
+                if not wid:
+                    with runtime.lock:
+                        wid = runtime._writer_id_locked()
+                return self.reply(200, runtime.training_studio.targeted_status(wid))
             if route in ("/wizard.css", "/airwrite/wizard.css"):
                 css_file = Path(__file__).resolve().parent / "wizard.css"
                 return self.reply(200, css_file.read_bytes(), "text/css")
@@ -3773,6 +4953,8 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(503, {"ok": False, "code": err["code"], "hint": err["hint"], "error": err["hint"]})
             if route == "/api/calibration/state":
                 return self.reply(200, runtime.calibration_state())
+            if route == "/api/calibration/data":
+                return self.reply(200, runtime.calibration_data())
                 
             # Group C: Board / Ink / Writing (Unlocked by default)
             if route in ("/api/ink.png", "/api/diagram", "/api/recognize"):
@@ -3867,6 +5049,7 @@ def make_server(runtime: WebRuntime, port: int):
                 return self.reply(200, {"ok": True, "state": gate["state"], "board_unlocked": True})
 
             if route != "/api/command":
+                self.drain_body()
                 gate = runtime.gate_info
                 return self.reply(423, {"error": f"Route '{route}' locked: unknown route", **gate})
 

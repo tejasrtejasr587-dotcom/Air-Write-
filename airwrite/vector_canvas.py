@@ -1,3 +1,4 @@
+from collections import deque
 from pathlib import Path
 from uuid import uuid4
 import cv2
@@ -47,6 +48,11 @@ class VectorCanvas:
         )
         self.last_stroke_ended = None
 
+        # Monotonic lossless stroke-point delta buffer (zero dropped vertices at low poll rates)
+        self._point_ring: deque[dict] = deque(maxlen=2048)
+        self._point_seq: int = 0
+        self._point_reset_seq: int = 0
+
     def set_view_mode(self, mode):
         if isinstance(mode, str):
             try:
@@ -91,8 +97,19 @@ class VectorCanvas:
         self.end(); self.tick()
         self.active = []; self.started = self.clock()
 
-    def append(self, point):
-        self.active.append(tuple(map(float, point)))
+    def append(self, point, timestamp_ms: float | None = None):
+        px, py = float(point[0]), float(point[1])
+        self.active.append((px, py))
+        self._point_seq += 1
+        t_ms = round(float(timestamp_ms if timestamp_ms is not None else self.clock() * 1000.0), 2)
+        dp = self.pad([(px, py)])[0]
+        self._point_ring.append({
+            "seq": self._point_seq,
+            "stroke_id": self.seq,
+            "x": round(float(dp[0]), 2),
+            "y": round(float(dp[1]), 2),
+            "t_ms": t_ms,
+        })
 
     def end(self):
         if self.active:
@@ -450,6 +467,8 @@ class VectorCanvas:
         self.word_geometries.clear(); self.recognition_states.clear()
         self.word_buffer.open_word(0)
         self.last_stroke_ended = None
+        self._point_ring.clear()
+        self._point_reset_seq = self._point_seq
         self.invalidate()
 
     @property
@@ -462,7 +481,7 @@ class VectorCanvas:
             return [(x * .75 + w * .125, y * .75 + h * .25) for x, y in points]
         return points
 
-    def payload(self, known=None):
+    def payload(self, known=None, since_seq=None):
         revision = f'{self.key}:{self.version}'
         if self.cache is None:
             self._ensure_layout()
@@ -488,10 +507,23 @@ class VectorCanvas:
                 width=self.config.pen_width * (.75 if self.enabled and self.mode == 'snap' else 1.),
                 word_id=None,
             )
+        delta_pts = []
+        delta_reset = False
+        if since_seq is not None:
+            try:
+                sq = int(since_seq)
+            except (TypeError, ValueError):
+                sq = 0
+            if sq < self._point_reset_seq:
+                delta_reset = True
+            delta_pts = [pt for pt in self._point_ring if pt["seq"] > sq]
         return dict(
             ink_revision=revision,
             ink=self.cache if revision != known else None,
             active=active,
+            point_seq=self._point_seq,
+            point_reset=delta_reset,
+            stroke_points_delta=delta_pts,
             align=self.enabled,
             mode=self.mode,
             baseline=self.baseline,

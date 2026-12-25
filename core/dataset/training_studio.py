@@ -60,6 +60,7 @@ class TrainingStudioManager:
         self.checkpoints = ModelCheckpointStore(storage.root)
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._targeted_jobs: dict[str, dict[str, Any]] = {}
         self._model_cache: dict[str, tuple[int, DualStreamLetterModel]] = {}
 
     def _config_path(self, writer_id: str) -> Path:
@@ -258,6 +259,161 @@ class TrainingStudioManager:
         t = threading.Thread(target=_worker, daemon=True, name=f"airwrite-train-{writer_id[:8]}")
         t.start()
         return {"status": "TRAINING", "already_running": False}
+
+    def start_targeted_training_async(
+        self,
+        writer_id: str,
+        *,
+        targets: list[str] | None = None,
+        focus_target: str | None = None,
+        subset_only: bool | None = None,
+        include_flagged: bool = False,
+        allow_single_session: bool = True,
+        force_promote: bool = False,
+    ) -> dict[str, Any]:
+        clean_targets: list[str] = []
+        for t in (targets or []):
+            s = str(t or "").strip()
+            if s and s not in clean_targets:
+                clean_targets.append(s)
+        eff_focus = str(focus_target or "").strip() or (clean_targets[0] if len(clean_targets) == 1 else None)
+        if subset_only is None:
+            eff_subset = len(clean_targets) >= 2
+        else:
+            eff_subset = bool(subset_only)
+
+        job_id = f"tj_{int(time.time() * 1000)}"
+        with self._lock:
+            cur = self._targeted_jobs.get(writer_id)
+            if cur and cur.get("status") == "RUNNING":
+                return {
+                    "ok": True,
+                    "status": "RUNNING",
+                    "already_running": True,
+                    "job_id": cur.get("job_id"),
+                    "targets": list(cur.get("targets") or []),
+                }
+            self._targeted_jobs[writer_id] = {
+                "status": "RUNNING",
+                "job_id": job_id,
+                "targets": list(clean_targets),
+                "focus_target": eff_focus,
+                "subset_only": eff_subset,
+                "include_flagged": bool(include_flagged),
+                "started_at": time.time(),
+            }
+            self._jobs[writer_id] = {
+                "status": "TRAINING",
+                "started_at": time.time(),
+                "error": None,
+                "result": None,
+            }
+
+        cfg = self.load_studio_config(writer_id)
+        alpha = float(cfg.get("alpha", DEFAULT_FUSION_ALPHA))
+        cleaner_strength = str(cfg.get("noise_filter_strength", "balanced"))
+
+        def _worker() -> None:
+            try:
+                res = train_and_evaluate_writer_model(
+                    self.storage,
+                    writer_id,
+                    alpha=alpha,
+                    cleaner_strength=cleaner_strength,
+                    exclude_flagged=not bool(include_flagged),
+                    force_promote=bool(force_promote),
+                    target_filter=clean_targets or None,
+                    focus_target=eff_focus,
+                    subset_only=eff_subset,
+                    allow_single_session=bool(allow_single_session),
+                )
+                norm_status = "DONE" if res.get("status") == "OK" else str(res.get("status") or "ERROR")
+                job_out = {
+                    "status": norm_status,
+                    "job_id": job_id,
+                    "finished_at": time.time(),
+                    "targets": list(clean_targets),
+                    "focus_target": eff_focus,
+                    "subset_only": eff_subset,
+                    "include_flagged": bool(include_flagged),
+                    "split_mode": res.get("split_mode"),
+                    "targets_trained": list(res.get("targets_trained") or []),
+                    "samples_used": int(res.get("samples_used", 0) or 0),
+                    "samples_discarded_excluded": int(res.get("samples_discarded_excluded", 0) or 0),
+                    "before_acc": res.get("before_acc"),
+                    "after_acc": res.get("after_acc"),
+                    "promoted": bool(res.get("promoted", False)),
+                    "promotion_status": res.get("promotion_status"),
+                    "version": res.get("version"),
+                    "active_version": res.get("active_version"),
+                    "focus_metrics": res.get("focus_metrics"),
+                    "per_target_metrics": res.get("per_target_metrics") or {},
+                    "reason": res.get("reason") or "",
+                }
+                with self._lock:
+                    self._model_cache.pop(writer_id, None)
+                    self._targeted_jobs[writer_id] = job_out
+                    self._jobs[writer_id] = {
+                        "status": "NOT_ENOUGH_DATA" if norm_status == "NOT_ENOUGH_DATA" else "READY",
+                        "finished_at": job_out["finished_at"],
+                        "error": None,
+                        "result": res,
+                    }
+            except Exception as exc:
+                err_out = {
+                    "status": "ERROR",
+                    "job_id": job_id,
+                    "finished_at": time.time(),
+                    "targets": list(clean_targets),
+                    "focus_target": eff_focus,
+                    "subset_only": eff_subset,
+                    "include_flagged": bool(include_flagged),
+                    "reason": str(exc),
+                }
+                with self._lock:
+                    self._targeted_jobs[writer_id] = err_out
+                    self._jobs[writer_id] = {
+                        "status": "ERROR",
+                        "finished_at": err_out["finished_at"],
+                        "error": str(exc),
+                        "result": None,
+                    }
+
+        th = threading.Thread(target=_worker, daemon=True, name=f"airwrite-target-train-{writer_id[:8]}")
+        th.start()
+        return {
+            "ok": True,
+            "status": "RUNNING",
+            "already_running": False,
+            "job_id": job_id,
+            "targets": list(clean_targets),
+            "focus_target": eff_focus,
+            "subset_only": eff_subset,
+            "include_flagged": bool(include_flagged),
+        }
+
+    def targeted_status(self, writer_id: str | None) -> dict[str, Any]:
+        if not writer_id:
+            return {
+                "ok": True,
+                "status": "IDLE",
+                "can_rollback": False,
+                "active_version": None,
+                "history_count": 0,
+            }
+        reg = self.checkpoints.load_registry(writer_id)
+        cur = reg.get("active_version")
+        promoted_versions = [int(h["version"]) for h in reg.get("history", []) if h.get("promoted") or int(h["version"]) == cur]
+        can_rollback = any(v != cur for v in promoted_versions)
+        with self._lock:
+            job = dict(self._targeted_jobs.get(writer_id) or {"status": "IDLE"})
+        return {
+            "ok": True,
+            **job,
+            "active_version": cur,
+            "history_count": len(reg.get("history", [])),
+            "can_rollback": can_rollback,
+        }
 
     def rollback_model(self, writer_id: str, target_version: int | None = None) -> dict[str, Any]:
         reg = self.checkpoints.rollback(writer_id, target_version=target_version)

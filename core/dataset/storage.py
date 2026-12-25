@@ -349,6 +349,14 @@ class DatasetStorage:
             label_revisions=revs,
             guide_mode=guide_mode_old,
             condition_tags=condition_tags_old,
+            attempt_index=int(getattr(old, "attempt_index", 1) or 1),
+            tracking_mode=str(getattr(old, "tracking_mode", "LOCKED_HAND") or "LOCKED_HAND"),
+            finger=str(getattr(old, "finger", "index") or "index"),
+            strokes_2d=old.strokes_2d,
+            raw_strokes=old.raw_strokes,
+            cleaned_strokes=old.cleaned_strokes,
+            removed_segments=old.removed_segments,
+            verified_text=(new_text if act == "WRONG_TEXT" else old.verified_text),
         )
         sess.samples[target_idx] = updated
         self.save_session(sess)
@@ -749,6 +757,380 @@ class DatasetStorage:
             "deleted": bool(removed_files),
             "files_removed": len(removed_files),
         }
+
+    # -- Recoverable Trash Bin & Non-Destructive Restore -----------------------
+    @property
+    def trash_dir(self) -> Path:
+        return self.root / "_trash"
+
+    @staticmethod
+    def _summarize_session_dir(sdir: Path) -> dict[str, Any]:
+        disk_bytes = 0
+        for p in sdir.rglob("*"):
+            if p.is_file():
+                try:
+                    disk_bytes += p.stat().st_size
+                except OSError:
+                    pass
+        sample_count = 0
+        targets_summary: dict[str, int] = {}
+        man_path = sdir / "manifest.json"
+        if man_path.is_file():
+            try:
+                man = json.loads(man_path.read_text(encoding="utf-8"))
+                for smp in man.get("samples", []):
+                    if not isinstance(smp, dict):
+                        continue
+                    sample_count += 1
+                    lbl = str(smp.get("verified_text") or smp.get("target_text") or "").strip()
+                    if lbl:
+                        targets_summary[lbl] = targets_summary.get(lbl, 0) + 1
+            except (OSError, ValueError):
+                pass
+        return {
+            "sample_count": sample_count,
+            "disk_bytes": disk_bytes,
+            "targets_summary": targets_summary,
+        }
+
+    @staticmethod
+    def _merge_target_counts(dst: dict[str, int], src: dict[str, int]) -> None:
+        for k, v in src.items():
+            dst[k] = dst.get(k, 0) + int(v)
+
+    def _new_trash_id(self) -> str:
+        return f"tr_{int(time.time() * 1000)}_{uuid4().hex[:6]}"
+
+    def trash_session(
+        self,
+        writer_id: str,
+        session_id: str,
+        *,
+        reason: str = "user_delete",
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Soft-delete one session by moving it atomically into _trash/<trash_id>/session/."""
+        wid = validate_safe_id(writer_id, "writer_id")
+        sid = validate_safe_id(session_id, "session_id")
+        sdir = self._session_dir(wid, sid)
+        if not sdir.is_dir():
+            raise FileNotFoundError(f"Session {wid}/{sid} not found")
+
+        summary = self._summarize_session_dir(sdir)
+        trash_id = self._new_trash_id()
+        entry_dir = self.trash_dir / trash_id
+        dst_dir = entry_dir / "session"
+        deleted_at = float(timestamp if timestamp is not None else time.time())
+
+        with self._meta_lock:
+            entry_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(sdir), str(dst_dir))
+            meta = {
+                "trash_id": trash_id,
+                "kind": "session",
+                "writer_id": wid,
+                "session_id": sid,
+                "deleted_at": deleted_at,
+                "reason": str(reason or "user_delete")[:200],
+                "session_count": 1,
+                "sample_count": summary["sample_count"],
+                "disk_bytes": summary["disk_bytes"],
+                "targets_summary": summary["targets_summary"],
+            }
+            _atomic_write_json(entry_dir / "trash_meta.json", meta)
+            if self.root.exists():
+                self._rebuild_root_metadata_locked()
+        return {"ok": True, **meta}
+
+    def trash_writer_data(
+        self,
+        writer_id: str,
+        *,
+        reason: str = "user_delete",
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Soft-delete a writer's dataset atomically into _trash/<trash_id>/writer/."""
+        wid = validate_safe_id(writer_id, "writer_id")
+        wdir = self._writer_dir(wid)
+        if not wdir.is_dir():
+            raise FileNotFoundError(f"Writer dataset {wid!r} not found")
+
+        session_count = 0
+        sample_count = 0
+        disk_bytes = 0
+        targets_summary: dict[str, int] = {}
+        for p in wdir.rglob("*"):
+            if p.is_file():
+                try:
+                    disk_bytes += p.stat().st_size
+                except OSError:
+                    pass
+        sparent = wdir / "sessions"
+        if sparent.is_dir():
+            for sdir in sorted(sparent.iterdir(), key=lambda p: p.name):
+                if sdir.is_dir() and (sdir / "manifest.json").is_file():
+                    session_count += 1
+                    ss = self._summarize_session_dir(sdir)
+                    sample_count += ss["sample_count"]
+                    self._merge_target_counts(targets_summary, ss["targets_summary"])
+
+        trash_id = self._new_trash_id()
+        entry_dir = self.trash_dir / trash_id
+        dst_dir = entry_dir / "writer"
+        deleted_at = float(timestamp if timestamp is not None else time.time())
+
+        with self._meta_lock:
+            entry_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(wdir), str(dst_dir))
+            meta = {
+                "trash_id": trash_id,
+                "kind": "writer",
+                "writer_id": wid,
+                "session_id": None,
+                "deleted_at": deleted_at,
+                "reason": str(reason or "user_delete")[:200],
+                "session_count": session_count,
+                "sample_count": sample_count,
+                "disk_bytes": disk_bytes,
+                "targets_summary": targets_summary,
+            }
+            _atomic_write_json(entry_dir / "trash_meta.json", meta)
+            if self.root.exists():
+                self._rebuild_root_metadata_locked()
+        return {"ok": True, **meta}
+
+    def list_trash(self, writer_id: str | None = None) -> list[dict[str, Any]]:
+        """List recoverable trashed datasets and sessions sorted newest-first."""
+        if not self.trash_dir.is_dir():
+            return []
+        items: list[dict[str, Any]] = []
+        for entry_dir in self.trash_dir.iterdir():
+            if not entry_dir.is_dir():
+                continue
+            mpath = entry_dir / "trash_meta.json"
+            if not mpath.is_file():
+                continue
+            try:
+                meta = json.loads(mpath.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            if writer_id is not None and meta.get("writer_id") != writer_id:
+                continue
+            items.append({
+                "trash_id": str(meta.get("trash_id") or entry_dir.name),
+                "kind": str(meta.get("kind") or "session"),
+                "writer_id": str(meta.get("writer_id") or ""),
+                "session_id": meta.get("session_id"),
+                "deleted_at": float(meta.get("deleted_at") or 0.0),
+                "reason": str(meta.get("reason") or "user_delete"),
+                "session_count": int(meta.get("session_count") or 0),
+                "sample_count": int(meta.get("sample_count") or 0),
+                "disk_bytes": int(meta.get("disk_bytes") or 0),
+                "targets_summary": dict(meta.get("targets_summary") or {}),
+            })
+        items.sort(key=lambda x: (-x["deleted_at"], x["trash_id"]))
+        return items
+
+    def _restore_session_folder_locked(self, src_sdir: Path, wid: str, preferred_sid: str) -> tuple[str, int]:
+        sessions_root = self._writer_dir(wid) / "sessions"
+        sessions_root.mkdir(parents=True, exist_ok=True)
+        sid = validate_safe_id(preferred_sid, "session_id")
+        dst_sdir = sessions_root / sid
+        renamed = False
+        if dst_sdir.exists():
+            sid = f"{sid}_restored_{uuid4().hex[:6]}"
+            dst_sdir = sessions_root / sid
+            renamed = True
+        shutil.move(str(src_sdir), str(dst_sdir))
+        man_path = dst_sdir / "manifest.json"
+        if renamed and man_path.is_file():
+            try:
+                man = json.loads(man_path.read_text(encoding="utf-8"))
+                man["session_id"] = sid
+                _atomic_write_json(man_path, man)
+            except (OSError, ValueError):
+                pass
+        ss = self._summarize_session_dir(dst_sdir)
+        return sid, int(ss["sample_count"])
+
+    def restore_trash(self, trash_id: str) -> dict[str, Any]:
+        """Merge-safely restore a trashed session or writer archive back into active storage."""
+        tid = validate_safe_id(trash_id, "trash_id")
+        entry_dir = self.trash_dir / tid
+        mpath = entry_dir / "trash_meta.json"
+        if not mpath.is_file():
+            raise FileNotFoundError(f"Trash entry {tid!r} not found")
+        meta = json.loads(mpath.read_text(encoding="utf-8"))
+        kind = str(meta.get("kind") or "")
+        wid = validate_safe_id(str(meta.get("writer_id") or ""), "writer_id")
+
+        restored_sessions: list[str] = []
+        restored_samples = 0
+
+        with self._meta_lock:
+            if kind == "session":
+                src = entry_dir / "session"
+                if not src.is_dir():
+                    raise FileNotFoundError(f"Trashed session payload missing for {tid!r}")
+                pref_sid = str(meta.get("session_id") or "restored_session")
+                rsid, rcnt = self._restore_session_folder_locked(src, wid, pref_sid)
+                restored_sessions.append(rsid)
+                restored_samples += rcnt
+            elif kind == "writer":
+                src_w = entry_dir / "writer"
+                if not src_w.is_dir():
+                    raise FileNotFoundError(f"Trashed writer payload missing for {tid!r}")
+                dst_w = self._writer_dir(wid)
+                dst_w.mkdir(parents=True, exist_ok=True)
+                # Restore consent/index files only when absent so newer metadata is preserved.
+                for item in src_w.iterdir():
+                    if item.name == "sessions":
+                        continue
+                    dst_item = dst_w / item.name
+                    if not dst_item.exists():
+                        if item.is_dir():
+                            shutil.move(str(item), str(dst_item))
+                        else:
+                            shutil.move(str(item), str(dst_item))
+                src_sessions = src_w / "sessions"
+                if src_sessions.is_dir():
+                    for sdir in sorted(src_sessions.iterdir(), key=lambda p: p.name):
+                        if not sdir.is_dir():
+                            continue
+                        rsid, rcnt = self._restore_session_folder_locked(sdir, wid, sdir.name)
+                        restored_sessions.append(rsid)
+                        restored_samples += rcnt
+            else:
+                raise ValueError(f"INVALID_ARGUMENT: Unsupported trash kind {kind!r}")
+
+            if self.root.exists():
+                self._rebuild_root_metadata_locked()
+            shutil.rmtree(entry_dir, ignore_errors=True)
+
+        return {
+            "ok": True,
+            "trash_id": tid,
+            "kind": kind,
+            "writer_id": wid,
+            "restored_sessions": restored_sessions,
+            "restored_samples": restored_samples,
+        }
+
+    def purge_trash(self, trash_id: str | None = None, *, writer_id: str | None = None) -> dict[str, Any]:
+        """Permanently delete one trash entry or all entries for writer_id (or all)."""
+        if not self.trash_dir.is_dir():
+            return {"ok": True, "purged_count": 0}
+        purged = 0
+        with self._meta_lock:
+            if trash_id is not None:
+                tid = validate_safe_id(trash_id, "trash_id")
+                target = self.trash_dir / tid
+                if target.is_dir():
+                    shutil.rmtree(target)
+                    purged = 1
+            else:
+                for entry_dir in list(self.trash_dir.iterdir()):
+                    if not entry_dir.is_dir():
+                        continue
+                    if writer_id is not None:
+                        mpath = entry_dir / "trash_meta.json"
+                        if not mpath.is_file():
+                            continue
+                        try:
+                            meta = json.loads(mpath.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            continue
+                        if meta.get("writer_id") != writer_id:
+                            continue
+                    shutil.rmtree(entry_dir)
+                    purged += 1
+        return {"ok": True, "purged_count": purged}
+
+    def restore_discarded_samples(
+        self,
+        writer_id: str,
+        *,
+        samples: list[dict[str, Any]] | None = None,
+        target: str | None = None,
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Non-destructively restore discarded samples back to active OK status."""
+        wid = validate_safe_id(writer_id, "writer_id")
+        ts = float(timestamp if timestamp is not None else time.time())
+        restored = 0
+        errors: list[dict[str, str]] = []
+
+        if samples is not None:
+            for item in samples:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("session_id") or "").strip()
+                smp_id = str(item.get("sample_id") or "").strip()
+                e_wid = str(item.get("writer_id") or wid).strip()
+                if not sid or not smp_id:
+                    errors.append({"sample_id": smp_id, "error": "Missing session_id or sample_id"})
+                    continue
+                try:
+                    self.revise_sample_label(
+                        e_wid,
+                        sid,
+                        smp_id,
+                        action="CORRECT",
+                        note="user_restore",
+                        timestamp=ts,
+                    )
+                    restored += 1
+                except Exception as exc:
+                    errors.append({"sample_id": smp_id, "session_id": sid, "error": str(exc)})
+            return {"ok": True, "restored_count": restored, "errors": errors}
+
+        sparent = self._writer_dir(wid) / "sessions"
+        if not sparent.is_dir():
+            return {"ok": True, "restored_count": 0, "errors": []}
+
+        wanted = str(target).strip() if target is not None and str(target).strip() != "" else None
+        for sdir in sorted(sparent.iterdir(), key=lambda p: p.name):
+            mpath = sdir / "manifest.json"
+            if not (sdir.is_dir() and mpath.is_file()):
+                continue
+            try:
+                man = json.loads(mpath.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            sid = str(man.get("session_id") or sdir.name)
+            for smp in man.get("samples", []):
+                if not isinstance(smp, dict) or not smp.get("discarded"):
+                    continue
+                if wanted is not None:
+                    eff = str(smp.get("verified_text") or "").strip()
+                    if not eff:
+                        revs = smp.get("label_revisions") or []
+                        for r in reversed(revs):
+                            if isinstance(r, dict) and str(r.get("new_text") or "").strip():
+                                eff = str(r["new_text"]).strip()
+                                break
+                    if not eff:
+                        eff = str(smp.get("target_text") or "").strip()
+                    if eff != wanted:
+                        continue
+                smp_id = str(smp.get("sample_id") or "")
+                if not smp_id:
+                    continue
+                try:
+                    self.revise_sample_label(
+                        wid,
+                        sid,
+                        smp_id,
+                        action="CORRECT",
+                        note="user_restore",
+                        timestamp=ts,
+                    )
+                    restored += 1
+                except Exception as exc:
+                    errors.append({"sample_id": smp_id, "session_id": sid, "error": str(exc)})
+        return {"ok": True, "restored_count": restored, "errors": errors}
 
     # -- SHA-256 Archive Export & Import --------------------------------------
     def export_archive(

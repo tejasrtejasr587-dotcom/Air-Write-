@@ -14,6 +14,16 @@ const {
   summarizeCollectStats,
   getCoverageTier,
   formatCharacterCoverageSummary,
+  formatHistorySummary,
+  isHistoryLabelEditing,
+  sampleKey,
+  toggleTrainTarget,
+  addTrainTargets,
+  selectFlaggedSampleKeys,
+  formatTargetedTrainResult,
+  shouldShowRestoreTargetBtn,
+  formatTrashSummary,
+  renderLetterHistoryCards,
 } = require('../airwrite/collect_studio_ui.js');
 
 test('STUDIO_PRESETS includes all four presets with Repeat One Target (infinity)', () => {
@@ -172,4 +182,160 @@ test('Canvas Studio CSS/HTML keeps PiP collapse, light/dark tokens, and zero mis
   assert.ok(ids.has('collectQuickTriggerHint'));
   assert.match(html, /Finish &amp; Exit session to change trigger/);
   assert.match(jsAll, /function isToggleTriggerMode\(\)/);
+});
+
+test('renderLetterHistoryCards renders empty state, vector cards, callbacks, and guards hotkeys during label edit', () => {
+  const origDoc = global.document;
+  global.document = {
+    createElement: (tag) => {
+      const el = {
+        tag,
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        title: '',
+        hidden: false,
+        width: 110,
+        height: 80,
+        children: [],
+        appendChild(c) { this.children.push(c); return c; },
+        setAttribute() {},
+        getContext() {
+          return {
+            clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+            stroke() {}, arc() {}, fill() {}, fillStyle: '', strokeStyle: '',
+            lineWidth: 1, lineCap: '', lineJoin: '',
+          };
+        },
+        focus() {},
+      };
+      return el;
+    },
+  };
+  try {
+    let nodes = [];
+    const container = { replaceChildren: (...n) => { nodes = n; } };
+
+    // Empty state
+    renderLetterHistoryCards(container, { target: 'Z', samples: [] });
+    assert.equal(nodes.length, 1);
+    assert.match(nodes[0].textContent, /No previous recordings for 'Z' yet/);
+
+    // Populated card + summary + callbacks
+    assert.equal(
+      formatHistorySummary({ total_count: 3, session_count: 2, valid_count: 2, flagged_count: 1 }),
+      '3 samples · 2 sessions · 2 OK / 1 Flagged'
+    );
+    let replayed = null;
+    let revised = null;
+    renderLetterHistoryCards(
+      container,
+      {
+        target: 'a',
+        samples: [{
+          sample_id: 's1',
+          session_id: 'sess_a1b2',
+          target_text: 'a',
+          effective_label: 'a',
+          status: 'OK',
+          flags: [],
+          effective_fps: 24,
+          tracking_valid_pct: 98,
+          attempt_index: 4,
+          preview_strokes: [[[0.2, 0.2], [0.5, 0.7], [0.8, 0.2]]],
+        }],
+      },
+      {
+        onReplay: (s) => { replayed = s.sample_id; },
+        onRevise: (s, lbl) => { revised = [s.sample_id, lbl]; },
+      }
+    );
+    assert.equal(nodes.length, 1);
+    const card = nodes[0];
+    const actions = card.children[4];
+    actions.children[0].onclick();
+    assert.equal(replayed, 's1');
+    // Toggle Fix input and click Save
+    actions.children[2].onclick();
+    const fixWrap = card.children[5];
+    assert.equal(fixWrap.hidden, false);
+    fixWrap.children[0].value = 'o';
+    fixWrap.children[1].onclick();
+    assert.deepEqual(revised, ['s1', 'o']);
+
+    // Discarded card shows Restore button
+    let restored = null;
+    renderLetterHistoryCards(
+      container,
+      {
+        target: 'a',
+        samples: [{
+          sample_id: 's_disc',
+          session_id: 'sess_1',
+          target_text: 'a',
+          effective_label: 'a',
+          status: 'DISCARDED',
+          flags: ['DISCARDED'],
+          effective_fps: 10,
+          tracking_valid_pct: 55,
+          attempt_index: 2,
+          preview_strokes: [],
+        }],
+      },
+      { onRestore: (s) => { restored = s.sample_id; } }
+    );
+    const dActions = nodes[0].children[4];
+    assert.equal(dActions.children[3].textContent, 'Restore');
+    dActions.children[3].onclick();
+    assert.equal(restored, 's_disc');
+
+    // Hotkey editing guard
+    assert.equal(isHistoryLabelEditing({ tagName: 'INPUT', className: 'history-label-input' }), true);
+    assert.equal(isHistoryLabelEditing({ tagName: 'BUTTON', className: 'history-btn' }), false);
+  } finally {
+    global.document = origDoc;
+  }
+});
+
+test('targeted train queue helpers and bulk-discard flagged selector behave cleanly', () => {
+  assert.deepEqual(toggleTrainTarget([], 'a'), ['a']);
+  assert.deepEqual(toggleTrainTarget(['a', 'b'], 'a'), ['b']);
+  assert.deepEqual(addTrainTargets(['a'], ['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.deepEqual(
+    selectFlaggedSampleKeys([
+      { session_id: 's1', sample_id: 'ok1', status: 'OK', flags: [] },
+      { session_id: 's1', sample_id: 'fl1', status: 'FLAGGED', flags: ['LOW_FPS'] },
+      { session_id: 's2', sample_id: 'dc1', status: 'DISCARDED', flags: ['LOW_FPS', 'DISCARDED'] },
+    ]),
+    ['s1|fl1']
+  );
+  assert.equal(sampleKey({ session_id: 's1', sample_id: 'x' }), 's1|x');
+  const fmt = formatTargetedTrainResult({
+    status: 'DONE',
+    split_mode: 'MULTI_SESSION',
+    samples_used: 8,
+    samples_discarded_excluded: 3,
+    before_acc: 0.5,
+    after_acc: 0.875,
+    promoted: true,
+    focus_metrics: { target: 'a', acc: 0.9, sample_count: 5, confused_with: [{ label: 'o', count: 1 }] },
+  });
+  assert.equal(fmt.tone, 'ok');
+  assert.match(fmt.headline, /MULTI_SESSION/);
+  assert.match(fmt.headline, /3 discarded skipped/);
+  assert.match(fmt.headline, /50\.0% → 87\.5%|Before: 50\.0% → After: 87\.5%/);
+  assert.deepEqual(fmt.confusions, [{ label: 'o', count: 1 }]);
+});
+
+test('trash summary formatting and restore-target visibility helpers behave cleanly', () => {
+  assert.equal(shouldShowRestoreTargetBtn({ discarded_count: 0 }), false);
+  assert.equal(shouldShowRestoreTargetBtn({ discarded_count: 3 }), true);
+  assert.equal(
+    formatTrashSummary({ trashed_count: 1, discarded_count: 2, total_recoverable_samples: 14 }),
+    '1 trashed archive · 2 discarded samples · 14 recoverable'
+  );
+  assert.equal(
+    formatTrashSummary({ trashed_count: 2, discarded_count: 1, total_recoverable_samples: 9 }),
+    '2 trashed archives · 1 discarded sample · 9 recoverable'
+  );
 });

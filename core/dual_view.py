@@ -229,19 +229,40 @@ class WindowsInkProvider(RecognizerProvider):
 
             rec_container = inking.InkRecognizerContainer()
 
-            async def _run_async_recognize():
-                op = rec_container.recognize_async(container, inking.InkRecognitionTarget.ALL)
-                deadline = time.perf_counter() + 3.0
-                while op.status.value == 0:
-                    await asyncio.sleep(0.005)
-                    if time.perf_counter() > deadline:
-                        return None
-                if op.status.value == 1:
-                    return op.get_results()
-                return None
+            winrt_box: Dict[str, Any] = {"results": None, "error": None}
 
-            winrt_results = asyncio.run(_run_async_recognize())
+            def _run_winrt():
+                try:
+                    async def _run_async_recognize():
+                        op = rec_container.recognize_async(container, inking.InkRecognitionTarget.ALL)
+                        deadline = time.perf_counter() + 2.5
+                        while op.status.value == 0:
+                            await asyncio.sleep(0.005)
+                            if time.perf_counter() > deadline:
+                                return None
+                        if op.status.value == 1:
+                            return op.get_results()
+                        return None
+
+                    winrt_box["results"] = asyncio.run(_run_async_recognize())
+                except Exception as exc:
+                    winrt_box["error"] = exc
+
+            import threading
+            wt = threading.Thread(target=_run_winrt, daemon=True, name="airwrite-winrt-ink")
+            wt.start()
+            wt.join(timeout=2.5)
             latency = (time.perf_counter() - t0) * 1000
+            if wt.is_alive():
+                return RecognitionResult(
+                    status=RecognitionStatus.FAILED,
+                    provider=self.name,
+                    latency_ms=latency,
+                    error_reason="Windows Ink recognition timed out (2.5s)",
+                )
+            if winrt_box["error"] is not None:
+                raise winrt_box["error"]
+            winrt_results = winrt_box["results"]
 
             if not winrt_results or len(winrt_results) == 0:
                 return RecognitionResult(
@@ -404,10 +425,15 @@ class RecognitionScheduler:
         provider: RecognizerProvider,
         on_result: Optional[Callable[[int, RecognitionState], None]] = None,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        job_timeout_s: float = 2.5,
+        fallback_provider: Optional[RecognizerProvider] = None,
     ):
         self.provider = provider
         self.on_result = on_result
         self.clock = clock
+        self.job_timeout_s = max(0.05, float(job_timeout_s))
+        self.fallback_provider = fallback_provider
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="airwrite-recognizer")
         self._states: Dict[int, RecognitionState] = {}
         self._pending_versions: Dict[int, Tuple[int, int]] = {}
@@ -475,13 +501,70 @@ class RecognitionScheduler:
             return
 
         def _worker():
-            try:
-                res = self.provider.recognize(geom, strokes)
-            except Exception as exc:
+            import threading
+
+            box: Dict[str, Any] = {"res": None, "err": None}
+
+            def _call_primary():
+                try:
+                    box["res"] = self.provider.recognize(geom, strokes)
+                except Exception as exc:
+                    box["err"] = exc
+
+            pt = threading.Thread(target=_call_primary, daemon=True, name="airwrite-rec-job")
+            pt.start()
+            pt.join(timeout=self.job_timeout_s)
+            res: Optional[RecognitionResult] = None
+            if pt.is_alive():
+                if self.fallback_provider is not None:
+                    try:
+                        res = self.fallback_provider.recognize(geom, strokes)
+                    except Exception as fexc:
+                        res = RecognitionResult(
+                            status=RecognitionStatus.FAILED,
+                            provider=self.provider.name,
+                            error_reason=f"Timeout ({self.job_timeout_s:.1f}s); fallback failed: {fexc}",
+                        )
+                else:
+                    res = RecognitionResult(
+                        status=RecognitionStatus.FAILED,
+                        provider=self.provider.name,
+                        error_reason=f"Recognition timed out after {self.job_timeout_s:.1f}s",
+                    )
+            elif box["err"] is not None:
+                if self.fallback_provider is not None:
+                    try:
+                        res = self.fallback_provider.recognize(geom, strokes)
+                    except Exception:
+                        res = RecognitionResult(
+                            status=RecognitionStatus.FAILED,
+                            provider=self.provider.name,
+                            error_reason=str(box["err"]),
+                        )
+                else:
+                    res = RecognitionResult(
+                        status=RecognitionStatus.FAILED,
+                        provider=self.provider.name,
+                        error_reason=str(box["err"]),
+                    )
+            else:
+                res = box["res"]
+                if (
+                    res is not None
+                    and res.status == RecognitionStatus.FAILED
+                    and self.fallback_provider is not None
+                ):
+                    try:
+                        fb = self.fallback_provider.recognize(geom, strokes)
+                        if fb.candidates:
+                            res = fb
+                    except Exception:
+                        pass
+            if res is None:
                 res = RecognitionResult(
                     status=RecognitionStatus.FAILED,
                     provider=self.provider.name,
-                    error_reason=str(exc),
+                    error_reason="Empty recognition result",
                 )
             self._handle_result(word_id, generation, geometry_version, res)
 

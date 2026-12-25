@@ -230,3 +230,156 @@ test('preview panel shows code and hint when image stalls and draws overlay canv
   assert.ok(canvasOps.some((op) => op[0] === 'strokeRect'));
   assert.ok(canvasOps.some((op) => op[0] === 'arc'));
 });
+
+test('calibOpenDataBtn toggles calibDataDrawer and populates calibRawJsonPre from /api/calibration/data', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'airwrite', 'web.html'), 'utf8');
+  const jsAll = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join('\n');
+
+  const extractFn = (name) => {
+    const isAsync = jsAll.includes(`async function ${name}(`);
+    const needle = isAsync ? `async function ${name}(` : `function ${name}(`;
+    const start = jsAll.indexOf(needle);
+    assert.ok(start >= 0, `Missing ${name} in web.html`);
+    let depth = 0, seen = false;
+    for (let i = start; i < jsAll.length; i++) {
+      if (jsAll[i] === '{') { depth++; seen = true; }
+      else if (jsAll[i] === '}') { depth--; if (seen && depth === 0) return jsAll.slice(start, i + 1); }
+    }
+    throw new Error(`Unclosed ${name}`);
+  };
+
+  const els = {
+    calibDataDrawer: { hidden: true },
+    calibOpenDataBtn: { textContent: 'View My Data' },
+    calibSumProfile: { textContent: '' },
+    calibSumReach: { textContent: '' },
+    calibSumJitter: { textContent: '' },
+    calibSumSmooth: { textContent: '' },
+    calibSumDatasetVal: { textContent: '' },
+    calibSumStatus: { textContent: '', style: {} },
+    calibProfilePath: { textContent: '' },
+    calibDatasetRootPath: { textContent: '' },
+    calibRawJsonPre: { textContent: '{}' },
+  };
+  const payload = {
+    ok: true,
+    profile: { name: 'TEJU', hand_preference: 'Right', selected_fingertip: 'Index (8)', file_path: 'profiles/p/personal-profile.json' },
+    calibration: { using_defaults: false, reach_box: [0.21, 0.11, 0.84, 0.79], rms_jitter: 0.0055, min_cutoff: 1.12, beta: 0.02 },
+    dataset_summary: { session_count: 2, total_samples: 14, data_root: 'data/dataset' },
+    raw_profile_json: { profile: { name: 'TEJU' }, calibration: { reach_box: [0.21, 0.11, 0.84, 0.79] } },
+  };
+  const sandbox = {
+    lastCalibDataPayload: null,
+    $: (id) => els[id] || null,
+    setText: (id, txt) => { if (els[id]) els[id].textContent = txt; },
+    fetch: async (url) => {
+      assert.equal(url, '/api/calibration/data');
+      return { ok: true, json: async () => payload };
+    },
+    JSON, Array, Number, Promise,
+  };
+  vm.runInNewContext(
+    `${extractFn('renderCalibrationData')}\n${extractFn('refreshCalibrationData')}\n${extractFn('toggleCalibDataDrawer')}`,
+    sandbox
+  );
+
+  sandbox.toggleCalibDataDrawer();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(els.calibDataDrawer.hidden, false);
+  assert.equal(els.calibOpenDataBtn.textContent, 'Hide My Data');
+  assert.equal(els.calibSumProfile.textContent, 'TEJU · Right · Index (8)');
+  assert.equal(els.calibSumDatasetVal.textContent, '2 sessions · 14 samples');
+  assert.equal(els.calibSumStatus.textContent, 'Saved Calibration');
+  assert.match(els.calibRawJsonPre.textContent, /"TEJU"/);
+
+  sandbox.toggleCalibDataDrawer();
+  assert.equal(els.calibDataDrawer.hidden, true);
+  assert.equal(els.calibOpenDataBtn.textContent, 'View My Data');
+});
+
+test('calibTabDatabaseBtn reveals calibDatabasePanel and calibTabWizardBtn switches back cleanly', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'airwrite', 'web.html'), 'utf8');
+  const jsAll = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join('\n');
+
+  const extractFn = (name) => {
+    const isAsync = jsAll.includes(`async function ${name}(`);
+    const needle = isAsync ? `async function ${name}(` : `function ${name}(`;
+    const start = jsAll.indexOf(needle);
+    assert.ok(start >= 0, `Missing ${name}`);
+    let depth = 0, seen = false;
+    for (let i = start; i < jsAll.length; i++) {
+      if (jsAll[i] === '{') { depth++; seen = true; }
+      else if (jsAll[i] === '}') { depth--; if (seen && depth === 0) return jsAll.slice(start, i + 1); }
+    }
+    throw new Error(`Unclosed ${name}`);
+  };
+
+  const makeEl = (hidden = false) => ({
+    hidden,
+    textContent: '',
+    attrs: {},
+    style: {},
+    classes: new Set(),
+    classList: {
+      toggle(cls, on) { if (on) this.parent.classes.add(cls); else this.parent.classes.delete(cls); },
+    },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    replaceChildren() {},
+  });
+  const els = {};
+  for (const id of [
+    'calibWizardPane', 'calibDatabasePanel', 'calibTabWizardBtn', 'calibTabDatabaseBtn',
+    'calibDbStatus', 'calibDbRoot', 'calibDbProfileSummary', 'calibDbCountBadge',
+    'calibDbKpiSessions', 'calibDbKpiTotal', 'calibDbKpiValid', 'calibDbKpiFlagged',
+    'calibDbKpiCovered', 'calibDbKpiSize', 'calibDbEmptyState', 'calibDbContent',
+  ]) {
+    const el = makeEl(id === 'calibDatabasePanel' || id === 'calibDbEmptyState');
+    el.classList.parent = el;
+    els[id] = el;
+  }
+
+  let fetchedOverview = false;
+  const sandbox = {
+    calibDbData: null,
+    $: (id) => els[id] || null,
+    setText: (id, t) => { if (els[id]) els[id].textContent = t; },
+    fetch: async (url) => {
+      assert.equal(url, '/api/database/overview');
+      fetchedOverview = true;
+      return {
+        ok: true,
+        json: async () => ({
+          data_root: 'data/dataset',
+          active_profile: { name: 'TEJU', reach_box: [0.15, 0.15, 0.85, 0.85] },
+          summary: { session_count: 0, total_samples: 0, valid_samples: 0, flagged_samples: 0, unique_targets: 0, disk_bytes: 0 },
+          sessions: [],
+        }),
+      };
+    },
+    renderDbCoverageGrid: () => {},
+    populateCalibDbSamples: () => {},
+    JSON, Number, String, Promise,
+  };
+  vm.runInNewContext(
+    `${extractFn('formatBytesShort')}\n${extractFn('setCalibDbStatus')}\n${extractFn('renderDatabaseOverview')}\n${extractFn('refreshDatabaseOverview')}\n${extractFn('switchCalibTab')}`,
+    sandbox
+  );
+
+  sandbox.switchCalibTab('database');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetchedOverview, true);
+  assert.equal(els.calibWizardPane.hidden, true);
+  assert.equal(els.calibDatabasePanel.hidden, false);
+  assert.equal(els.calibTabDatabaseBtn.attrs['aria-selected'], 'true');
+
+  sandbox.switchCalibTab('wizard');
+  assert.equal(els.calibWizardPane.hidden, false);
+  assert.equal(els.calibDatabasePanel.hidden, true);
+  assert.equal(els.calibTabWizardBtn.attrs['aria-selected'], 'true');
+});

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from .config import Config
+from core.smoothing import AntiVibrationFilter2D, SmoothingConfig
 
 
 def validate_homography_quad(
@@ -133,55 +134,64 @@ class OneEuro:
 
 
 class OneEuro2D:
-    """2D One-Euro filter with causal spike dampening and velocity-gated predictive lead."""
+    """2D One-Euro filter wired to the 3-stage anti-vibration + low-lag smoothing stack.
+
+    When ``config.beta == 0`` (explicit constant-cutoff mode used by unit tests),
+    falls back cleanly to pure scalar ``OneEuro`` math with zero lead or deadzone.
+    """
 
     def __init__(self, config: Config):
         self.config = config
         self.x, self.y = OneEuro(config), OneEuro(config)
         self._raw_hist: deque[tuple[float, float]] = deque(maxlen=3)
         self._last_step_norm: float = 0.0
+        lead_ms = min(18.0, max(0.0, float(getattr(config, "predictive_lead_max_ms", 6.0) or 0.0)))
+        self._av_filter = AntiVibrationFilter2D(
+            SmoothingConfig(
+                spike_guard_enabled=bool(getattr(config, "spike_guard_enabled", True)),
+                deadband_px=float(getattr(config, "deadband_px", 3.0)),
+                deadzone_radius_norm=float(getattr(config, "deadzone_radius_norm", 0.0022)),
+                canvas_scale_px=float(max(int(getattr(config, "canvas_width", 960)), int(getattr(config, "canvas_height", 640)))),
+                min_cutoff_hz=min(1.2, max(0.15, float(config.min_cutoff))),
+                beta=max(0.20, float(config.beta) * 4.0),
+                d_cutoff_hz=float(getattr(config, "d_cutoff", 0.80)),
+                vel_deadzone_px_s=float(getattr(config, "vel_deadzone_px_s", 35.0)),
+                ema_post_alpha=float(getattr(config, "ema_post_alpha", 1.0)),
+                predictive_lead_max_ms=lead_ms,
+                lead_start_speed_px_s=max(20.0, float(getattr(config, "stationary_lead_speed_px_s", 42.0) or 42.0)),
+            )
+        )
 
     def reset(self) -> None:
         self.x.reset()
         self.y.reset()
         self._raw_hist.clear()
         self._last_step_norm = 0.0
+        self._av_filter.reset()
 
-    def update(self, point, timestamp: float) -> tuple[float, float]:
+    def update(self, point, timestamp: float, *, palm_scale: float | None = None) -> tuple[float, float]:
         px, py = float(point[0]), float(point[1])
         if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(timestamp)):
             raise ValueError("Filter samples must be finite")
 
-        # Causal 3-sample median spike guard: only dampens extreme isolated outliers (> 25 px & > 4x last step)
-        in_x, in_y = px, py
-        if getattr(self.config, "spike_guard_enabled", True) and len(self._raw_hist) >= 2:
-            p_prev = self._raw_hist[-1]
-            p_prev2 = self._raw_hist[-2]
-            step_now = math.hypot(px - p_prev[0], py - p_prev[1])
-            step_prev = math.hypot(p_prev[0] - p_prev2[0], p_prev[1] - p_prev2[1])
-            floor_step = max(step_prev, self._last_step_norm, 6.0)
-            if step_now > 25.0 and step_now > 4.5 * floor_step:
-                # Causal outlier clamp: limit single-frame spike impulse toward previous trajectory
-                in_x = 0.75 * p_prev[0] + 0.25 * px
-                in_y = 0.75 * p_prev[1] + 0.25 * py
-            self._last_step_norm = min(max(step_prev, 1.0), 120.0)
-        self._raw_hist.append((px, py))
+        if self.config.beta <= 0.0:
+            return self.x.update(px, timestamp), self.y.update(py, timestamp)
 
-        fx = self.x.update(in_x, timestamp)
-        fy = self.y.update(in_y, timestamp)
-
-        # Velocity-gated predictive lead (0–25 ms, strictly 0 ms during stationary hold or beta==0)
-        max_lead_ms = float(getattr(self.config, "predictive_lead_max_ms", 0.0) or 0.0)
-        stat_speed = float(getattr(self.config, "stationary_lead_speed_px_s", 35.0) or 35.0)
-        if max_lead_ms > 0.0 and len(self._raw_hist) >= 3 and self.config.beta > 0.0:
-            vx = float(self.x.derivative)
-            vy = float(self.y.derivative)
-            speed = math.hypot(vx, vy)
-            if speed > stat_speed:
-                gain = min(1.0, (speed - stat_speed) / max(1.0, 450.0 - stat_speed))
-                lead_s = (max_lead_ms * 0.001) * gain
-                return fx + vx * lead_s, fy + vy * lead_s
-        return fx, fy
+        # Keep AntiVibrationFilter2D synced with runtime config/preset edits.
+        sc = self._av_filter.config
+        dz = self._av_filter.deadzone
+        sc.spike_guard_enabled = bool(getattr(self.config, "spike_guard_enabled", True))
+        sc.deadband_px = float(getattr(self.config, "deadband_px", 3.0))
+        dz.deadband_px = sc.deadband_px
+        sc.predictive_lead_max_ms = min(18.0, max(0.0, float(getattr(self.config, "predictive_lead_max_ms", 6.0) or 0.0)))
+        sc.deadzone_radius_norm = float(getattr(self.config, "deadzone_radius_norm", 0.0022))
+        sc.beta = max(0.20, float(self.config.beta) * 4.0)
+        sc.min_cutoff_hz = min(1.2, max(0.15, float(self.config.min_cutoff)))
+        sc.d_cutoff_hz = float(getattr(self.config, "d_cutoff", 0.80))
+        sc.vel_deadzone_px_s = float(getattr(self.config, "vel_deadzone_px_s", 35.0))
+        sc.ema_post_alpha = float(getattr(self.config, "ema_post_alpha", 1.0))
+        sc.lead_start_speed_px_s = max(20.0, float(getattr(self.config, "stationary_lead_speed_px_s", 42.0) or 42.0))
+        return self._av_filter.update((px, py), timestamp, palm_scale=palm_scale)
 
 
 def map_reach(point, config: Config, *, palm_scale: float | None = None) -> tuple[float, float]:

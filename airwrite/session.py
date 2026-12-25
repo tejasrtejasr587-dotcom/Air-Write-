@@ -1,4 +1,5 @@
 """Camera-independent session orchestration for the browser and replay tests."""
+import math
 from .canvas import Canvas
 from .config import Config
 from .filters import OneEuro2D, map_reach
@@ -38,13 +39,27 @@ class InkSession:
         )
         self.apply(event)
         active_pt = point_override if (point_override is not None and track.valid) else track.point_xy
-        self.cursor = (
+        raw_cursor = (
             map_reach(active_pt, self.config, palm_scale=track.palm_scale)
             if (track.valid and active_pt is not None)
             else None
         )
+        # Filter BOTH HOVER cursor ring and active WRITING points (zero raw cursor shake!).
+        if raw_cursor is not None and track.valid:
+            try:
+                self.cursor = self.filter.update(raw_cursor, track.timestamp, palm_scale=track.palm_scale)
+            except ValueError:
+                self.cursor = raw_cursor
+        else:
+            self.cursor = None
         if event.append and self.cursor is not None:
-            self.cursor = self.filter.update(self.cursor, track.timestamp)
+            active_pts = getattr(self.canvas, "active", None)
+            if active_pts:
+                min_d = float(getattr(self.config, "min_point_dist_px", 0.0) or 0.0)
+                if min_d > 0.0:
+                    lx, ly = active_pts[-1]
+                    if math.hypot(self.cursor[0] - lx, self.cursor[1] - ly) < min_d:
+                        return event
             self.canvas.append(self.cursor)
         return event
 

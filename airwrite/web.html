@@ -52,7 +52,8 @@
     <p id="consentStatus" class="supporting" style="margin-top:8px;">Select a profile first. Recording is blocked without consent.</p>
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button id="consentAcceptBtn" type="button" class="primary" disabled>Save consent</button>
-      <button id="datasetDeleteMyDataBtn" type="button" class="quiet danger" disabled>Delete my data</button>
+      <button id="datasetDeleteMyDataBtn" type="button" class="quiet danger" disabled>Move Data to Trash (Recoverable)</button>
+      <button id="profileOpenTrashBtn" type="button" class="quiet">Trash &amp; Restore</button>
     </div>
   </div>
   <div class="profile-controls">
@@ -137,22 +138,130 @@
 </div>
 
 <div id="stageCalibration" hidden>
-  <div class="cal-layout">
-    <div id="calibrationMount"></div>
-    <section class="panel cal-preview-panel">
-      <div class="section-head"><span>Calibration camera preview</span><span id="calPreviewStatus" class="tag">OFF</span></div>
-      <div id="calPreviewBox" class="preview cal-preview-box">
-        <img id="calPreview" class="preview-img" alt="Calibration live camera preview" hidden>
-        <canvas id="calOverlay" class="preview-overlay" width="480" height="360"></canvas>
-        <div class="preview-placeholder" id="calPreviewPlaceholder">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg>
-          <strong data-role="preview-code">Camera off</strong>
-          <span data-role="preview-hint">Press Start Calibration to open the camera preview.</span>
+  <div id="stageCalib">
+    <div class="calib-tab-bar" role="tablist" aria-label="Calibration workspace views">
+      <button id="calibTabWizardBtn" type="button" role="tab" aria-selected="true" class="active">Calibration Setup</button>
+      <button id="calibTabDatabaseBtn" type="button" role="tab" aria-selected="false" class="primary">Database <span id="calibDbCountBadge" class="tag tabular-nums" style="margin-left:4px;background:rgba(255,255,255,0.22);color:inherit;border-color:transparent;">0</span></button>
+      <button id="calibGoBackBoardBtn" type="button" class="quiet" style="margin-left:auto;">Back to Board</button>
+    </div>
+
+    <div id="calibWizardPane">
+      <div class="calib-action-row" role="toolbar" aria-label="Calibration data shortcuts">
+        <button id="calibOpenDataBtn" type="button" class="primary">View My Data</button>
+        <button id="calibGoCollectBtn" type="button">Collect Dataset</button>
+        <button id="calibGoQcBtn" type="button">Saved Samples &amp; QC</button>
+        <button id="calibRefreshDataBtn" type="button" class="quiet">Refresh</button>
+      </div>
+
+      <section id="calibDataSummaryCard" class="panel calib-summary-card" aria-label="Saved calibration and dataset summary">
+        <div class="calib-sum-grid">
+          <div class="calib-sum-item"><span class="calib-sum-label">Profile &amp; Hand</span><strong id="calibSumProfile">—</strong></div>
+          <div class="calib-sum-item"><span class="calib-sum-label">Reach Box</span><strong id="calibSumReach">[0.15, 0.15, 0.85, 0.85]</strong></div>
+          <div class="calib-sum-item"><span class="calib-sum-label">Measured Jitter (RMS)</span><strong id="calibSumJitter">Not measured yet</strong></div>
+          <div class="calib-sum-item"><span class="calib-sum-label">Smoothing</span><strong id="calibSumSmooth">1.00 Hz / 0.02</strong></div>
+          <button id="calibSumDataset" type="button" class="calib-sum-item calib-sum-btn" title="Open saved data drawer"><span class="calib-sum-label">Collected Data</span><strong id="calibSumDatasetVal">0 sessions · 0 samples</strong></button>
+          <div class="calib-sum-item"><span class="calib-sum-label">Status</span><span id="calibSumStatus" class="tag">Using Safe Defaults</span></div>
+        </div>
+      </section>
+
+      <section id="calibDataDrawer" class="panel calib-data-drawer" aria-label="My calibration and saved data" hidden>
+        <div class="section-head">
+          <span>My Calibration &amp; Saved Data</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="calibCopyJsonBtn" type="button">Copy Data JSON</button>
+            <button id="calibExportJsonBtn" type="button">Download JSON</button>
+            <button id="calibResetDefaultsBtn" type="button" class="danger">Reset Calibration Defaults</button>
+          </div>
+        </div>
+        <div class="calib-paths">
+          <div><span class="calib-sum-label">Profile JSON:</span> <code id="calibProfilePath">—</code></div>
+          <div><span class="calib-sum-label">Dataset Root:</span> <code id="calibDatasetRootPath">—</code></div>
+        </div>
+        <pre id="calibRawJsonPre" class="calib-json-pre">{}</pre>
+      </section>
+
+      <div class="cal-layout">
+        <div id="calibrationMount"></div>
+        <section class="panel cal-preview-panel">
+          <div class="section-head"><span>Calibration camera preview</span><span id="calPreviewStatus" class="tag">OFF</span></div>
+          <div id="calPreviewBox" class="preview cal-preview-box">
+            <img id="calPreview" class="preview-img" alt="Calibration live camera preview" hidden>
+            <canvas id="calOverlay" class="preview-overlay" width="480" height="360"></canvas>
+            <div class="preview-placeholder" id="calPreviewPlaceholder">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="m8 6 2-3h4l2 3" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.4"/></svg>
+              <strong data-role="preview-code">Camera off</strong>
+              <span data-role="preview-hint">Press Start Calibration to open the camera preview.</span>
+            </div>
+          </div>
+          <div class="metrics" hidden>
+            <div><div class="metric-label">Frame rate</div><div class="metric-value"><b id="calFps">—</b> <span>fps</span></div></div>
+            <div><div class="metric-label">Frame age</div><div class="metric-value"><b id="calFrameAge">—</b> <span>ms</span></div></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <section id="calibDatabasePanel" class="panel calib-db-panel" aria-label="Calibration Database" hidden>
+      <div class="calib-db-head">
+        <div class="calib-db-meta">
+          <strong>Database Folder:</strong> <code id="calibDbRoot">—</code>
+          <div id="calibDbProfileSummary" class="supporting" style="margin-top:4px;">—</div>
+        </div>
+        <div class="calib-db-actions">
+          <button id="calibDbRefreshBtn" type="button">Refresh</button>
+          <button id="calibDbCollectBtn" type="button" class="primary">+ Collect More Data</button>
+          <button id="calibDbExportBtn" type="button">Export JSON</button>
+          <button id="calibDbTrashBtn" type="button">Trash &amp; Restore (0)</button>
+          <button id="calibDbDeleteWriterBtn" type="button" class="danger">Move Data to Trash (Recoverable)</button>
         </div>
       </div>
-      <div class="metrics" hidden>
-        <div><div class="metric-label">Frame rate</div><div class="metric-value"><b id="calFps">—</b> <span>fps</span></div></div>
-        <div><div class="metric-label">Frame age</div><div class="metric-value"><b id="calFrameAge">—</b> <span>ms</span></div></div>
+      <div id="calibDbStatus" class="supporting" role="status" aria-live="polite" style="min-height:18px;margin-bottom:8px;"></div>
+
+      <div class="calib-db-kpis">
+        <div class="calib-db-kpi"><span class="calib-sum-label">Sessions</span><strong id="calibDbKpiSessions">0</strong></div>
+        <div class="calib-db-kpi"><span class="calib-sum-label">Total Samples</span><strong id="calibDbKpiTotal">0</strong></div>
+        <div class="calib-db-kpi"><span class="calib-sum-label">Valid</span><strong id="calibDbKpiValid">0</strong></div>
+        <div class="calib-db-kpi"><span class="calib-sum-label">Flagged</span><strong id="calibDbKpiFlagged">0</strong></div>
+        <div class="calib-db-kpi"><span class="calib-sum-label">Letters Covered</span><strong id="calibDbKpiCovered">0</strong></div>
+        <div class="calib-db-kpi"><span class="calib-sum-label">Storage Size</span><strong id="calibDbKpiSize">0 KB</strong></div>
+      </div>
+
+      <div id="calibDbEmptyState" class="calib-db-empty" hidden>
+        <p style="margin:0 0 8px;">No air-writing samples saved in your database yet.</p>
+        <button id="calibDbEmptyCollectBtn" type="button" class="primary">Start Collecting Data</button>
+      </div>
+
+      <div id="calibDbContent">
+        <div class="calib-db-filter-row" role="tablist" aria-label="Coverage filter">
+          <button type="button" class="calib-db-cat-btn active" data-db-cat="lowercase_az">a–z</button>
+          <button type="button" class="calib-db-cat-btn" data-db-cat="uppercase_az">A–Z</button>
+          <button type="button" class="calib-db-cat-btn" data-db-cat="digits_09">0–9</button>
+          <button type="button" class="calib-db-cat-btn" data-db-cat="symbols">Symbols</button>
+          <button type="button" class="calib-db-cat-btn" data-db-cat="all">All</button>
+          <button id="calibDbClearFilterBtn" type="button" class="quiet" hidden>Clear Filter</button>
+        </div>
+        <div id="calibDbCoverageGrid" class="calib-db-cov-grid"></div>
+
+        <div class="calib-db-workspace">
+          <div class="calib-db-controls">
+            <div style="display:flex;gap:6px;align-items:flex-end;">
+              <label class="field" style="flex:1;margin:0;">Session <select id="calibDbSessionSelect"></select></label>
+              <button id="calibDbTrashSessionBtn" type="button" class="quiet danger" style="min-height:32px;white-space:nowrap;">Delete Session</button>
+            </div>
+            <label class="field">Sample <select id="calibDbSampleSelect"></select></label>
+            <div id="calibDbSampleMeta" class="supporting" style="font-size:12px;margin:4px 0 8px;">Select a sample to replay its landmark stroke path.</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button id="calibDbReplayBtn" type="button">Replay</button>
+              <button id="calibDbMarkCorrectBtn" type="button">Mark Correct</button>
+              <input id="calibDbLabelInput" type="text" placeholder="Label" maxlength="32" style="width:96px;">
+              <button id="calibDbSaveLabelBtn" type="button">Save Label</button>
+              <button id="calibDbDiscardBtn" type="button" class="danger">Discard</button>
+            </div>
+          </div>
+          <div>
+            <canvas id="calibDbReplayCanvas" class="calib-db-canvas" width="480" height="320" aria-label="Database sample landmark replay"></canvas>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -176,8 +285,25 @@
     <div id="sentenceWords" class="sentence-words">
       <span class="supporting">Write a word on the canvas — click any recognized word to edit or Confirm &amp; Learn.</span>
     </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;">
+      <select id="recModeSelect" aria-label="Recognition mode" style="min-height:28px;padding:2px 8px;border:1px solid var(--border-subtle);border-radius:999px;font-size:11px;font-weight:600;">
+        <option value="AUTO">Auto</option>
+        <option value="TEXT">Text</option>
+        <option value="NUMBERS">Numbers</option>
+      </select>
+      <span id="c5BackendBadge" class="tag" style="white-space:nowrap;font-size:10px;">Engine: Local Offline | TrOCR: Not Downloaded</span>
+    </div>
     <span id="recognizerBadge" class="recognizer-badge" hidden></span>
     <div id="nextWordSuggestions" class="next-word-row" aria-label="Next word suggestions"></div>
+    <button id="undoWordSugBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;" hidden>Undo Word</button>
+    <div id="sentenceComposerBar" style="width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border-subtle);">
+      <button id="sentRawBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Raw</button>
+      <button id="sentCleanBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Clean Grammar</button>
+      <button id="sentProBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Professional</button>
+      <button id="sentCopyBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Copy</button>
+      <button id="sentCleanScriptBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Clean Script</button>
+      <span id="sentPreviewText" class="supporting" style="margin-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px;"></span>
+    </div>
   </section>
 
   <section class="canvas-stage-panel" aria-label="Writing canvas">
@@ -318,6 +444,8 @@
         <div class="field"><label for="finger">PEN FINGERTIP</label><select id="finger"><option value="thumb">Thumb (4)</option><option value="index" selected>Index finger (8)</option><option value="middle">Middle finger (12)</option><option value="ring">Ring finger (16)</option><option value="little">Little finger (20)</option></select></div>
         <div class="field"><label for="boardTrackingMode">TRACKING MODE</label><select id="boardTrackingMode"><option value="LOCKED_HAND">1. Standard Hand (Locked)</option><option value="ANYONE_HAND">2. Anyone&apos;s Hand (Open)</option><option value="COLOR_CAP_FINGER">3. Color Finger / Marker Cap</option></select></div>
         <div class="field"><label for="trackingAnchorSelect">POINTER ANCHOR</label><select id="trackingAnchorSelect"><option value="stabilized_tip" selected>Whole-Hand Stabilized Finger</option><option value="whole_hand">Whole Hand (Palm/Knuckle)</option></select></div>
+        <div class="field"><label for="smoothnessPresetSelect">SMOOTHNESS</label><select id="smoothnessPresetSelect" style="min-width:160px;"><option value="responsive">Responsive</option><option value="smooth" selected>Smooth (Default)</option><option value="ultra_smooth">Ultra-Smooth</option></select></div>
+        <label class="check" style="font-size:12px;" title="Uses @mediapipe/tasks-vision WebGL delegate when available; falls back cleanly to local CPU tracking offline."><input id="browserGpuTrackingToggle" type="checkbox"> Browser GPU Tracking (WebGL hook)</label>
         <div class="field" hidden><label for="trackingModeSelect">MODE SYNC</label><select id="trackingModeSelect"><option value="LOCKED_HAND">LOCKED_HAND</option><option value="ANYONE_HAND">ANYONE_HAND</option><option value="COLOR_CAP_FINGER">COLOR_CAP_FINGER</option></select></div>
         <div class="field"><label for="handPrefSelect">PREFERRED HAND (Anti-Hijack Note: locks hand, not identity)</label><select id="handPrefSelect"><option value="Right">Right</option><option value="Left">Left</option><option value="Auto">Auto (First Locked)</option></select></div>
 
@@ -581,6 +709,7 @@
         </div>
 
         <div class="health-check-trio" aria-label="Live signal health check">
+          <span id="collectHealthStatus" class="health-badge health-status-fixed">Ready</span>
           <span id="collectHealthHand" class="health-badge">Hand Visible: —</span>
           <span id="collectHealthSteady" class="health-badge">Steady: —</span>
           <span id="collectHealthFps" class="health-badge tabular-nums" hidden>FPS: —</span>
@@ -617,10 +746,71 @@
           <button type="button" class="cov-tab-btn" data-cat="uppercase" aria-pressed="false">A–Z (26)</button>
           <button type="button" class="cov-tab-btn" data-cat="digits" aria-pressed="false">0–9 (10)</button>
           <button type="button" class="cov-tab-btn" data-cat="symbols" aria-pressed="false">Symbols (14)</button>
-          <span class="supporting" style="margin-left:auto;">Click any tile to record it</span>
+          <span class="supporting" style="margin-left:auto;">Click to view/record · Ctrl+Click to add to Train Queue</span>
         </div>
         <div id="collectCoverageGrid" class="coverage-grid"></div>
       </details>
+
+      <section id="collectTargetedTrainBar" class="panel targeted-train-bar" aria-label="Targeted training controls">
+        <div class="targeted-train-row">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;">
+            <strong style="font-size:12px;white-space:nowrap;">Train Queue:</strong>
+            <div id="collectTrainQueuePills" class="train-queue-pills"></div>
+            <button id="collectAddTrainTargetBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;white-space:nowrap;">+ Add "<span id="collectAddTrainLbl">a</span>"</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span class="supporting" style="font-size:11px;white-space:nowrap;">Quick Pick:</span>
+            <button id="collectQpCurrentBtn" type="button" class="quiet train-qp-btn">Current Letter</button>
+            <button id="collectQpLowerBtn" type="button" class="quiet train-qp-btn">All a–z</button>
+            <button id="collectQpDigitsBtn" type="button" class="quiet train-qp-btn">All 0–9</button>
+            <button id="collectQpSymbolsBtn" type="button" class="quiet train-qp-btn">All Symbols</button>
+            <button id="collectQpClearBtn" type="button" class="quiet train-qp-btn">Clear</button>
+          </div>
+        </div>
+        <div class="targeted-train-row" style="margin-top:6px;">
+          <label class="check" style="font-size:11px;white-space:nowrap;"><input id="collectTrainIncludeFlagged" type="checkbox"> Include Flagged</label>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;">
+            <button id="collectTrainCurrentBtn" type="button" class="primary" style="font-size:11px;padding:4px 11px;min-height:30px;white-space:nowrap;">Train "<span id="collectTrainCurrentLbl">a</span>"</button>
+            <button id="collectTrainSelectedBtn" type="button" class="primary" style="font-size:11px;padding:4px 11px;min-height:30px;white-space:nowrap;" disabled>Train Selected (0)</button>
+            <button id="collectTrainRollbackBtn" type="button" class="quiet" style="font-size:11px;padding:4px 10px;min-height:30px;white-space:nowrap;" hidden disabled>Rollback</button>
+          </div>
+        </div>
+        <div id="collectTrainResultBox" class="train-result-box train-result-info" role="status" aria-live="polite">
+          <div id="collectTrainResultHeadline" style="font-weight:600;font-size:11.5px;">Pick letters above or click Train on the active letter to run a targeted model update.</div>
+          <div id="collectTrainResultDetail" class="supporting" style="font-size:11px;margin-top:2px;"></div>
+          <div id="collectTrainResultConfusions" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;"></div>
+        </div>
+      </section>
+
+      <section id="collectLetterHistoryPanel" class="panel history-panel" aria-label="Previous saved data for selected letter">
+        <div class="history-header">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <strong style="font-size:12px;">Previous Saved Data for "<span id="collectHistoryTargetLbl">a</span>"</strong>
+            <span id="collectHistorySummaryPill" class="tag tabular-nums">0 samples · 0 sessions · 0 OK / 0 Flagged</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button id="collectSelectFlaggedBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:28px;white-space:nowrap;">Select Messy/Flagged</button>
+            <button id="collectBulkDiscardBtn" type="button" class="quiet danger" style="font-size:11px;padding:3px 9px;min-height:28px;white-space:nowrap;" disabled>Discard Selected (0)</button>
+            <button id="collectRestoreTargetBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:28px;white-space:nowrap;" hidden disabled>Restore Discarded (0)</button>
+            <button id="collectBulkRestoreBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:28px;white-space:nowrap;" hidden disabled>Restore Selected (0)</button>
+            <label class="check" style="font-size:11px;white-space:nowrap;"><input id="collectHistoryShowDiscarded" type="checkbox"> Show Discarded</label>
+            <button id="collectOpenTrashBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:28px;white-space:nowrap;">Trash &amp; Restore</button>
+            <button id="collectHistoryRefreshBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:28px;">Refresh</button>
+          </div>
+        </div>
+        <div id="collectHistoryStatus" class="supporting" role="status" aria-live="polite" style="font-size:11px;min-height:15px;"></div>
+
+        <div id="collectHistoryReplayBar" class="history-replay-bar" hidden>
+          <canvas id="collectHistoryReplayCanvas" width="440" height="160" aria-label="Selected sample stroke replay"></canvas>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <span id="collectHistoryReplayMeta" class="supporting" style="font-size:11px;"></span>
+            <button id="collectHistoryReplayAgainBtn" type="button" style="font-size:11px;padding:4px 9px;min-height:28px;">Replay Again</button>
+            <button id="collectHistoryReplayCloseBtn" type="button" class="quiet" style="font-size:11px;padding:4px 9px;min-height:28px;">Close</button>
+          </div>
+        </div>
+
+        <div id="collectLetterHistoryGrid" class="history-card-grid"></div>
+      </section>
     </section>
 
     <aside class="sidebar">
@@ -735,6 +925,10 @@
           <div id="trainPredBadge" style="font-size:12px;font-weight:700;color:var(--green);">Top-1: —</div>
           <div id="trainBranchBreakdown" style="font-size:11px;color:var(--muted);">Finger Match: — | Board Shape: —</div>
           <div id="trainPredPills" style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;margin-top:4px;"></div>
+          <div style="display:flex;gap:4px;justify-content:flex-end;align-items:center;margin-top:6px;">
+            <input id="trainCorrectLabelInput" type="text" maxlength="4" placeholder="Fix" aria-label="Correct character label" style="width:44px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px;text-align:center;">
+            <button id="trainCorrectBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;">Correct &amp; Learn</button>
+          </div>
         </div>
       </div>
 
@@ -807,6 +1001,34 @@
 <div id="message" class="message" role="status" aria-live="polite">Connecting to AirWrite Studio…</div>
 <footer class="studio-footer"><span>AirWrite Canvas Studio · Integrated Intel UHD lightweight mode</span><span>Local processing only · Single-pass capture mirror</span></footer>
 </main>
+<div id="datasetTrashPanel" class="trash-drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="trashDrawerTitle" hidden>
+  <section class="panel trash-drawer">
+    <div class="trash-drawer-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h3 id="trashDrawerTitle" style="margin:0;font-size:15px;">Trash &amp; Restore</h3>
+        <span id="trashSummaryPill" class="tag tabular-nums">0 trashed · 0 discarded</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="trashRefreshBtn" type="button" class="quiet">Refresh</button>
+        <button id="trashRestoreAllBtn" type="button" class="primary">Restore Everything</button>
+        <button id="trashEmptyAllBtn" type="button" class="quiet danger">Empty Trash Permanently</button>
+        <button id="trashCloseBtn" type="button" class="quiet">Close</button>
+      </div>
+    </div>
+    <div id="datasetTrashStatus" class="supporting" role="status" aria-live="polite" style="min-height:18px;margin-bottom:8px;"></div>
+    <div class="trash-section">
+      <strong style="font-size:12px;">Section A — Deleted Datasets &amp; Sessions (Trash Bin)</strong>
+      <div id="trashItemsList" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;"></div>
+    </div>
+    <div class="trash-section" style="margin-top:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="font-size:12px;">Section B — Discarded Samples Across All Letters</strong>
+        <button id="trashRestoreAllDiscardedBtn" type="button" class="quiet" style="font-size:11px;padding:3px 9px;min-height:26px;">Restore All Discarded</button>
+      </div>
+      <div id="trashDiscardedList" class="trash-sample-grid" style="margin-top:8px;"></div>
+    </div>
+  </section>
+</div>
 <script src="/typography.js"></script>
 <script src="/wizard.js"></script>
 <script src="/studio_ui.js"></script>
@@ -849,6 +1071,8 @@ function setStage(stage){
  if($('drawerToggleBtn') && stage!=='board')$('drawerToggleBtn').setAttribute('aria-expanded','false');
  updateShortcutBar(stage);
  if(stage==='train')refreshTrainingState(true).catch(()=>{});
+ if(stage==='calibration')refreshCalibrationData().catch(()=>{});
+ if(stage==='collect'){loadCollectLetterHistory(currentCollectHistoryTarget()).catch(()=>{});refreshTargetedTrainStatus().catch(()=>{});}
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
 let profileBusy=false, practiceBusy=false, camToggleBusy=false, selectedPresetId='repeat_infinity', collectPreviewExpanded=false, collectSummaryExpanded=false;
@@ -1046,7 +1270,7 @@ function renderPractice(s){
  const suggestion=typeof p.suggestion==='string'?p.suggestion:p.suggestion?.message;
  if(suggestion){$('practiceSuggestion').textContent=suggestion;$('practiceSuggestion').hidden=false}
 }
-const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0,cachedStrokes=[];
+const inkLayer=document.createElement('canvas');let inkRevision='',previewBusy=false,lastPreview=0,cachedStrokes=[],lastPointSeq=0,deltaActivePts=[],deltaActiveStrokeId=null,lastSyncedCollectTarget='';
 const layoutCache=new Map();
 const measureCanvas=document.createElement('canvas');
 const measureCtx=measureCanvas.getContext('2d');
@@ -1062,13 +1286,85 @@ if(document.fonts){
 }
 let editingWordId=null;
 
-function mark(ctx,s,color,alpha=1.0){
- const p=s.display_points;if(!p.length)return;
+function turnAngleDeg(p0,p1,p2){
+ const v1x=p1[0]-p0[0],v1y=p1[1]-p0[1],v2x=p2[0]-p1[0],v2y=p2[1]-p1[1];
+ const n1=Math.hypot(v1x,v1y),n2=Math.hypot(v2x,v2y);
+ if(n1<=1e-6||n2<=1e-6)return 0;
+ const c=Math.max(-1,Math.min(1,(v1x*v2x+v1y*v2y)/(n1*n2)));
+ return Math.acos(c)*(180/Math.PI);
+}
+
+function sampleCatmullRomCorners(points,cornerDegrees=60,samplesPerSeg=6){
+ const n=points.length;
+ if(n<=2)return points;
+ const splits=[0];
+ for(let i=1;i<n-1;i++){
+  if(turnAngleDeg(points[i-1],points[i],points[i+1])>=cornerDegrees)splits.push(i);
+ }
+ splits.push(n-1);
+ const out=[];
+ for(let si=0;si<splits.length-1;si++){
+  const a=splits[si],b=splits[si+1];
+  const ch=points.slice(a,b+1);
+  if(ch.length<=2){
+   if(!out.length)out.push(...ch);
+   else out.push(...ch.slice(1));
+   continue;
+  }
+  const pStart=[2*ch[0][0]-ch[1][0],2*ch[0][1]-ch[1][1]];
+  const pEnd=[2*ch[ch.length-1][0]-ch[ch.length-2][0],2*ch[ch.length-1][1]-ch[ch.length-2][1]];
+  const ext=[pStart,...ch,pEnd];
+  for(let i=1;i<ext.length-2;i++){
+   const p0=ext[i-1],p1=ext[i],p2=ext[i+1],p3=ext[i+2];
+   const t0=0;
+   const t1=t0+Math.pow(Math.max(1e-4,Math.hypot(p1[0]-p0[0],p1[1]-p0[1])),0.5);
+   const t2=t1+Math.pow(Math.max(1e-4,Math.hypot(p2[0]-p1[0],p2[1]-p1[1])),0.5);
+   const t3=t2+Math.pow(Math.max(1e-4,Math.hypot(p3[0]-p2[0],p3[1]-p2[1])),0.5);
+   if(!out.length)out.push(p1);
+   for(let k=1;k<=samplesPerSeg;k++){
+    const t=t1+(t2-t1)*(k/samplesPerSeg);
+    const a1x=(t1-t)/(t1-t0)*p0[0]+(t-t0)/(t1-t0)*p1[0];
+    const a1y=(t1-t)/(t1-t0)*p0[1]+(t-t0)/(t1-t0)*p1[1];
+    const a2x=(t2-t)/(t2-t1)*p1[0]+(t-t1)/(t2-t1)*p2[0];
+    const a2y=(t2-t)/(t2-t1)*p1[1]+(t-t1)/(t2-t1)*p2[1];
+    const a3x=(t3-t)/(t3-t2)*p2[0]+(t-t2)/(t3-t2)*p3[0];
+    const a3y=(t3-t)/(t3-t2)*p2[1]+(t-t2)/(t3-t2)*p3[1];
+    const b1x=(t2-t)/(t2-t0)*a1x+(t-t0)/(t2-t0)*a2x;
+    const b1y=(t2-t)/(t2-t0)*a1y+(t-t0)/(t2-t0)*a2y;
+    const b2x=(t3-t)/(t3-t1)*a2x+(t-t1)/(t3-t1)*a3x;
+    const b2y=(t3-t)/(t3-t1)*a2y+(t-t1)/(t3-t1)*a3y;
+    const cx=(t2-t)/(t2-t1)*b1x+(t-t1)/(t2-t1)*b2x;
+    const cy=(t2-t)/(t2-t1)*b1y+(t-t1)/(t2-t1)*b2y;
+    out.push([cx,cy]);
+   }
+  }
+ }
+ return out;
+}
+
+function mark(ctx,s,color,alpha=1.0,isActive=false){
+ const rawPts=s.display_points;if(!rawPts||!rawPts.length)return;
  ctx.save();
  if(alpha<1.0)ctx.globalAlpha=alpha;
  ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=s.width;ctx.lineCap=ctx.lineJoin='round';ctx.beginPath();
- if(s.is_dot){ctx.arc(...p[0],s.width/2,0,Math.PI*2);ctx.fill()}
- else{ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.stroke()}
+ if(s.is_dot||rawPts.length===1){ctx.arc(...rawPts[0],Math.max(1,s.width/2),0,Math.PI*2);ctx.fill()}
+ else if(isActive&&rawPts.length>=3){
+  // Silky midpoint quadratic curves while actively writing (no raw micro-segment kinks).
+  ctx.moveTo(...rawPts[0]);
+  for(let i=1;i<rawPts.length-1;i++){
+   const mx=(rawPts[i][0]+rawPts[i+1][0])*0.5;
+   const my=(rawPts[i][1]+rawPts[i+1][1])*0.5;
+   ctx.quadraticCurveTo(rawPts[i][0],rawPts[i][1],mx,my);
+  }
+  ctx.lineTo(...rawPts[rawPts.length-1]);
+  ctx.stroke();
+ }
+ else{
+  const smooth=sampleCatmullRomCorners(rawPts,60,6);
+  ctx.moveTo(...smooth[0]);
+  for(let i=1;i<smooth.length;i++)ctx.lineTo(...smooth[i]);
+  ctx.stroke();
+ }
  ctx.restore();
 }
 
@@ -1076,12 +1372,23 @@ function getWordLayout(wordId, text, fontFamily, xHeightPx, inkWidthPx, baseline
  const key=`${wordId}:${text}:${fontFamily}:${xHeightPx.toFixed(1)}:${inkWidthPx.toFixed(1)}`;
  if(layoutCache.has(key))return layoutCache.get(key);
  if(window.AirwriteTypography){
-  const layout=window.AirwriteTypography.computeWordLayout({
+  let layout=window.AirwriteTypography.computeWordLayout({
    wordId, text, fontFamily, xHeightPx, inkWidthPx, baselineY, leftX,
    measure: measureFn, config: config || {}
   });
-  layoutCache.set(key, layout);
-  return layout;
+  if(!layout || !layout.usable){
+   const fallbacks=fontFamily==='Caveat'?['Segoe Print','Segoe UI','Arial','sans-serif']:['Segoe UI','Arial','sans-serif'];
+   for(const fb of fallbacks){
+    const tryLayout=window.AirwriteTypography.computeWordLayout({
+     wordId, text, fontFamily:fb, xHeightPx, inkWidthPx, baselineY, leftX,
+     measure: measureFn, config: config || {}
+    });
+    if(tryLayout && tryLayout.usable){layout=tryLayout;break;}
+   }
+  }
+  // Never cache {usable: false} so Font view retries cleanly once fonts finish loading.
+  if(layout && layout.usable)layoutCache.set(key, layout);
+  return layout || {usable:false, error:'Font metrics unavailable'};
  }
  return {usable:false, error:'Typography module not loaded'};
 }
@@ -1297,7 +1604,7 @@ function drawCollectStrokeCanvas(s){
  if(Array.isArray(strokes)){
   for(const st of strokes)mark(ctx,st,s.ink_color||'#285f4e');
  }
- if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
+ if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e',1.0,true);
  drawLiveBoardCursor(ctx,getBoardHoverPoint(s,cw,ch),s);
 }
 
@@ -1318,7 +1625,7 @@ function drawTrainStrokeCanvas(s){
   if(Array.isArray(strokes)){
    for(const st of strokes)mark(ctx,st,s.ink_color||'#285f4e');
   }
-  if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e');
+  if(s.active)mark(ctx,s.active,s.ink_color||'#285f4e',1.0,true);
  }
  drawLiveBoardCursor(ctx,getBoardHoverPoint(s,cw,ch),s);
 }
@@ -1346,15 +1653,36 @@ function flushCanvasRender(){
  renderCanvasContent(ictx, s, mode, false);
  const ctx=surface.getContext('2d');
  ctx.drawImage(inkLayer,0,0);
- if(s.active) mark(ctx,s.active,s.ink_color);
+ if(s.active) mark(ctx,s.active,s.ink_color,1.0,true);
  drawLiveBoardCursor(ctx,getBoardHoverPoint(s,surface.width,surface.height),s);
+}
+
+function mergeActiveDelta(s){
+ if(s.point_reset){deltaActivePts=[];deltaActiveStrokeId=null;}
+ if(Array.isArray(s.stroke_points_delta)&&s.stroke_points_delta.length){
+  for(const pt of s.stroke_points_delta){
+   if(pt.seq>lastPointSeq)lastPointSeq=pt.seq;
+   if(deltaActiveStrokeId!==pt.stroke_id){deltaActivePts=[];deltaActiveStrokeId=pt.stroke_id;}
+   deltaActivePts.push([pt.x,pt.y]);
+  }
+ }
+ if(typeof s.point_seq==='number'&&s.point_seq>lastPointSeq)lastPointSeq=s.point_seq;
+ if(!s.active){
+  deltaActivePts=[];deltaActiveStrokeId=null;
+  return null;
+ }
+ if(deltaActiveStrokeId===s.active.id&&deltaActivePts.length>s.active.display_points.length){
+  return {...s.active,display_points:deltaActivePts};
+ }
+ return s.active;
 }
 
 function renderInk(s){
  if(!s)return;
  if(s.ink!==null)cachedStrokes=s.ink;
  if(s.ink!==null)inkRevision=s.ink_revision;
- pendingCanvasState=s;
+ const mergedActive=mergeActiveDelta(s);
+ pendingCanvasState=mergedActive!==s.active?{...s,active:mergedActive}:s;
  if(!canvasRafId && typeof requestAnimationFrame==='function'){
   canvasRafId=requestAnimationFrame(flushCanvasRender);
  }else if(typeof requestAnimationFrame!=='function'){
@@ -1534,7 +1862,7 @@ async function readState(forceRefresh=false){
  const controller=typeof AbortController!=='undefined'?new AbortController():null;
  stateAbort=controller;
  const pv=currentPreviewVisible()?'1':'0';
- const url='/api/state?revision='+encodeURIComponent(inkRevision)+'&client='+encodeURIComponent(client)+'&preview_visible='+pv;
+ const url='/api/state?revision='+encodeURIComponent(inkRevision)+'&client='+encodeURIComponent(client)+'&preview_visible='+pv+'&since_seq='+encodeURIComponent(String(lastPointSeq));
  try{
   const response=await fetch(url,{cache:'no-store',signal:controller?controller.signal:undefined});
   if(!response.ok)throw new Error('Local server unavailable');
@@ -1590,6 +1918,7 @@ function ensureWizardUI(){
      if(data.calibration?.applied){
       setStage('board');
      }
+     refreshCalibrationData().catch(()=>{});
     }
     await readState();
    }
@@ -1629,14 +1958,40 @@ function render(s){
  if(s.recognizer&&!s.recognizer.available&&vmode==='FONT'){
   setText('recognizerBadge','recognizer unavailable: '+s.recognizer.reason);
   $('recognizerBadge').hidden=false;
- }else if(s.recognizer&&s.recognizer.available&&(vmode==='FONT'||vmode==='COMPARE'||vmode==='OVERLAY')){
+ }else if(vmode==='FONT'){
+  const rs=Object.values(s.recognition_states||{});
+  const hasPending=rs.some(r=>r&&r.status==='PENDING');
+  const hasLow=rs.some(r=>r&&!r.user_edited&&r.status==='LOW_CONFIDENCE');
+  if(hasPending){
+   setText('recognizerBadge','Recognizing…');
+   $('recognizerBadge').hidden=false;
+  }else if(hasLow){
+   setText('recognizerBadge','Low confidence — click word to confirm for Font');
+   $('recognizerBadge').hidden=false;
+  }else if(s.recognizer&&s.recognizer.available){
+   setText('recognizerBadge',s.recognizer.reason||'Local Offline');
+   $('recognizerBadge').hidden=false;
+  }else{
+   $('recognizerBadge').hidden=true;
+  }
+ }else if(s.recognizer&&s.recognizer.available&&(vmode==='COMPARE'||vmode==='OVERLAY')){
   setText('recognizerBadge',s.recognizer.reason||'Local Offline');
   $('recognizerBadge').hidden=false;
  }else{
   $('recognizerBadge').hidden=true;
  }
+let activeSentenceVariant='clean_grammar';
 function renderSentenceRibbon(s){
  const wordsEl=$('sentenceWords'), sugEl=$('nextWordSuggestions');
+ const c5=s.c5_cascade||null;
+ if(c5){
+  if($('recModeSelect')&&document.activeElement!==$('recModeSelect'))$('recModeSelect').value=c5.recognition_mode||'AUTO';
+  if($('c5BackendBadge')&&c5.backend_status?.label)setText('c5BackendBadge',c5.backend_status.label);
+  if($('undoWordSugBtn'))$('undoWordSugBtn').hidden=!c5.can_undo_suggestion;
+  const sent=c5.sentence||{};
+  const chosen=activeSentenceVariant==='raw'?(sent.raw||''):(activeSentenceVariant==='professional'?(sent.professional||sent.clean_grammar||''):(sent.clean_grammar||sent.raw||''));
+  if($('sentPreviewText'))setText('sentPreviewText',chosen||'');
+ }
  if(wordsEl){
   const geoms=s.word_geometries||{};
   const recs=s.recognition_states||{};
@@ -1667,7 +2022,8 @@ function renderSentenceRibbon(s){
   }
  }
  if(sugEl){
-  const sugs=Array.isArray(s.next_word_suggestions)?s.next_word_suggestions:[];
+  const c5Words=Array.isArray(s.c5_cascade?.next_words)?s.c5_cascade.next_words:[];
+  const sugs=c5Words.length?c5Words:(Array.isArray(s.next_word_suggestions)?s.next_word_suggestions.map(w=>({word:w,source:'default'})):[]);
   const gkey=JSON.stringify(sugs);
   if(gkey!==lastSuggestKey){
    lastSuggestKey=gkey;
@@ -1677,13 +2033,15 @@ function renderSentenceRibbon(s){
     lbl.className='supporting';
     lbl.textContent='Next:';
     frag.appendChild(lbl);
-    for(const word of sugs.slice(0,3)){
+    for(const item of sugs.slice(0,3)){
+     const word=typeof item==='string'?item:item.word;
+     const src=typeof item==='object'&&item.source?` (${item.source})`:'';
      const b=document.createElement('button');
      b.type='button';
      b.className='suggestion-pill';
      b.textContent=word;
-     b.title=`Insert "${word}" on line`;
-     b.onclick=()=>safeCommand('insert_suggested_word',{text:word});
+     b.title=`Append "${word}"${src}`;
+     b.onclick=()=>safeCommand('accept_word_suggestion',{text:word});
      frag.appendChild(b);
     }
    }
@@ -1806,6 +2164,9 @@ function renderStudio(s){
  $('overlayModeSelect').disabled=busy;
  if($('trackingAnchorSelect')&&document.activeElement!==$('trackingAnchorSelect'))$('trackingAnchorSelect').value=st.tracking_anchor||'stabilized_tip';
  if($('trackingAnchorSelect'))$('trackingAnchorSelect').disabled=busy;
+ if($('smoothnessPresetSelect')&&document.activeElement!==$('smoothnessPresetSelect'))$('smoothnessPresetSelect').value=st.smoothness_preset||'smooth';
+ if($('smoothnessPresetSelect'))$('smoothnessPresetSelect').disabled=busy;
+ if($('browserGpuTrackingToggle')){$('browserGpuTrackingToggle').checked=!!st.browser_gpu_tracking;$('browserGpuTrackingToggle').disabled=busy;}
  if(document.activeElement!==$('fingerColorPicker'))$('fingerColorPicker').value=st.finger_color||'#38bdf8';
  $('fingerColorPicker').disabled=busy;
  if(document.activeElement!==$('tipRadiusRange'))$('tipRadiusRange').value=String(st.tip_radius??10);
@@ -2054,6 +2415,13 @@ function renderCollect(s){
   if(btn){btn.classList.toggle('selected',selectedPresetId===pid);btn.disabled=!connected||!consented||!live;}
  });
  renderCollectCoverage(s,col,ds);
+ if(col&&typeof col.saved_samples==='number'){
+  if(collectHistoryLastSaved>=0&&col.saved_samples>collectHistoryLastSaved){
+   collectCoverageKey='';
+   loadCollectLetterHistory(currentCollectHistoryTarget()).catch(()=>{});
+  }
+  collectHistoryLastSaved=col.saved_samples;
+ }
 
  if($('collectPreviewBox'))$('collectPreviewBox').hidden=!collectPreviewExpanded;
  if($('collectPreviewToggleBtn')){
@@ -2080,6 +2448,7 @@ function renderCollect(s){
  $('collectBody').hidden=!active;
  $('collectEmpty').hidden=active;
  if(!active){
+  lastSyncedCollectTarget='';
   if(document.activeElement!==$('collectGuideMode'))$('collectGuideMode').value=st.guide_mode||'ghost';
   $('collectStayOnTargetCheck').checked=!!st.stay_on_target;
   $('collectVariationNudgeCheck').checked=!!st.variation_nudge;
@@ -2124,13 +2493,24 @@ function renderCollect(s){
   setText('collectTargetHint',`Recorded ${col.saved_samples} samples cleanly via v2 compact storage.`);
   $('collectTargetSvg').hidden=true;
  }else{
-  setText('collectTargetText',p.target_text||'—');
+  const nextTargetText=p.target_text||'—';
+  setText('collectTargetText',nextTargetText);
+  if(p.target_text&&p.target_text!==lastSyncedCollectTarget){
+   lastSyncedCollectTarget=p.target_text;
+   if($('collectCustomTargetInput')&&document.activeElement!==$('collectCustomTargetInput'))$('collectCustomTargetInput').value=p.target_text;
+  }
   setText('collectTargetHint',p.instruction||'');
   renderCollectGuide(p.target_text||'',col.guide_mode,s.width,s.height);
  }
  const q=col.quality||{};
  setText('collectVisPct',q.visible_hand_pct!==null&&q.visible_hand_pct!==undefined?String(q.visible_hand_pct):'—');
  setText('collectJitterPx',q.jitter_rms_px!==null&&q.jitter_rms_px!==undefined?String(q.jitter_rms_px):'—');
+ if($('collectHealthStatus')){
+  const hStatus=s.health_status||(!s.enabled?'Off':s.reason==='NO_HAND'?'Hand Lost':'Ready');
+  setText('collectHealthStatus',hStatus);
+  const hCls=hStatus==='Ready'?'ok':(hStatus==='Off'?'':'warn');
+  $('collectHealthStatus').className='health-badge health-status-fixed '+(hCls||'');
+ }
  if($('collectHealthHand')){
   const visOk=(q.visible_hand_pct==null)||(q.visible_hand_pct>=75);
   setText('collectHealthHand',s.reason==='NO_HAND'?'Hand: Missing':visOk?'Hand: Visible':'Hand: Spotty');
@@ -2265,6 +2645,19 @@ $('handFingerLittleBtn').onclick=()=>safeCommand('studio_settings',{pen_finger:'
 $('detectFingerBtn').onclick=()=>command('detect_pointing_finger',{}).then(()=>readState(true)).catch(()=>{});
 $('overlayModeSelect').onchange=()=>safeCommand('studio_settings',{overlay_mode:$('overlayModeSelect').value});
 if($('trackingAnchorSelect'))$('trackingAnchorSelect').onchange=()=>safeCommand('studio_settings',{tracking_anchor:$('trackingAnchorSelect').value});
+if($('recModeSelect'))$('recModeSelect').onchange=()=>safeCommand('set_recognition_mode',{mode:$('recModeSelect').value});
+if($('undoWordSugBtn'))$('undoWordSugBtn').onclick=()=>safeCommand('undo_word_suggestion');
+if($('sentRawBtn'))$('sentRawBtn').onclick=()=>{activeSentenceVariant='raw';if(state)renderSentenceRibbon(state);};
+if($('sentCleanBtn'))$('sentCleanBtn').onclick=()=>{activeSentenceVariant='clean_grammar';if(state)renderSentenceRibbon(state);};
+if($('sentProBtn'))$('sentProBtn').onclick=()=>{activeSentenceVariant='professional';safeCommand('polish_sentence').then(()=>{if(state)renderSentenceRibbon(state);});};
+if($('sentCopyBtn'))$('sentCopyBtn').onclick=()=>{const txt=$('sentPreviewText')?.textContent||'';if(txt&&navigator.clipboard?.writeText)navigator.clipboard.writeText(txt).then(()=>notice('Sentence copied.')).catch(()=>{});};
+if($('sentCleanScriptBtn'))$('sentCleanScriptBtn').onclick=()=>{const txt=$('sentPreviewText')?.textContent||'';safeCommand('replace_canvas_clean_script',{text:txt});};
+if($('smoothnessPresetSelect'))$('smoothnessPresetSelect').onchange=()=>safeCommand('studio_settings',{smoothness_preset:$('smoothnessPresetSelect').value});
+if($('browserGpuTrackingToggle'))$('browserGpuTrackingToggle').onchange=()=>{
+ const on=$('browserGpuTrackingToggle').checked;
+ safeCommand('studio_settings',{browser_gpu_tracking:on});
+ if(on)notice('Browser GPU hook enabled (uses Python CPU fallback offline).');
+};
 $('fingerColorPicker').onchange=()=>safeCommand('studio_settings',{finger_color:$('fingerColorPicker').value});
 $('tipRadiusRange').onchange=()=>safeCommand('studio_settings',{tip_radius:Number($('tipRadiusRange').value)});
 $('boneThicknessRange').onchange=()=>safeCommand('studio_settings',{bone_thickness:Number($('boneThicknessRange').value)});
@@ -2363,7 +2756,7 @@ $('profileExport').onclick=()=>profileCommand('profile_export',{});
 $('profileDeleteSamples').onclick=()=>{if(confirm('Delete all recorded practice samples for this profile?'))profileCommand('profile_delete_samples',{})};
 $('consentAcceptCheck').onchange=()=>{if(state)renderProfiles(state)};
 $('consentAcceptBtn').onclick=()=>profileCommand('dataset_consent_accept',{accepted:$('consentAcceptCheck').checked,consent_version:state?.dataset?.consent_version||'1.0',self_reported:{handedness_self_report:$('consentHandedness').value,age_bracket:$('consentAgeBracket').value,experience_note:$('consentExperience').value}});
-$('datasetDeleteMyDataBtn').onclick=()=>{const wid=state?.dataset?.writer_id||'this writer';if(confirm(`Delete ALL dataset files (consent, sessions, index entries) for pseudonymous ID ${wid}?`))profileCommand('dataset_delete_my_data',{})};
+$('datasetDeleteMyDataBtn').onclick=()=>{const wid=state?.dataset?.writer_id||'this writer';if(confirm(`Move ALL dataset files for ${wid} to Trash? You can restore them anytime from Trash & Restore.`))command('dataset_delete_my_data',{move_to_trash:true}).then(()=>{notice('Moved to Trash — you can restore it anytime from Trash & Restore.');return readState(true);}).catch(e=>notice(e.message,true))};
 for(const [id,action] of [['profileFit','profile_fit'],['profileApply','profile_apply'],['profileRestore','profile_restore']])$(id).onclick=()=>profileCommand(action,{});
 for(const [id,action] of [['practiceStart','practice_start'],['practiceSave','practice_save'],['practiceRetry','practice_retry'],['practiceNext','practice_next'],['practiceExit','practice_exit']])$(id).onclick=()=>practiceCommand(action);
 
@@ -2452,14 +2845,333 @@ function renderCollectCoverage(s,col,ds){
   const cnt=document.createElement('small');
   cnt.textContent=String(n);
   btn.append(sym,cnt);
-  btn.onclick=()=>pickCoverageCharacter(ch);
+  btn.onclick=(ev)=>pickCoverageCharacter(ch,ev);
   frag.appendChild(btn);
  }
  grid.replaceChildren(frag);
 }
-function pickCoverageCharacter(ch){
+let collectHistoryAbort=null, collectHistoryTarget='a', collectHistoryLastSaved=-1, collectHistoryReplayData=null, collectHistoryReplayTimer=null;
+let collectHistoryLastData=null, collectSelectedSamples=new Map(), collectSelectedDiscarded=new Map(), collectTrainQueue=[], collectTrainPollTimer=null;
+function currentCollectHistoryTarget(){
+ const fromPrompt=state?.collect?.prompt?.target_text;
+ const fromInput=$('collectCustomTargetInput')?.value?.trim();
+ return (fromPrompt||fromInput||collectHistoryTarget||'a').split(/[\n,]/)[0].trim()||'a';
+}
+function setCollectHistoryStatus(msg,isErr=false){
+ const el=$('collectHistoryStatus');
+ if(!el)return;
+ el.textContent=msg||'';
+ el.style.color=isErr?'var(--status-lost)':'var(--text-secondary)';
+}
+function syncBulkDiscardBtn(){
+ const btn=$('collectBulkDiscardBtn');
+ if(btn){
+  const n=collectSelectedSamples.size;
+  btn.textContent=`Discard Selected (${n})`;
+  btn.disabled=n===0;
+ }
+ const rbtn=$('collectBulkRestoreBtn');
+ if(rbtn){
+  const rn=collectSelectedDiscarded.size;
+  rbtn.textContent=`Restore Selected (${rn})`;
+  rbtn.hidden=rn===0;
+  rbtn.disabled=rn===0;
+ }
+}
+function syncRestoreTargetBtn(data){
+ const btn=$('collectRestoreTargetBtn');
+ if(!btn)return;
+ const dc=Number(data?.discarded_count)||0;
+ btn.textContent=`Restore Discarded (${dc})`;
+ btn.hidden=dc===0;
+ btn.disabled=dc===0;
+}
+function syncTrainTargetLabels(){
+ const tgt=collectHistoryTarget||currentCollectHistoryTarget()||'a';
+ setText('collectAddTrainLbl',tgt);
+ setText('collectTrainCurrentLbl',tgt);
+}
+function renderTrainQueuePills(){
+ const box=$('collectTrainQueuePills');
+ const selBtn=$('collectTrainSelectedBtn');
+ if(selBtn){
+  selBtn.textContent=`Train Selected (${collectTrainQueue.length})`;
+  selBtn.disabled=collectTrainQueue.length===0;
+ }
+ if(!box)return;
+ if(!collectTrainQueue.length){
+  const empty=document.createElement('span');
+  empty.className='supporting';
+  empty.style.fontSize='11px';
+  empty.textContent='None queued yet';
+  box.replaceChildren(empty);
+  return;
+ }
+ const nodes=collectTrainQueue.map(ch=>{
+  const pill=document.createElement('span');
+  pill.className='train-pill';
+  const lbl=document.createElement('span');
+  lbl.textContent=ch;
+  const x=document.createElement('button');
+  x.type='button';
+  x.className='train-pill-x';
+  x.textContent='×';
+  x.title=`Remove "${ch}" from Train Queue`;
+  x.onclick=()=>{collectTrainQueue=collectTrainQueue.filter(t=>t!==ch);renderTrainQueuePills();};
+  pill.append(lbl,x);
+  return pill;
+ });
+ box.replaceChildren(...nodes);
+}
+function renderTargetedTrainStatus(data){
+ const ui=window.AirwriteCollectStudio;
+ const box=$('collectTrainResultBox');
+ const rbBtn=$('collectTrainRollbackBtn');
+ if(rbBtn){
+  const canRb=Boolean(data?.can_rollback);
+  rbBtn.hidden=!canRb;
+  rbBtn.disabled=!canRb;
+ }
+ if(!ui||!box)return;
+ const fmt=ui.formatTargetedTrainResult(data||{status:'IDLE'});
+ box.className=`train-result-box train-result-${fmt.tone}`;
+ setText('collectTrainResultHeadline',fmt.headline);
+ setText('collectTrainResultDetail',fmt.detail);
+ const confBox=$('collectTrainResultConfusions');
+ if(confBox){
+  const nodes=(fmt.confusions||[]).map(c=>{
+   const b=document.createElement('button');
+   b.type='button';
+   b.className='quiet train-conf-btn';
+   b.textContent=`Record confused letter "${c.label}" (${c.count})`;
+   b.onclick=()=>pickCoverageCharacter(c.label);
+   return b;
+  });
+  confBox.replaceChildren(...nodes);
+ }
+}
+function stopTargetedTrainPoll(){
+ if(collectTrainPollTimer){clearTimeout(collectTrainPollTimer);collectTrainPollTimer=null;}
+}
+async function refreshTargetedTrainStatus(){
+ try{
+  const res=await fetch('/api/training/targeted_status',{cache:'no-store'});
+  if(!res.ok)return null;
+  const data=await res.json();
+  renderTargetedTrainStatus(data);
+  if(String(data?.status||'').toUpperCase()==='RUNNING'){
+   stopTargetedTrainPoll();
+   collectTrainPollTimer=setTimeout(()=>refreshTargetedTrainStatus().catch(()=>{}),400);
+  }else{
+   stopTargetedTrainPoll();
+  }
+  return data;
+ }catch(_e){
+  return null;
+ }
+}
+async function runTargetedTrain({targets,focusTarget,subsetOnly}){
+ try{
+  const incFlagged=Boolean($('collectTrainIncludeFlagged')?.checked);
+  const res=await command('training_train_targeted',{
+   targets:targets||[],
+   focus_target:focusTarget||null,
+   subset_only:subsetOnly,
+   include_flagged:incFlagged,
+   allow_single_session:true,
+  });
+  renderTargetedTrainStatus(res);
+  stopTargetedTrainPoll();
+  collectTrainPollTimer=setTimeout(()=>refreshTargetedTrainStatus().catch(()=>{}),250);
+ }catch(err){
+  renderTargetedTrainStatus({status:'ERROR',reason:err.message});
+ }
+}
+function stopHistoryReplay(){
+ if(collectHistoryReplayTimer){clearInterval(collectHistoryReplayTimer);collectHistoryReplayTimer=null;}
+}
+function playHistoryReplay(data){
+ const cv=$('collectHistoryReplayCanvas');
+ if(!cv||!data?.frames?.length)return;
+ stopHistoryReplay();
+ let idx=0;const n=data.frames.length;
+ collectHistoryReplayTimer=setInterval(()=>{
+  drawReplayCanvas(cv,data,idx,false);
+  idx++;
+  if(idx>=n)stopHistoryReplay();
+ },33);
+}
+async function openHistoryReplay(smp){
+ if(!smp)return;
+ if($('collectHistoryReplayBar'))$('collectHistoryReplayBar').hidden=false;
+ setText('collectHistoryReplayMeta',`${smp.effective_label||smp.target_text} · ${smp.status}`);
+ try{
+  const url=`/api/dataset/replay?writer_id=${encodeURIComponent(smp.writer_id||'')}&session_id=${encodeURIComponent(smp.session_id||'')}&sample_id=${encodeURIComponent(smp.sample_id||'')}`;
+  const res=await fetch(url,{cache:'no-store'});
+  if(!res.ok){setCollectHistoryStatus(`Replay error (${res.status})`,true);return;}
+  const data=await res.json();
+  collectHistoryReplayData=data;
+  playHistoryReplay(data);
+ }catch(err){
+  setCollectHistoryStatus(`Replay failed: ${err.message}`,true);
+ }
+}
+function renderHistoryFromCache(tgt){
+ const ui=window.AirwriteCollectStudio;
+ if(!ui||!collectHistoryLastData)return;
+ setText('collectHistorySummaryPill',ui.formatHistorySummary(collectHistoryLastData));
+ syncRestoreTargetBtn(collectHistoryLastData);
+ const keySet=new Set([...collectSelectedSamples.keys(),...collectSelectedDiscarded.keys()]);
+ ui.renderLetterHistoryCards($('collectLetterHistoryGrid'),collectHistoryLastData,{
+  selectedKeys:keySet,
+  allowSelectDiscarded:true,
+  onToggleSelect:(smp,checked)=>{
+   const k=ui.sampleKey(smp);
+   const isDisc=String(smp.status||'').toUpperCase()==='DISCARDED';
+   const targetMap=isDisc?collectSelectedDiscarded:collectSelectedSamples;
+   if(checked)targetMap.set(k,{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id});
+   else targetMap.delete(k);
+   syncBulkDiscardBtn();
+   renderHistoryFromCache(tgt);
+  },
+  onReplay:(smp)=>openHistoryReplay(smp),
+  onConfirm:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onRevise:(smp,newLbl)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'WRONG_TEXT',corrected_text:newLbl}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onDiscard:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'DISCARD'}).then(()=>{collectSelectedSamples.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onRestore:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectSelectedDiscarded.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+ });
+ syncBulkDiscardBtn();
+}
+async function loadCollectLetterHistory(target){
+ const tgt=String(target||currentCollectHistoryTarget()||'a').trim()||'a';
+ if(tgt!==collectHistoryTarget){collectSelectedSamples.clear();collectSelectedDiscarded.clear();syncBulkDiscardBtn();}
+ collectHistoryTarget=tgt;
+ setText('collectHistoryTargetLbl',tgt);
+ syncTrainTargetLabels();
+ if(collectHistoryAbort){try{collectHistoryAbort.abort();}catch(_e){}}
+ const controller=typeof AbortController!=='undefined'?new AbortController():null;
+ collectHistoryAbort=controller;
+ const incDisc=$('collectHistoryShowDiscarded')?.checked?'1':'0';
+ const url=`/api/dataset/target_history?target=${encodeURIComponent(tgt)}&include_discarded=${incDisc}`;
+ setCollectHistoryStatus(`Loading "${tgt}"…`,false);
+ try{
+  const res=await fetch(url,{cache:'no-store',signal:controller?controller.signal:undefined});
+  if(!res.ok){setCollectHistoryStatus(`History load failed (${res.status})`,true);return null;}
+  const data=await res.json();
+  collectHistoryLastData=data;
+  const ui=window.AirwriteCollectStudio;
+  if(ui){
+   const presentActive=new Set((data.samples||[]).filter(s=>String(s.status||'').toUpperCase()!=='DISCARDED').map(s=>ui.sampleKey(s)));
+   const presentDisc=new Set((data.samples||[]).filter(s=>String(s.status||'').toUpperCase()==='DISCARDED').map(s=>ui.sampleKey(s)));
+   for(const k of [...collectSelectedSamples.keys()]){if(!presentActive.has(k))collectSelectedSamples.delete(k);}
+   for(const k of [...collectSelectedDiscarded.keys()]){if(!presentDisc.has(k))collectSelectedDiscarded.delete(k);}
+  }
+  renderHistoryFromCache(tgt);
+  setCollectHistoryStatus('',false);
+  return data;
+ }catch(err){
+  if(err?.name==='AbortError')return null;
+  setCollectHistoryStatus(`History error: ${err.message}`,true);
+  return null;
+ }finally{
+  if(collectHistoryAbort===controller)collectHistoryAbort=null;
+ }
+}
+if($('collectHistoryShowDiscarded'))$('collectHistoryShowDiscarded').onchange=()=>loadCollectLetterHistory(collectHistoryTarget).catch(()=>{});
+if($('collectHistoryRefreshBtn'))$('collectHistoryRefreshBtn').onclick=()=>loadCollectLetterHistory(collectHistoryTarget).catch(()=>{});
+if($('collectHistoryReplayAgainBtn'))$('collectHistoryReplayAgainBtn').onclick=()=>{if(collectHistoryReplayData)playHistoryReplay(collectHistoryReplayData);};
+if($('collectHistoryReplayCloseBtn'))$('collectHistoryReplayCloseBtn').onclick=()=>{stopHistoryReplay();if($('collectHistoryReplayBar'))$('collectHistoryReplayBar').hidden=true;};
+if($('collectSelectFlaggedBtn'))$('collectSelectFlaggedBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ if(!ui||!collectHistoryLastData?.samples)return;
+ const keys=ui.selectFlaggedSampleKeys(collectHistoryLastData.samples);
+ const byKey=new Map((collectHistoryLastData.samples||[]).map(s=>[ui.sampleKey(s),s]));
+ for(const k of keys){
+  const s=byKey.get(k);
+  if(s)collectSelectedSamples.set(k,{writer_id:s.writer_id,session_id:s.session_id,sample_id:s.sample_id});
+ }
+ syncBulkDiscardBtn();
+ renderHistoryFromCache(collectHistoryTarget);
+ setCollectHistoryStatus(keys.length?`Selected ${keys.length} flagged sample(s).`:'No flagged samples on this letter.',false);
+};
+if($('collectBulkDiscardBtn'))$('collectBulkDiscardBtn').onclick=async()=>{
+ const items=[...collectSelectedSamples.values()];
+ if(!items.length)return;
+ setCollectHistoryStatus(`Discarding ${items.length} sample(s)…`,false);
+ try{
+  const res=await command('dataset_samples_bulk_discard',{samples:items,reason:'user_discard'});
+  collectSelectedSamples.clear();
+  syncBulkDiscardBtn();
+  collectCoverageKey='';
+  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),readState(true)]);
+  setCollectHistoryStatus(`Discarded ${res?.discarded_count??items.length} sample(s).`,false);
+ }catch(err){
+  setCollectHistoryStatus(err.message,true);
+ }
+};
+if($('collectAddTrainTargetBtn'))$('collectAddTrainTargetBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ collectTrainQueue=ui?ui.addTrainTargets(collectTrainQueue,[collectHistoryTarget]):[...new Set([...collectTrainQueue,collectHistoryTarget])];
+ renderTrainQueuePills();
+};
+if($('collectQpCurrentBtn'))$('collectQpCurrentBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ collectTrainQueue=ui?ui.addTrainTargets([],[collectHistoryTarget]):[collectHistoryTarget];
+ renderTrainQueuePills();
+};
+if($('collectQpLowerBtn'))$('collectQpLowerBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ const list=ui?.CHAR_SETS?.LOWERCASE_AZ||'abcdefghijklmnopqrstuvwxyz'.split('');
+ collectTrainQueue=ui?ui.addTrainTargets([],list):[...list];
+ renderTrainQueuePills();
+};
+if($('collectQpDigitsBtn'))$('collectQpDigitsBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ const list=ui?.CHAR_SETS?.DIGITS_09||'0123456789'.split('');
+ collectTrainQueue=ui?ui.addTrainTargets([],list):[...list];
+ renderTrainQueuePills();
+};
+if($('collectQpSymbolsBtn'))$('collectQpSymbolsBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ const list=ui?.CHAR_SETS?.SYMBOLS_COMMON||['.',',','?','!','-','+','=','*','/','(',')','@','#','&'];
+ collectTrainQueue=ui?ui.addTrainTargets([],list):[...list];
+ renderTrainQueuePills();
+};
+if($('collectQpClearBtn'))$('collectQpClearBtn').onclick=()=>{collectTrainQueue=[];renderTrainQueuePills();};
+if($('collectTrainCurrentBtn'))$('collectTrainCurrentBtn').onclick=()=>{
+ const tgt=collectHistoryTarget||currentCollectHistoryTarget()||'a';
+ runTargetedTrain({targets:[tgt],focusTarget:tgt,subsetOnly:false});
+};
+if($('collectTrainSelectedBtn'))$('collectTrainSelectedBtn').onclick=()=>{
+ if(!collectTrainQueue.length)return;
+ runTargetedTrain({
+  targets:[...collectTrainQueue],
+  focusTarget:collectTrainQueue.length===1?collectTrainQueue[0]:null,
+  subsetOnly:collectTrainQueue.length>=2,
+ });
+};
+if($('collectTrainRollbackBtn'))$('collectTrainRollbackBtn').onclick=async()=>{
+ try{
+  const res=await command('training_rollback',{});
+  renderTargetedTrainStatus(res?.training||{status:'IDLE',can_rollback:false});
+  setCollectHistoryStatus('Rolled back to previous model checkpoint.',false);
+ }catch(err){
+  renderTargetedTrainStatus({status:'ERROR',reason:err.message});
+ }
+};
+renderTrainQueuePills();
+syncTrainTargetLabels();
+
+function pickCoverageCharacter(ch,ev){
+ const ui=window.AirwriteCollectStudio;
+ if(ev&&(ev.ctrlKey||ev.metaKey)){
+  collectTrainQueue=ui?ui.toggleTrainTarget(collectTrainQueue,ch):(collectTrainQueue.includes(ch)?collectTrainQueue.filter(t=>t!==ch):[...collectTrainQueue,ch]);
+  renderTrainQueuePills();
+  return;
+ }
  if($('collectCustomTargetInput'))$('collectCustomTargetInput').value=ch;
  selectStudioPreset('repeat_infinity');
+ loadCollectLetterHistory(ch).catch(()=>{});
  if(state?.collect){
   const repsRaw=$('collectTargetRepsInput')?.value.trim()||'';
   stopCollectReplay();
@@ -2578,6 +3290,9 @@ $('collectGuideMode').onchange=()=>{
 $('collectSetTargetBtn').onclick=()=>{
  const txt=$('collectCustomTargetInput').value.trim();
  if(!txt){notice('Enter a custom target text first.',true);return;}
+ const firstTarget=txt.split(/[\n,]/).map(x=>x.trim()).filter(Boolean)[0]||txt;
+ lastSyncedCollectTarget=firstTarget;
+ setText('collectTargetText',firstTarget);
  const repsRaw=$('collectTargetRepsInput').value.trim();
  stopCollectReplay();
  command('collect_set_target',{
@@ -2585,7 +3300,7 @@ $('collectSetTargetBtn').onclick=()=>{
   target_reps:repsRaw?Number(repsRaw):null,
   stay_on_target:$('collectStayOnTargetCheck').checked,
   guide_mode:$('collectGuideMode').value,
- }).then(()=>readState(true)).catch(()=>{});
+ }).then(()=>{loadCollectLetterHistory(firstTarget).catch(()=>{});return readState(true);}).catch(()=>{});
 };
 $('collectRepeatTargetBtn').onclick=()=>command('collect_repeat_target',{count:1}).then(()=>readState(true)).catch(()=>{});
 
@@ -2898,6 +3613,14 @@ if($('trainModelRunBtn'))$('trainModelRunBtn').onclick=()=>{
   setTimeout(()=>refreshTrainingState(true).catch(()=>{}),300);
  }).catch(()=>{});
 };
+if($('trainCorrectBtn'))$('trainCorrectBtn').onclick=()=>{
+ const lbl=($('trainCorrectLabelInput')?.value||'').trim()||($('trainTargetInput')?.value||'').trim();
+ if(!lbl){notice('Enter a character label to learn.',true);return;}
+ trainingPost('correct_and_learn',{label:lbl}).then(d=>{
+  notice(d.promoted?`Learned "${lbl}" (${d.gate_status}).`:`Kept current model (${d.gate_status}).`);
+  return Promise.all([refreshTrainingState(true),readState(true)]);
+ }).catch(()=>{});
+};
 if($('trainModelRollbackBtn'))$('trainModelRollbackBtn').onclick=()=>{
  trainingPost('rollback',{}).then(()=>notice('Rolled back to previous active model version.')).catch(()=>{});
 };
@@ -3149,6 +3872,298 @@ async function submitQcRevision(payload){
  }).catch(()=>{});
  await refreshQcDashboard(true).catch(()=>{});
 }
+let lastCalibDataPayload=null;
+function renderCalibrationData(data){
+ if(!data)return;
+ lastCalibDataPayload=data;
+ const p=data.profile||{}, cal=data.calibration||{}, ds=data.dataset_summary||{};
+ setText('calibSumProfile',[p.name||'Guest',p.hand_preference||'Right',p.selected_fingertip||'Index (8)'].join(' · '));
+ const rb=Array.isArray(cal.reach_box)?`[${cal.reach_box.map(n=>Number(n).toFixed(2)).join(', ')}]`:'[0.15, 0.15, 0.85, 0.85]';
+ setText('calibSumReach',cal.using_defaults?`Default ${rb}`:rb);
+ setText('calibSumJitter',cal.rms_jitter!=null?Number(cal.rms_jitter).toFixed(4):'Not measured yet');
+ setText('calibSumSmooth',`${Number(cal.min_cutoff??1.0).toFixed(2)} Hz / ${Number(cal.beta??0.02).toFixed(2)}`);
+ setText('calibSumDatasetVal',`${ds.session_count??0} sessions · ${ds.total_samples??0} samples`);
+ setText('calibDbCountBadge',String(ds.total_samples??0));
+ setText('calibSumStatus',cal.using_defaults?'Using Safe Defaults':'Saved Calibration');
+ if($('calibSumStatus'))$('calibSumStatus').style.background=cal.using_defaults?'var(--status-paused-bg)':'var(--status-writing-bg)';
+ if($('calibSumStatus'))$('calibSumStatus').style.color=cal.using_defaults?'var(--status-paused)':'var(--status-writing)';
+ setText('calibProfilePath',p.file_path||'No active profile saved yet');
+ setText('calibDatasetRootPath',ds.data_root||'—');
+ if($('calibRawJsonPre'))$('calibRawJsonPre').textContent=JSON.stringify(data.raw_profile_json||data,null,2);
+}
+async function refreshCalibrationData(){
+ try{
+  const res=await fetch('/api/calibration/data',{cache:'no-store'});
+  if(!res.ok)return null;
+  const data=await res.json();
+  renderCalibrationData(data);
+  return data;
+ }catch(_e){return null;}
+}
+function toggleCalibDataDrawer(forceOpen){
+ const dr=$('calibDataDrawer');
+ if(!dr)return;
+ const open=typeof forceOpen==='boolean'?forceOpen:dr.hidden;
+ dr.hidden=!open;
+ if($('calibOpenDataBtn'))$('calibOpenDataBtn').textContent=open?'Hide My Data':'View My Data';
+ if(open)refreshCalibrationData().catch(()=>{});
+}
+if($('calibOpenDataBtn'))$('calibOpenDataBtn').onclick=()=>toggleCalibDataDrawer();
+if($('calibSumDataset'))$('calibSumDataset').onclick=()=>toggleCalibDataDrawer(true);
+if($('calibRefreshDataBtn'))$('calibRefreshDataBtn').onclick=()=>refreshCalibrationData().catch(()=>{});
+if($('calibGoCollectBtn'))$('calibGoCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+if($('calibGoQcBtn'))$('calibGoQcBtn').onclick=()=>{
+ setStage('profile');
+ refreshQcDashboard(true).catch(()=>{});
+ const qc=$('datasetQcSection');
+ if(qc&&typeof qc.scrollIntoView==='function')qc.scrollIntoView({behavior:'smooth',block:'start'});
+};
+if($('calibCopyJsonBtn'))$('calibCopyJsonBtn').onclick=()=>{
+ const txt=$('calibRawJsonPre')?.textContent||'';
+ if(txt&&navigator.clipboard?.writeText){
+  navigator.clipboard.writeText(txt).then(()=>{
+   setText('calibCopyJsonBtn','Copied!');
+   setTimeout(()=>setText('calibCopyJsonBtn','Copy Data JSON'),1400);
+  }).catch(()=>{});
+ }
+};
+if($('calibExportJsonBtn'))$('calibExportJsonBtn').onclick=()=>{
+ const txt=$('calibRawJsonPre')?.textContent||'{}';
+ const blob=new Blob([txt],{type:'application/json'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;a.download='airwrite-calibration-data.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),500);
+};
+if($('calibResetDefaultsBtn'))$('calibResetDefaultsBtn').onclick=()=>{
+ if(typeof confirm==='function'&&!confirm('Reset calibration parameters to safe defaults? Collected dataset samples will NOT be deleted.'))return;
+ command('reset_calibration_defaults',{}).then(d=>{if(d?.calibration_data)renderCalibrationData(d.calibration_data);else refreshCalibrationData();return readState(true);}).catch(()=>{});
+};
+
+let calibDbData=null, calibDbCat='lowercase_az', calibDbTargetFilter='', calibDbReplayData=null, calibDbReplayTimer=null;
+function formatBytesShort(b){
+ const n=Number(b)||0;
+ if(n>=1024*1024)return `${(n/(1024*1024)).toFixed(2)} MB`;
+ return `${(n/1024).toFixed(1)} KB`;
+}
+function switchCalibTab(tab){
+ const isDb=tab==='database';
+ if($('calibWizardPane'))$('calibWizardPane').hidden=isDb;
+ if($('calibDatabasePanel'))$('calibDatabasePanel').hidden=!isDb;
+ if($('calibTabWizardBtn')){$('calibTabWizardBtn').classList.toggle('active',!isDb);$('calibTabWizardBtn').setAttribute('aria-selected',String(!isDb));}
+ if($('calibTabDatabaseBtn')){$('calibTabDatabaseBtn').classList.toggle('active',isDb);$('calibTabDatabaseBtn').setAttribute('aria-selected',String(isDb));}
+ if(isDb)refreshDatabaseOverview().catch(()=>{});
+}
+function setCalibDbStatus(msg,isErr=false){
+ const el=$('calibDbStatus');
+ if(!el)return;
+ el.textContent=msg||'';
+ el.style.color=isErr?'var(--status-lost)':'var(--text-secondary)';
+}
+function renderDbCoverageGrid(data){
+ const grid=$('calibDbCoverageGrid');
+ if(!grid||!data)return;
+ const cov=data.coverage||{};
+ let entries=[];
+ if(calibDbCat==='all'){
+  for(const k of ['lowercase_az','uppercase_az','digits_09','symbols','other']){
+   for(const [ch,cnt] of Object.entries(cov[k]||{}))entries.push([ch,cnt]);
+  }
+ }else{
+  entries=Object.entries(cov[calibDbCat]||{});
+ }
+ const frag=typeof document.createDocumentFragment==='function'?document.createDocumentFragment():null;
+ const nodes=[];
+ for(const [ch,cnt] of entries){
+  const btn=document.createElement('button');
+  btn.type='button';
+  const tier=cnt>=5?'ready':(cnt>=1?'low':'empty');
+  btn.className=`calib-db-tile calib-db-tile-${tier}`+(calibDbTargetFilter===ch?' active':'');
+  btn.textContent=`${ch} (${cnt})`;
+  btn.title=cnt>0?`Filter samples for "${ch}"`:`No samples for "${ch}"`;
+  btn.onclick=()=>{
+   calibDbTargetFilter=(calibDbTargetFilter===ch)?'':ch;
+   if($('calibDbClearFilterBtn'))$('calibDbClearFilterBtn').hidden=!calibDbTargetFilter;
+   renderDbCoverageGrid(calibDbData);
+   populateCalibDbSamples();
+  };
+  if(frag)frag.appendChild(btn);
+  nodes.push(btn);
+ }
+ if(frag&&grid.replaceChildren)grid.replaceChildren(frag);
+}
+function populateCalibDbSamples(){
+ const sSel=$('calibDbSessionSelect'), smpSel=$('calibDbSampleSelect');
+ if(!sSel||!smpSel||!calibDbData)return;
+ const sessions=calibDbData.sessions||[];
+ const curSess=sessions.find(s=>s.session_id===sSel.value)||sessions[0];
+ if(!curSess){
+  if(smpSel.replaceChildren)smpSel.replaceChildren();
+  setText('calibDbSampleMeta','No samples found.');
+  return;
+ }
+ let list=curSess.samples||[];
+ if(calibDbTargetFilter)list=list.filter(x=>x.target_text===calibDbTargetFilter);
+ const opts=list.map(x=>new Option(`${x.target_text||'?'} · ${x.status} (${x.sample_id})`,x.sample_id));
+ if(smpSel.replaceChildren)smpSel.replaceChildren(...opts);
+ if(list.length){
+  smpSel.value=list[0].sample_id;
+  loadCalibDbReplay().catch(()=>{});
+ }else{
+  setText('calibDbSampleMeta',calibDbTargetFilter?`No "${calibDbTargetFilter}" samples in this session.`:'No samples in this session.');
+ }
+}
+function selectedDbEntry(){
+ if(!calibDbData)return {sess:null,smp:null};
+ const sSel=$('calibDbSessionSelect'), smpSel=$('calibDbSampleSelect');
+ const sess=(calibDbData.sessions||[]).find(s=>s.session_id===sSel?.value)||null;
+ const smp=sess?(sess.samples||[]).find(x=>x.sample_id===smpSel?.value)||null:null;
+ return {sess,smp};
+}
+async function loadCalibDbReplay(){
+ const {sess,smp}=selectedDbEntry();
+ if(!sess||!smp)return;
+ setText('calibDbSampleMeta',`Target: ${smp.target_text||'—'} · ${smp.status}${smp.flags?.length?' ('+smp.flags.join(', ')+')':''} · Valid ${smp.tracking_valid_pct}% · ${smp.effective_fps} fps`);
+ if($('calibDbLabelInput')&&document.activeElement!==$('calibDbLabelInput'))$('calibDbLabelInput').value=smp.target_text||'';
+ try{
+  const url=`/api/dataset/replay?writer_id=${encodeURIComponent(sess.writer_id)}&session_id=${encodeURIComponent(sess.session_id)}&sample_id=${encodeURIComponent(smp.sample_id)}`;
+  const res=await fetch(url,{cache:'no-store'});
+  if(!res.ok){setCalibDbStatus(`Replay error (${res.status})`,true);return;}
+  const data=await res.json();
+  calibDbReplayData=data;
+  const cv=$('calibDbReplayCanvas');
+  if(cv)drawReplayCanvas(cv,data,(data.frames||[]).length-1,false);
+ }catch(err){
+  setCalibDbStatus(`Replay failed: ${err.message}`,true);
+ }
+}
+function playCalibDbReplay(){
+ const cv=$('calibDbReplayCanvas');
+ if(!cv||!calibDbReplayData?.frames?.length)return;
+ if(calibDbReplayTimer)clearInterval(calibDbReplayTimer);
+ let idx=0;
+ const n=calibDbReplayData.frames.length;
+ calibDbReplayTimer=setInterval(()=>{
+  drawReplayCanvas(cv,calibDbReplayData,idx,false);
+  idx++;
+  if(idx>=n){clearInterval(calibDbReplayTimer);calibDbReplayTimer=null;}
+ },33);
+}
+function renderDatabaseOverview(data){
+ if(!data)return;
+ calibDbData=data;
+ const sum=data.summary||{}, ap=data.active_profile||{};
+ setText('calibDbRoot',data.data_root||'—');
+ setText('calibDbProfileSummary',`${ap.name||'Guest'} · ${ap.hand_preference||'Right'} · Reach ${JSON.stringify(ap.reach_box||[])} · RMS ${ap.rms_jitter!=null?Number(ap.rms_jitter).toFixed(4):'—'} · ${Number(ap.min_cutoff??1.0).toFixed(2)} Hz / ${Number(ap.beta??0.02).toFixed(2)} · Consent ${data.consent_accepted?'OK':'Needed'}`);
+ setText('calibDbCountBadge',String(sum.total_samples??0));
+ setText('calibDbKpiSessions',String(sum.session_count??0));
+ setText('calibDbKpiTotal',String(sum.total_samples??0));
+ setText('calibDbKpiValid',String(sum.valid_samples??0));
+ setText('calibDbKpiFlagged',String(sum.flagged_samples??0));
+ setText('calibDbKpiCovered',String(sum.unique_targets??0));
+ setText('calibDbKpiSize',formatBytesShort(sum.disk_bytes??0));
+ const empty=!((data.sessions||[]).length);
+ if($('calibDbEmptyState'))$('calibDbEmptyState').hidden=!empty;
+ if($('calibDbContent'))$('calibDbContent').hidden=empty;
+ if(empty)return;
+ const sSel=$('calibDbSessionSelect');
+ if(sSel&&sSel.replaceChildren){
+  const prev=sSel.value;
+  sSel.replaceChildren(...(data.sessions||[]).map(s=>new Option(`${s.session_id} (${s.sample_count} samples · ${s.protocol_id||'PILOT'})`,s.session_id)));
+  if(prev&&(data.sessions||[]).some(s=>s.session_id===prev))sSel.value=prev;
+ }
+ renderDbCoverageGrid(data);
+ populateCalibDbSamples();
+}
+async function refreshDatabaseOverview(){
+ setCalibDbStatus('Loading database…',false);
+ try{
+  const res=await fetch('/api/database/overview',{cache:'no-store'});
+  if(!res.ok){setCalibDbStatus(`Database load failed (${res.status})`,true);return null;}
+  const data=await res.json();
+  renderDatabaseOverview(data);
+  setCalibDbStatus(`Loaded ${data.summary?.session_count??0} session(s), ${data.summary?.total_samples??0} sample(s).`,false);
+  return data;
+ }catch(err){
+  setCalibDbStatus(`Database error: ${err.message}`,true);
+  return null;
+ }
+}
+if($('calibTabWizardBtn'))$('calibTabWizardBtn').onclick=()=>switchCalibTab('wizard');
+if($('calibTabDatabaseBtn'))$('calibTabDatabaseBtn').onclick=()=>switchCalibTab('database');
+if($('calibGoBackBoardBtn'))$('calibGoBackBoardBtn').onclick=()=>{setStage('board');readState(true).catch(()=>{});};
+if($('calibDbRefreshBtn'))$('calibDbRefreshBtn').onclick=()=>refreshDatabaseOverview().catch(()=>{});
+if($('calibDbCollectBtn'))$('calibDbCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+if($('calibDbEmptyCollectBtn'))$('calibDbEmptyCollectBtn').onclick=()=>{setStage('collect');readState(true).catch(()=>{});};
+if($('calibDbExportBtn'))$('calibDbExportBtn').onclick=()=>{
+ const txt=JSON.stringify(calibDbData||lastCalibDataPayload||{},null,2);
+ const blob=new Blob([txt],{type:'application/json'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;a.download='airwrite-database-overview.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),500);
+};
+if($('calibDbDeleteWriterBtn'))$('calibDbDeleteWriterBtn').onclick=()=>{
+ if(typeof confirm==='function'&&!confirm('Move ALL collected samples for this writer to Trash? You can restore them anytime from Trash & Restore.'))return;
+ command('dataset_delete_my_data',{move_to_trash:true}).then(()=>{setCalibDbStatus('Moved to Trash — you can restore it anytime from Trash & Restore.');return Promise.all([refreshDatabaseOverview(),refreshTrashPanel(false)]);}).catch(e=>setCalibDbStatus(e.message,true));
+};
+if($('calibDbTrashSessionBtn'))$('calibDbTrashSessionBtn').onclick=()=>{
+ const {sess}=selectedDbEntry();if(!sess)return;
+ if(typeof confirm==='function'&&!confirm(`Move session ${sess.session_id} (${sess.sample_count||0} samples) to Trash? You can restore it anytime.`))return;
+ command('dataset_trash_session',{writer_id:sess.writer_id,session_id:sess.session_id}).then(()=>{setCalibDbStatus(`Moved session ${sess.session_id} to Trash — recoverable from Trash & Restore.`);return Promise.all([refreshDatabaseOverview(),refreshTrashPanel(false)]);}).catch(e=>setCalibDbStatus(e.message,true));
+};
+if($('calibDbTrashBtn'))$('calibDbTrashBtn').onclick=()=>openTrashPanel();
+if($('profileOpenTrashBtn'))$('profileOpenTrashBtn').onclick=()=>openTrashPanel();
+if($('collectOpenTrashBtn'))$('collectOpenTrashBtn').onclick=()=>openTrashPanel();
+if($('collectRestoreTargetBtn'))$('collectRestoreTargetBtn').onclick=async()=>{
+ const tgt=collectHistoryTarget||currentCollectHistoryTarget()||'a';
+ try{
+  const res=await command('dataset_samples_restore',{target:tgt});
+  collectCoverageKey='';
+  await Promise.all([loadCollectLetterHistory(tgt),readState(true),refreshTrashPanel(false)]);
+  setCollectHistoryStatus(`Restored ${res?.restored_count??0} sample(s) of "${tgt}".`,false);
+ }catch(err){setCollectHistoryStatus(err.message,true);}
+};
+if($('collectBulkRestoreBtn'))$('collectBulkRestoreBtn').onclick=async()=>{
+ const items=[...collectSelectedDiscarded.values()];
+ if(!items.length)return;
+ try{
+  const res=await command('dataset_samples_restore',{samples:items});
+  collectSelectedDiscarded.clear();
+  syncBulkDiscardBtn();
+  collectCoverageKey='';
+  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),readState(true),refreshTrashPanel(false)]);
+  setCollectHistoryStatus(`Restored ${res?.restored_count??items.length} sample(s).`,false);
+ }catch(err){setCollectHistoryStatus(err.message,true);}
+};
+if($('calibDbClearFilterBtn'))$('calibDbClearFilterBtn').onclick=()=>{
+ calibDbTargetFilter='';
+ $('calibDbClearFilterBtn').hidden=true;
+ renderDbCoverageGrid(calibDbData);
+ populateCalibDbSamples();
+};
+for(const btn of document.querySelectorAll('.calib-db-cat-btn')){
+ btn.onclick=()=>{
+  calibDbCat=btn.dataset.dbCat||'lowercase_az';
+  for(const b of document.querySelectorAll('.calib-db-cat-btn'))b.classList.toggle('active',b===btn);
+  renderDbCoverageGrid(calibDbData);
+ };
+}
+if($('calibDbSessionSelect'))$('calibDbSessionSelect').onchange=()=>populateCalibDbSamples();
+if($('calibDbSampleSelect'))$('calibDbSampleSelect').onchange=()=>loadCalibDbReplay().catch(()=>{});
+if($('calibDbReplayBtn'))$('calibDbReplayBtn').onclick=()=>playCalibDbReplay();
+if($('calibDbMarkCorrectBtn'))$('calibDbMarkCorrectBtn').onclick=()=>{
+ const {sess,smp}=selectedDbEntry();if(!sess||!smp)return;
+ command('dataset_sample_revise',{writer_id:sess.writer_id,session_id:sess.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{setCalibDbStatus('Marked correct.');return refreshDatabaseOverview();}).catch(e=>setCalibDbStatus(e.message,true));
+};
+if($('calibDbSaveLabelBtn'))$('calibDbSaveLabelBtn').onclick=()=>{
+ const {sess,smp}=selectedDbEntry();const lbl=($('calibDbLabelInput')?.value||'').trim();if(!sess||!smp||!lbl)return;
+ command('dataset_sample_revise',{writer_id:sess.writer_id,session_id:sess.session_id,sample_id:smp.sample_id,revision_action:'WRONG_TEXT',corrected_text:lbl}).then(()=>{setCalibDbStatus(`Saved label "${lbl}".`);return refreshDatabaseOverview();}).catch(e=>setCalibDbStatus(e.message,true));
+};
+if($('calibDbDiscardBtn'))$('calibDbDiscardBtn').onclick=()=>{
+ const {sess,smp}=selectedDbEntry();if(!sess||!smp)return;
+ command('dataset_sample_revise',{writer_id:sess.writer_id,session_id:sess.session_id,sample_id:smp.sample_id,revision_action:'DISCARD'}).then(()=>{setCalibDbStatus('Sample discarded.');return refreshDatabaseOverview();}).catch(e=>setCalibDbStatus(e.message,true));
+};
 $('qcRefreshBtn').onclick=()=>refreshQcDashboard(true);
 $('qcRecognizeCheck').onchange=()=>refreshQcDashboard(true);
 $('qcSessionSelect').onchange=()=>populateQcSampleSelect();
@@ -3181,6 +4196,152 @@ $('qcAddBoundaryBtn').onclick=()=>{
  const existing=Array.isArray(qcReplayData.letter_boundaries)?[...qcReplayData.letter_boundaries]:[];
  existing.push({char:ch,frame_idx:frm.frame_idx,rel_t:frm.rel_t});
  submitQcRevision({revision_action:'BOUNDARIES',letter_boundaries:existing});
+};
+function setTrashStatus(msg,isErr=false){
+ const el=$('datasetTrashStatus');
+ if(!el)return;
+ el.textContent=msg||'';
+ el.style.color=isErr?'var(--status-lost)':'var(--text-secondary)';
+}
+function fmtTrashBytes(b){
+ const n=Number(b)||0;
+ return n>=1048576?`${(n/1048576).toFixed(2)} MB`:`${(n/1024).toFixed(1)} KB`;
+}
+async function refreshTrashPanel(openNotice=true){
+ try{
+  const res=await fetch('/api/dataset/trash',{cache:'no-store'});
+  if(!res.ok){if(openNotice)setTrashStatus(`Failed to load Trash (${res.status})`,true);return null;}
+  const data=await res.json();
+  const ui=window.AirwriteCollectStudio;
+  const sumTxt=ui?ui.formatTrashSummary(data):`${data.trashed_count||0} trashed · ${data.discarded_count||0} discarded`;
+  setText('trashSummaryPill',sumTxt);
+  setText('calibDbTrashBtn',`Trash & Restore (${data.total_recoverable_samples||0})`);
+  const itemsBox=$('trashItemsList');
+  if(itemsBox){
+   const items=Array.isArray(data.trashed_items)?data.trashed_items:[];
+   if(!items.length){
+    const emp=document.createElement('div');
+    emp.className='supporting';
+    emp.style.padding='10px';
+    emp.textContent='No deleted datasets or sessions in Trash.';
+    itemsBox.replaceChildren(emp);
+   }else{
+    itemsBox.replaceChildren(...items.map(it=>{
+     const row=document.createElement('div');
+     row.className='trash-row';
+     const info=document.createElement('div');
+     info.style.minWidth='0';
+     const title=document.createElement('strong');
+     title.style.fontSize='12px';
+     title.textContent=it.kind==='writer'?`Deleted Dataset (${it.writer_id})`:`Session ${it.session_id}`;
+     const dt=it.deleted_at?new Date(it.deleted_at*1000).toLocaleString():'—';
+     const meta=document.createElement('div');
+     meta.className='supporting';
+     meta.style.fontSize='11px';
+     meta.textContent=`${dt} · ${it.session_count||1} session(s) · ${it.sample_count||0} sample(s) · ${fmtTrashBytes(it.disk_bytes)}`;
+     info.append(title,meta);
+     const acts=document.createElement('div');
+     acts.style.display='flex';acts.style.gap='6px';acts.style.flexShrink='0';
+     const rBtn=document.createElement('button');
+     rBtn.type='button';rBtn.className='primary';rBtn.style.fontSize='11px';rBtn.style.padding='4px 10px';
+     rBtn.textContent=it.kind==='writer'?'Restore Dataset':'Restore Session';
+     rBtn.onclick=async()=>{
+      try{
+       const r=await command('dataset_restore_trash',{trash_id:it.trash_id});
+       setTrashStatus(`Restored ${r?.restored_samples??0} sample(s).`);
+       collectCoverageKey='';
+       await Promise.all([refreshTrashPanel(false),refreshDatabaseOverview().catch(()=>{}),loadCollectLetterHistory(collectHistoryTarget).catch(()=>{}),readState(true).catch(()=>{})]);
+      }catch(e){setTrashStatus(e.message,true);}
+     };
+     const pBtn=document.createElement('button');
+     pBtn.type='button';pBtn.className='quiet danger';pBtn.style.fontSize='11px';pBtn.style.padding='4px 9px';
+     pBtn.textContent='Delete Permanently';
+     pBtn.onclick=async()=>{
+      if(typeof confirm==='function'&&!confirm(`Permanently erase ${it.kind==='writer'?'this deleted dataset':'session '+it.session_id}? This cannot be undone.`))return;
+      try{
+       await command('dataset_purge_trash',{trash_id:it.trash_id});
+       setTrashStatus('Permanently deleted from Trash.');
+       await refreshTrashPanel(false);
+      }catch(e){setTrashStatus(e.message,true);}
+     };
+     acts.append(rBtn,pBtn);
+     row.append(info,acts);
+     return row;
+    }));
+   }
+  }
+  const discBox=$('trashDiscardedList');
+  if(discBox){
+   const dlist=Array.isArray(data.discarded_samples)?data.discarded_samples:[];
+   if(!dlist.length){
+    const emp=document.createElement('div');
+    emp.className='supporting';
+    emp.style.padding='10px';
+    emp.textContent='No discarded samples right now.';
+    discBox.replaceChildren(emp);
+   }else{
+    discBox.replaceChildren(...dlist.map(smp=>{
+     const card=document.createElement('div');
+     card.className='trash-sample-card';
+     const cv=document.createElement('canvas');
+     cv.width=96;cv.height=64;cv.className='history-mini-canvas';
+     if(ui)ui.drawMiniPreviewStrokes(cv,smp.preview_strokes);
+     const lbl=document.createElement('div');
+     lbl.style.fontSize='11px';lbl.style.fontWeight='600';
+     lbl.textContent=`"${smp.effective_label||smp.target_text}" · …${String(smp.session_id||'').slice(-4)}`;
+     const btn=document.createElement('button');
+     btn.type='button';btn.className='primary';btn.style.fontSize='10.5px';btn.style.padding='3px 8px';btn.style.minHeight='24px';
+     btn.textContent='Restore';
+     btn.onclick=async()=>{
+      try{
+       await command('dataset_samples_restore',{writer_id:smp.writer_id,samples:[{session_id:smp.session_id,sample_id:smp.sample_id}]});
+       setTrashStatus(`Restored "${smp.effective_label||smp.target_text}" sample.`);
+       collectCoverageKey='';
+       await Promise.all([refreshTrashPanel(false),loadCollectLetterHistory(collectHistoryTarget).catch(()=>{}),refreshDatabaseOverview().catch(()=>{}),readState(true).catch(()=>{})]);
+      }catch(e){setTrashStatus(e.message,true);}
+     };
+     card.append(cv,lbl,btn);
+     return card;
+    }));
+   }
+  }
+  return data;
+ }catch(e){
+  if(openNotice)setTrashStatus(`Trash error: ${e.message}`,true);
+  return null;
+ }
+}
+function openTrashPanel(){
+ const p=$('datasetTrashPanel');
+ if(p)p.hidden=false;
+ refreshTrashPanel(true).catch(()=>{});
+}
+if($('trashCloseBtn'))$('trashCloseBtn').onclick=()=>{if($('datasetTrashPanel'))$('datasetTrashPanel').hidden=true;};
+if($('trashRefreshBtn'))$('trashRefreshBtn').onclick=()=>refreshTrashPanel(true).catch(()=>{});
+if($('trashRestoreAllDiscardedBtn'))$('trashRestoreAllDiscardedBtn').onclick=async()=>{
+ try{
+  const r=await command('dataset_samples_restore',{restore_all:true});
+  setTrashStatus(`Restored ${r?.restored_count??0} discarded sample(s).`);
+  collectCoverageKey='';
+  await Promise.all([refreshTrashPanel(false),loadCollectLetterHistory(collectHistoryTarget).catch(()=>{}),refreshDatabaseOverview().catch(()=>{}),readState(true).catch(()=>{})]);
+ }catch(e){setTrashStatus(e.message,true);}
+};
+if($('trashRestoreAllBtn'))$('trashRestoreAllBtn').onclick=async()=>{
+ try{
+  const r1=await command('dataset_restore_trash',{restore_all:true});
+  const r2=await command('dataset_samples_restore',{restore_all:true});
+  setTrashStatus(`Restored ${r1?.restored_count??0} trash item(s) and ${r2?.restored_count??0} discarded sample(s).`);
+  collectCoverageKey='';
+  await Promise.all([refreshTrashPanel(false),loadCollectLetterHistory(collectHistoryTarget).catch(()=>{}),refreshDatabaseOverview().catch(()=>{}),readState(true).catch(()=>{})]);
+ }catch(e){setTrashStatus(e.message,true);}
+};
+if($('trashEmptyAllBtn'))$('trashEmptyAllBtn').onclick=async()=>{
+ if(typeof confirm==='function'&&!confirm('Permanently delete ALL trashed datasets and sessions? This cannot be undone.'))return;
+ try{
+  const r=await command('dataset_purge_trash',{empty_all:true});
+  setTrashStatus(`Emptied Trash (${r?.purged_count??0} item(s) permanently removed).`);
+  await refreshTrashPanel(false);
+ }catch(e){setTrashStatus(e.message,true);}
 };
 refresh();heartbeat();
 </script>
