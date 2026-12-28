@@ -661,10 +661,60 @@
     return `${groupLabel} Trained: ${tr} / ${tot} (${pct}%) · Avg Acc: ${avg} · Strong: ${s.strong_count || 0} · Weak: ${s.weak_count || 0} · Untrained: ${(s.untrained_count || 0) + (s.empty_count || 0)}`;
   }
 
+  const ALLOGRAPH_GUIDES = Object.freeze({
+    a: Object.freeze({ display: 'ɑ', accepted: 'ɑ | a', hint: 'Loop CCW, then straight down on the right edge.', svgPath: 'M66,34 C30,22 22,74 58,72 C68,70 68,42 66,32 L72,78' }),
+    g: Object.freeze({ display: 'ɡ', accepted: 'ɡ | g', hint: 'Closed loop on line, drop below, curl tail left.', svgPath: 'M66,30 C32,20 26,64 60,60 C70,58 70,38 68,28 L68,78 C66,92 42,92 32,82' }),
+    d: Object.freeze({ display: 'd', accepted: 'd', hint: 'Loop on baseline with tall right stem rising above x-height.', svgPath: 'M64,46 C30,36 24,80 58,78 C68,76 68,54 68,14 L68,80' }),
+    b: Object.freeze({ display: 'b', accepted: 'b', hint: 'Tall left stem down first, then loop rightward.', svgPath: 'M30,14 L30,80 C50,42 78,52 68,74 C60,84 40,84 30,72' }),
+    q: Object.freeze({ display: 'q', accepted: 'q', hint: 'Loop on line, drop straight down, optional kick right.', svgPath: 'M64,34 C30,24 24,66 58,62 C68,60 68,40 66,30 L68,88 L80,82' }),
+    p: Object.freeze({ display: 'p', accepted: 'p', hint: 'Drop stem below baseline, loop rightward on x-height.', svgPath: 'M30,90 L30,26 C52,20 76,34 68,54 C60,66 40,66 30,56' }),
+    o: Object.freeze({ display: 'o', accepted: 'o', hint: 'Round closed oval between baseline and x-height.', svgPath: 'M50,28 C24,28 24,78 50,78 C76,78 76,28 50,28' }),
+    '0': Object.freeze({ display: '0', accepted: '0 | Ø', hint: 'Tall oval; optional slash prevents confusion with O.', svgPath: 'M50,16 C28,16 28,84 50,84 C72,84 72,16 50,16 M30,76 L70,24' }),
+    '7': Object.freeze({ display: '7', accepted: '7 | 7̶', hint: 'Flat top bar, sharp diagonal down; optional crossbar.', svgPath: 'M24,20 L76,20 L38,84 M36,52 L68,52' }),
+    z: Object.freeze({ display: 'z', accepted: 'z | z̶', hint: 'Sharp top/bottom zig-zag; optional crossbar.', svgPath: 'M24,28 L76,28 L24,78 L76,78 M34,53 L66,53' }),
+    I: Object.freeze({ display: 'I', accepted: 'I | |', hint: 'Vertical bar with optional top & bottom serifs.', svgPath: 'M50,16 L50,84 M30,16 L70,16 M30,84 L70,84' }),
+    l: Object.freeze({ display: 'l', accepted: 'l', hint: 'Simple tall single vertical stroke down.', svgPath: 'M50,14 L50,86' }),
+    '1': Object.freeze({ display: '1', accepted: '1', hint: 'Short upward-right entry tick, then straight down.', svgPath: 'M36,28 L52,16 L52,84' }),
+    t: Object.freeze({ display: 't', accepted: 't', hint: 'Tall down stroke, then horizontal crossbar.', svgPath: 'M50,14 L50,84 M28,36 L72,36' }),
+    u: Object.freeze({ display: 'u', accepted: 'u', hint: 'Rounded smooth valley opening upward.', svgPath: 'M26,28 L26,62 C26,84 74,84 74,62 L74,28' }),
+    v: Object.freeze({ display: 'v', accepted: 'v', hint: 'Sharp bottom vertex pointing down.', svgPath: 'M22,26 L50,82 L78,26' }),
+    c: Object.freeze({ display: 'c', accepted: 'c', hint: 'Open curved arc facing right.', svgPath: 'M72,32 C32,16 20,82 72,72' }),
+    e: Object.freeze({ display: 'e', accepted: 'e', hint: 'Short right bar, then loop back left.', svgPath: 'M24,52 L78,48 C74,18 22,24 24,58 C26,82 62,84 76,72' }),
+  });
+
+  function getAllographGuide(target) {
+    const ch = String(target || '').trim();
+    if (ALLOGRAPH_GUIDES[ch]) return ALLOGRAPH_GUIDES[ch];
+    return { display: ch, accepted: ch, hint: 'Write naturally in your own handwriting.', svgPath: '' };
+  }
+
+  function buildFightTwinSequence(a, b, pairs = 4) {
+    const ta = String(a || '').trim();
+    const tb = String(b || '').trim();
+    if (!ta || !tb || ta === tb) return [];
+    const n = Math.max(2, Math.min(8, Number(pairs) || 4));
+    const seq = [];
+    for (let i = 0; i < n * 2; i++) seq.push(i % 2 === 0 ? ta : tb);
+    return seq;
+  }
+
+  function formatTwinSwapChips(items = []) {
+    if (!Array.isArray(items)) return [];
+    return items
+      .filter((x) => x && String(x.text || x.label || '').trim())
+      .slice(0, 4)
+      .map((x) => ({
+        text: String(x.text || x.label).trim(),
+        pct: Math.round(Number(x.confidence ?? x.prob ?? 0) * 100),
+        bucket: x.bucket || null,
+      }));
+  }
+
   return {
     CHAR_SETS,
     CHARACTER_PRESETS,
     STUDIO_PRESETS,
+    ALLOGRAPH_GUIDES,
     parseCustomTargetList,
     resolveCollectStartPayload,
     formatCameraLifecycleBadge,
@@ -692,6 +742,9 @@
     pickWeakAndUntrainedOrder,
     pickPendingTrainQueue,
     formatGroupProgressSummary,
+    getAllographGuide,
+    buildFightTwinSequence,
+    formatTwinSwapChips,
     drawMiniPreviewStrokes,
     renderLetterHistoryCards,
   };

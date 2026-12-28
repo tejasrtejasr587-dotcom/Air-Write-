@@ -19,6 +19,12 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from core.recognition.allographs import (
+    LookalikeFamilyRouter,
+    canonical_label,
+    extract_kinematic_dna,
+    extract_topology_fingerprint,
+)
 from core.recognition.features import (
     DEFAULT_RESAMPLE_N,
     CharacterFeatures,
@@ -43,21 +49,29 @@ def build_default_templates() -> dict[str, list[list[list[tuple[float, float]]]]
         "o": [[_arc(0.5, 0.5, 0.34, 0.38, -90, -450, 40)], [_arc(0.5, 0.5, 0.34, 0.38, -90, 270, 40)]],
         "c": [[_arc(0.5, 0.5, 0.34, 0.38, -45, -315, 30)]],
         "e": [[_line(0.18, 0.52, 0.82, 0.48, 10) + _arc(0.5, 0.5, 0.32, 0.36, -10, -320, 28)]],
-        "a": [[_arc(0.45, 0.52, 0.28, 0.30, -30, -380, 28) + _line(0.73, 0.26, 0.76, 0.82, 10)]],
+        "a__single_storey": [[_arc(0.45, 0.52, 0.28, 0.30, -30, -380, 28) + _line(0.73, 0.26, 0.76, 0.82, 10)]],
+        "a__double_storey": [[_line(0.26, 0.28, 0.64, 0.26, 8) + _line(0.64, 0.26, 0.68, 0.82, 10), _arc(0.46, 0.64, 0.22, 0.18, 0, 360, 22)]],
+        "a__cursive_open": [[_arc(0.46, 0.52, 0.26, 0.28, -40, -340, 26) + _line(0.72, 0.28, 0.78, 0.80, 10) + _line(0.78, 0.80, 0.88, 0.72, 5)]],
         "d": [[_arc(0.42, 0.58, 0.26, 0.26, -20, -380, 26) + _line(0.68, 0.82, 0.68, 0.14, 14)]],
         "b": [[_line(0.28, 0.14, 0.28, 0.84, 14) + _arc(0.52, 0.58, 0.24, 0.26, 180, -180, 26)]],
-        "g": [[_arc(0.46, 0.36, 0.26, 0.24, -20, -380, 26) + _line(0.72, 0.36, 0.72, 0.78, 10) + _arc(0.48, 0.78, 0.24, 0.16, 0, 175, 14)]],
+        "g__single_storey": [[_arc(0.46, 0.36, 0.26, 0.24, -20, -380, 26) + _line(0.72, 0.36, 0.72, 0.78, 10) + _arc(0.48, 0.78, 0.24, 0.16, 0, 175, 14)]],
+        "g__double_storey": [[_arc(0.48, 0.28, 0.22, 0.16, -20, -380, 22) + _line(0.32, 0.40, 0.36, 0.58, 6) + _arc(0.50, 0.74, 0.26, 0.16, -150, 210, 22)]],
         "u": [[_line(0.22, 0.24, 0.22, 0.62, 10) + _arc(0.5, 0.62, 0.28, 0.24, 180, 0, 18) + _line(0.78, 0.62, 0.78, 0.24, 10)]],
         "v": [[_line(0.18, 0.22, 0.50, 0.82, 14) + _line(0.50, 0.82, 0.82, 0.22, 14)]],
         "w": [[_line(0.10, 0.22, 0.28, 0.82, 10) + _line(0.28, 0.82, 0.50, 0.36, 10) + _line(0.50, 0.36, 0.72, 0.82, 10) + _line(0.72, 0.82, 0.90, 0.22, 10)]],
         "m": [[_line(0.12, 0.82, 0.12, 0.22, 10) + _line(0.12, 0.22, 0.50, 0.64, 10) + _line(0.50, 0.64, 0.88, 0.22, 10) + _line(0.88, 0.22, 0.88, 0.82, 10)]],
         "n": [[_line(0.22, 0.82, 0.22, 0.22, 12) + _line(0.22, 0.22, 0.78, 0.82, 12) + _line(0.78, 0.82, 0.78, 0.22, 12)]],
         "l": [[_line(0.50, 0.14, 0.50, 0.86, 18)]],
+        "I__stick": [[_line(0.50, 0.14, 0.50, 0.86, 18)]],
+        "I__serif": [[_line(0.50, 0.16, 0.50, 0.84, 14), _line(0.28, 0.16, 0.72, 0.16, 8), _line(0.28, 0.84, 0.72, 0.84, 8)]],
         "i": [[_line(0.50, 0.34, 0.50, 0.86, 14), [(0.50, 0.16)]]],
         "j": [[_line(0.62, 0.24, 0.62, 0.72, 12) + _arc(0.42, 0.72, 0.20, 0.18, 0, 180, 14)]],
         "J": [[_line(0.62, 0.18, 0.62, 0.70, 12) + _arc(0.42, 0.70, 0.20, 0.18, 0, 180, 14)]],
         "s": [[_arc(0.50, 0.33, 0.24, 0.18, -20, -240, 16) + _arc(0.50, 0.68, 0.25, 0.19, -100, 145, 16)]],
-        "z": [[_line(0.20, 0.22, 0.80, 0.22, 10) + _line(0.80, 0.22, 0.20, 0.82, 14) + _line(0.20, 0.82, 0.80, 0.82, 10)]],
+        "S": [[_arc(0.50, 0.31, 0.26, 0.19, -20, -240, 16) + _arc(0.50, 0.69, 0.27, 0.20, -100, 145, 16)]],
+        "z__plain": [[_line(0.20, 0.22, 0.80, 0.22, 10) + _line(0.80, 0.22, 0.20, 0.82, 14) + _line(0.20, 0.82, 0.80, 0.82, 10)]],
+        "z__crossed": [[_line(0.20, 0.22, 0.80, 0.22, 10) + _line(0.80, 0.22, 0.20, 0.82, 14) + _line(0.20, 0.82, 0.80, 0.82, 10), _line(0.32, 0.52, 0.68, 0.52, 6)]],
+        "Z": [[_line(0.20, 0.18, 0.80, 0.18, 10) + _line(0.80, 0.18, 0.20, 0.84, 14) + _line(0.20, 0.84, 0.80, 0.84, 10)]],
         "t": [[_line(0.50, 0.14, 0.50, 0.84, 14), _line(0.28, 0.34, 0.72, 0.34, 8)]],
         "r": [[_line(0.28, 0.82, 0.28, 0.28, 12) + _arc(0.52, 0.42, 0.24, 0.16, 180, 290, 12)]],
         "h": [[_line(0.24, 0.14, 0.24, 0.84, 14) + _arc(0.50, 0.54, 0.26, 0.20, 180, 360, 14) + _line(0.76, 0.54, 0.76, 0.84, 8)]],
@@ -74,11 +88,17 @@ def build_default_templates() -> dict[str, list[list[list[tuple[float, float]]]]
         "V": [[_line(0.18, 0.16, 0.50, 0.84, 14) + _line(0.50, 0.84, 0.82, 0.16, 14)]],
         "M": [[_line(0.12, 0.86, 0.12, 0.16, 12) + _line(0.12, 0.16, 0.50, 0.64, 10) + _line(0.50, 0.64, 0.88, 0.16, 10) + _line(0.88, 0.16, 0.88, 0.86, 12)]],
         "N": [[_line(0.22, 0.86, 0.22, 0.16, 12) + _line(0.22, 0.16, 0.78, 0.86, 14) + _line(0.78, 0.86, 0.78, 0.16, 12)]],
-        "0": [[_arc(0.50, 0.50, 0.22, 0.40, -90, -450, 36)]],
-        "1": [[_line(0.50, 0.14, 0.50, 0.86, 16)]],
+        "0__plain": [[_arc(0.50, 0.50, 0.22, 0.40, -90, -450, 36)]],
+        "0__slashed": [[_arc(0.50, 0.50, 0.22, 0.40, -90, -450, 36), _line(0.30, 0.78, 0.70, 0.22, 8)]],
+        "1": [[_line(0.34, 0.28, 0.52, 0.14, 6) + _line(0.52, 0.14, 0.52, 0.86, 14)]],
         "2": [[_arc(0.48, 0.34, 0.26, 0.18, -160, 20, 16) + _line(0.74, 0.38, 0.20, 0.84, 14) + _line(0.20, 0.84, 0.82, 0.84, 10)]],
         "3": [[_arc(0.44, 0.32, 0.26, 0.17, -150, 90, 16) + _arc(0.44, 0.68, 0.28, 0.18, -90, 150, 16)]],
-        "7": [[_line(0.20, 0.18, 0.80, 0.18, 10) + _line(0.80, 0.18, 0.36, 0.86, 16)]],
+        "5": [[_line(0.74, 0.20, 0.28, 0.20, 8) + _line(0.28, 0.20, 0.26, 0.48, 8) + _arc(0.48, 0.66, 0.26, 0.20, -135, 160, 20)]],
+        "6": [[_arc(0.52, 0.36, 0.24, 0.22, -40, -180, 12) + _line(0.28, 0.36, 0.28, 0.68, 8) + _arc(0.50, 0.68, 0.22, 0.18, 180, -180, 22)]],
+        "7__plain": [[_line(0.20, 0.18, 0.80, 0.18, 10) + _line(0.80, 0.18, 0.36, 0.86, 16)]],
+        "7__crossed": [[_line(0.20, 0.18, 0.80, 0.18, 10) + _line(0.80, 0.18, 0.36, 0.86, 16), _line(0.34, 0.52, 0.68, 0.52, 6)]],
+        "8": [[_arc(0.50, 0.32, 0.19, 0.16, -90, -450, 20) + _arc(0.50, 0.68, 0.23, 0.18, -90, 270, 22)]],
+        "9": [[_arc(0.48, 0.32, 0.22, 0.18, -20, -380, 24) + _line(0.70, 0.32, 0.70, 0.86, 14)]],
     }
     return t
 
@@ -151,10 +171,11 @@ def _geom_distance(va: np.ndarray, vb: np.ndarray) -> float:
 
 
 class _Prototype:
-    __slots__ = ("label", "features", "is_user", "raster_flat", "raster_norm", "raw_strokes")
+    __slots__ = ("label", "sub_label", "features", "is_user", "raster_flat", "raster_norm", "raw_strokes")
 
-    def __init__(self, label: str, features: CharacterFeatures, *, is_user: bool) -> None:
-        self.label = str(label)
+    def __init__(self, label: str, features: CharacterFeatures, *, is_user: bool, sub_label: str | None = None) -> None:
+        self.sub_label = str(sub_label or label)
+        self.label = canonical_label(label)
         self.features = features
         self.is_user = bool(is_user)
         rf = features.raster.ravel().astype(np.float32)
@@ -181,17 +202,35 @@ class PersonalPredictor:
         self._user_protos: list[_Prototype] = []
         self._history: list[list[dict[str, Any]]] = []
         self._active_val_acc: float | None = None
+        self.preferred_allograph: dict[str, dict[str, int]] = {}
+        self.router = LookalikeFamilyRouter()
         self._build_templates()
         if self.storage_path is not None and self.storage_path.is_file():
             self.load(self.storage_path)
 
     def _build_templates(self) -> None:
         templates = build_default_templates()
-        for label, variants in templates.items():
+        for sub_label, variants in templates.items():
             for strokes in variants:
                 feats = extract_character_features(strokes, n=DEFAULT_RESAMPLE_N, trim_hooks=False)
-                self._base_protos.append(_Prototype(label, feats, is_user=False))
+                self._base_protos.append(_Prototype(sub_label, feats, is_user=False, sub_label=sub_label))
         self._rebuild_matrices()
+
+    def record_allograph_preference(self, canonical: str, sub_label: str) -> None:
+        c = canonical_label(canonical)
+        if not c or not sub_label:
+            return
+        bucket = self.preferred_allograph.setdefault(c, {})
+        bucket[sub_label] = int(bucket.get(sub_label, 0)) + 1
+
+    def _allograph_bonus(self, label: str, sub_label: str) -> float:
+        prefs = self.preferred_allograph.get(label)
+        if not prefs:
+            return 0.0
+        total = sum(prefs.values())
+        if total <= 0:
+            return 0.0
+        return 0.025 * (float(prefs.get(sub_label, 0)) / float(total))
 
     def _rebuild_matrices(self) -> None:
         all_p = self._base_protos + self._user_protos
@@ -203,7 +242,14 @@ class PersonalPredictor:
             self._raster_mat = np.zeros((0, 1024), dtype=np.float32)
             self._geom_mat = np.zeros((0, 14), dtype=np.float32)
 
-    def predict(self, raw_strokes: Sequence[Any], *, top_k: int = 3, trim_hooks: bool = True) -> dict[str, Any]:
+    def predict(
+        self,
+        raw_strokes: Sequence[Any],
+        *,
+        top_k: int = 3,
+        trim_hooks: bool = True,
+        cap_only: bool = False,
+    ) -> dict[str, Any]:
         """Predict top-k characters with calibrated confidences in < 10 ms CPU."""
         t0 = time.perf_counter()
         feats = extract_character_features(raw_strokes, n=DEFAULT_RESAMPLE_N, trim_hooks=trim_hooks)
@@ -236,8 +282,8 @@ class PersonalPredictor:
         for i in range(n_base, len(self._all_protos)):
             eval_indices.add(i)
 
-        # Compute Stream 1 + Stream 2 fused scores per label (keep best prototype per label).
-        best_by_label: dict[str, dict[str, float]] = {}
+        # Compute Stream 1 + Stream 2 fused scores per canonical label (sub-classes compete cleanly, never blur).
+        best_by_label: dict[str, dict[str, Any]] = {}
         # Subsample to 16 steps for fast CPU banded DTW (band=3 -> ~110 ops/proto, <3 ms total).
         q_kin = feats.kinematics[::3]
         q_rev = feats.kinematics_reversed[::3]
@@ -252,9 +298,10 @@ class PersonalPredictor:
             s_kin = math.exp(-2.8 * d_kin)
             s_ink = float(stream2[idx])
 
-            # Slightly boost personal prototypes so user style adapts immediately.
+            # Slightly boost personal prototypes & gentle tie-break on writer's habitual allograph.
             user_bonus = 0.14 if p.is_user else 0.0
-            raw_score = 0.55 * s_kin + 0.45 * s_ink + user_bonus
+            pref_bonus = self._allograph_bonus(p.label, p.sub_label)
+            raw_score = 0.55 * s_kin + 0.45 * s_ink + user_bonus + pref_bonus
 
             # Explicit closed-loop sanity prior: strongly separates 'o' from open J/V/U/l.
             if p.label in ("o", "0") and feats.geometry["loop_closure_ratio"] <= 0.24 and feats.geometry["circularity"] >= 0.68:
@@ -271,6 +318,7 @@ class PersonalPredictor:
                     "s_kin": s_kin,
                     "s_ink": s_ink,
                     "is_user": 1.0 if p.is_user else 0.0,
+                    "sub_label": p.sub_label,
                 }
 
         # Softmax calibration into honest probabilities.
@@ -285,6 +333,7 @@ class PersonalPredictor:
             preds.append(
                 {
                     "label": lbl,
+                    "sub_label": info["sub_label"],
                     "confidence": round(float(prob), 4),
                     "score": round(float(info["score"]), 4),
                     "finger_match_pct": int(round(max(0.0, min(1.0, info["s_kin"])) * 100)),
@@ -292,6 +341,10 @@ class PersonalPredictor:
                     "personal": bool(info["is_user"] > 0.5),
                 }
             )
+
+        topo = extract_topology_fingerprint(feats.cleaned_strokes)
+        kin_dna = extract_kinematic_dna(feats.cleaned_strokes, cap_only=cap_only)
+        route_out = self.router.route(topo, kin_dna, [p["label"] for p in preds[:3]])
 
         top1 = preds[0]["confidence"] if preds else 0.0
         top2 = preds[1]["confidence"] if len(preds) > 1 else 0.0
@@ -302,9 +355,13 @@ class PersonalPredictor:
             "status": "UNCERTAIN" if is_uncertain else "OK",
             "uncertain": is_uncertain,
             "top_label": preds[0]["label"] if preds else None,
+            "top_sub_label": preds[0]["sub_label"] if preds else None,
             "confidence": round(float(top1), 4),
             "predictions": preds,
             "margin": round(float(margin), 4),
+            "bucket": route_out["bucket"],
+            "topology": topo,
+            "kinematics": kin_dna,
             "latency_ms": round(float(latency_ms), 2),
             "geometry": feats.geometry,
             "removed_hooks": len(feats.removed_hooks),
@@ -420,6 +477,8 @@ class PersonalPredictor:
             "schema_version": 1,
             "kind": "personal_predictor_prototypes_no_video",
             "active_val_acc": self._active_val_acc,
+            "preferred_allograph": self.preferred_allograph,
+            "bucket_weights": self.router.export_weights(),
             "prototypes": self._serialize_protos(self._user_protos),
         }
         tmp = target.with_suffix(target.suffix + ".tmp")
@@ -437,5 +496,13 @@ class PersonalPredictor:
         if not isinstance(raw, dict):
             return
         self._active_val_acc = raw.get("active_val_acc")
+        if isinstance(raw.get("preferred_allograph"), dict):
+            self.preferred_allograph = {
+                str(k): {str(sk): int(sv) for sk, sv in v.items()}
+                for k, v in raw["preferred_allograph"].items()
+                if isinstance(v, dict)
+            }
+        if isinstance(raw.get("bucket_weights"), dict):
+            self.router = LookalikeFamilyRouter(raw["bucket_weights"])
         self._user_protos = self._deserialize_protos(raw.get("prototypes") or [])
         self._rebuild_matrices()

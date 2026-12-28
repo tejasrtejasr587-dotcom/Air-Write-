@@ -2370,3 +2370,55 @@ footer.studio-footer {
   outline-offset: 1px;
   box-shadow: var(--focus-ring) !important;
 }
+
+/* Single-storey offline literacy font for Collect/Train prompt cards */
+.practice-target-text,
+#trainTargetCardText {
+  font-family: 'Caveat', 'Segoe Print', 'Open Sans', sans-serif !important;
+}
+
+.allograph-cue-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.allograph-svg-guide {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.twin-swap-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding-top: 4px;
+}
+
+.twin-swap-chip {
+  padding: 2px 9px;
+  min-height: 24px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid var(--accent-primary);
+  background: var(--bg-surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.twin-swap-chip:hover {
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+}

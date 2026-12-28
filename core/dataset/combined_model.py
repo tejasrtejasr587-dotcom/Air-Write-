@@ -29,6 +29,13 @@ from core.dataset.qc import FINGER_LANDMARK_MAP, effective_target_text
 from core.dataset.schema import DatasetSample, DatasetSession, PenStateLabel, validate_safe_id
 from core.dataset.storage import DatasetStorage
 from core.dataset.stroke_cleaner import StrokeCleanerConfig, clean_strokes
+from core.recognition.allographs import (
+    LookalikeFamilyRouter,
+    cluster_allographs,
+    extract_kinematic_dna,
+    extract_topology_fingerprint,
+    find_bucket_for_pair,
+)
 
 KIN_RESAMPLE_LEN = 24  # UNVALIDATED
 DTW_BAND_RADIUS = 4  # UNVALIDATED Sakoe-Chiba window half-width
@@ -338,6 +345,8 @@ class DualStreamLetterModel:
         train_sample_counts: dict[str, int] | None = None,
         per_target_metrics: dict[str, dict[str, Any]] | None = None,
         trained_at: str | None = None,
+        sub_prototypes: dict[str, list[dict[str, Any]]] | None = None,
+        bucket_weights: dict[str, dict[str, float]] | None = None,
     ) -> None:
         self.version = int(version)
         self.alpha = max(0.0, min(1.0, float(alpha)))
@@ -375,6 +384,12 @@ class DualStreamLetterModel:
             self.trained_at = datetime.fromtimestamp(self.created_at, tz=timezone.utc).isoformat()
         else:
             self.trained_at = ""
+        self.sub_prototypes: dict[str, list[dict[str, Any]]] = dict(sub_prototypes) if isinstance(sub_prototypes, dict) else {}
+        self.bucket_weights: dict[str, dict[str, float]] = (
+            {str(k): {str(fk): float(fv) for fk, fv in v.items()} for k, v in bucket_weights.items() if isinstance(v, dict)}
+            if isinstance(bucket_weights, dict)
+            else {}
+        )
 
     @classmethod
     def fit(
@@ -403,6 +418,7 @@ class DualStreamLetterModel:
         kin_out: dict[str, list[list[list[float]]]] = {}
         ink_proto_out: dict[str, list[float]] = {}
         ink_tmpl_out: dict[str, list[list[float]]] = {}
+        sub_proto_out: dict[str, list[dict[str, Any]]] = {}
 
         for lbl in classes:
             k_seqs = by_cls_kin.get(lbl, [])
@@ -412,6 +428,15 @@ class DualStreamLetterModel:
                 kin_out[lbl] = [[[round(float(x), 4) for x in r] for r in s] for s in chosen]
             i_vecs = by_cls_ink.get(lbl, [])
             if i_vecs:
+                clusters = cluster_allographs(i_vecs, max_k=3, spread_threshold=0.55)
+                sub_proto_out[lbl] = [
+                    {
+                        "sub_label": f"{lbl}__c{cl['cluster_id']}",
+                        "count": int(cl["count"]),
+                        "centroid": [round(float(x), 5) for x in cl["centroid"]],
+                    }
+                    for cl in clusters
+                ]
                 mean_v = np.mean(np.stack(i_vecs, axis=0), axis=0)
                 n_v = float(np.linalg.norm(mean_v))
                 if n_v > 1e-8:
@@ -428,6 +453,7 @@ class DualStreamLetterModel:
             ink_templates=ink_tmpl_out,
             metrics=metrics,
             created_at=float(created_at if created_at is not None else time.time()),
+            sub_prototypes=sub_proto_out,
         )
 
     def predict(
@@ -543,6 +569,8 @@ class DualStreamLetterModel:
             "train_sample_counts": dict(self.train_sample_counts),
             "per_target_metrics": dict(self.per_target_metrics),
             "trained_at": self.trained_at,
+            "sub_prototypes": dict(self.sub_prototypes),
+            "bucket_weights": dict(self.bucket_weights),
         }
 
     @classmethod
@@ -560,6 +588,8 @@ class DualStreamLetterModel:
             train_sample_counts=data.get("train_sample_counts"),
             per_target_metrics=data.get("per_target_metrics"),
             trained_at=data.get("trained_at"),
+            sub_prototypes=data.get("sub_prototypes"),
+            bucket_weights=data.get("bucket_weights"),
         )
 
 
@@ -1046,4 +1076,140 @@ def train_and_evaluate_writer_model(
         "promoted": should_promote,
         "promotion_status": eval_metrics["promotion_status"],
         **eval_metrics,
+    }
+
+
+def train_fight_twin_bucket(
+    storage: DatasetStorage,
+    writer_id: str,
+    target_a: str,
+    target_b: str,
+    *,
+    exclude_flagged: bool = True,
+    allow_single_session: bool = True,
+    now_ts: float | None = None,
+    checkpoint_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Contrastive hard-negative training isolated to one lookalike bucket pair."""
+    a, b = str(target_a or "").strip(), str(target_b or "").strip()
+    if not a or not b or a == b:
+        return {"status": "NOT_ENOUGH_DATA", "reason": "Select two distinct targets for a Fight-Twin drill."}
+    bucket = find_bucket_for_pair(a, b) or "loop_stem"
+    wid = validate_safe_id(writer_id, "writer_id")
+    sparent = storage.writers_dir / wid / "sessions"
+    items: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []  # (session_id, label, topo, kin)
+
+    if sparent.is_dir():
+        for sdir in sorted(sparent.iterdir(), key=lambda p: p.name):
+            if not (sdir.is_dir() and (sdir / "manifest.json").is_file()):
+                continue
+            sess = storage.load_session(wid, sdir.name)
+            for smp in sess.samples:
+                if smp.discarded:
+                    continue
+                if exclude_flagged and (smp.fps_flag or smp.visibility_flag):
+                    continue
+                lbl = effective_target_text(smp)
+                if lbl not in (a, b):
+                    continue
+                strokes = (
+                    smp.cleaned_strokes
+                    or smp.raw_strokes
+                    or ([s.get("display_points") or s.get("raw_points") or [] for s in smp.strokes_2d] if smp.strokes_2d else [])
+                )
+                if not strokes:
+                    continue
+                topo = extract_topology_fingerprint(strokes)
+                kin = extract_kinematic_dna(strokes)
+                items.append((sess.metadata.session_id, lbl, topo, kin))
+
+    cnt_a = sum(1 for _, l, _, _ in items if l == a)
+    cnt_b = sum(1 for _, l, _, _ in items if l == b)
+    if cnt_a < 2 or cnt_b < 2:
+        return {
+            "status": "NOT_ENOUGH_DATA",
+            "pair": [a, b],
+            "bucket": bucket,
+            "reason": f"Need >= 2 clean samples of '{a}' (have {cnt_a}) and '{b}' (have {cnt_b}) for Fight-Twin training.",
+            "samples_used": len(items),
+        }
+
+    sids = sorted({sid for sid, _, _, _ in items})
+    if len(sids) >= 2:
+        val_sid = sids[-1]
+        train_rows = [(t, k, l) for sid, l, t, k in items if sid != val_sid]
+        val_rows = [(t, k, l) for sid, l, t, k in items if sid == val_sid]
+        if len({l for _, _, l in val_rows}) == 2 and len({l for _, _, l in train_rows}) == 2:
+            split_mode = "MULTI_SESSION"
+        else:
+            train_rows = []
+            val_rows = []
+            split_mode = "SINGLE_SESSION_ESTIMATE"
+    else:
+        train_rows = []
+        val_rows = []
+        split_mode = "SINGLE_SESSION_ESTIMATE"
+
+    if not val_rows:
+        for lbl in (a, b):
+            grp = [(t, k, l) for _, l, t, k in items if l == lbl]
+            val_rows.append(grp[-1])
+            train_rows.extend(grp[:-1])
+
+    if not allow_single_session and split_mode != "MULTI_SESSION":
+        return {
+            "status": "NOT_ENOUGH_DATA",
+            "pair": [a, b],
+            "bucket": bucket,
+            "split_mode": split_mode,
+            "reason": "Need at least 2 overlapping sessions for MULTI_SESSION Fight-Twin evaluation.",
+        }
+
+    ckpt_store = ModelCheckpointStore(checkpoint_root if checkpoint_root is not None else storage.root)
+    active = ckpt_store.load_active(wid)
+    base_weights = active.bucket_weights if active is not None else None
+    prev_router = LookalikeFamilyRouter(base_weights)
+    cand_router = LookalikeFamilyRouter(base_weights)
+
+    def _eval_pair(router: LookalikeFamilyRouter, rows: list[tuple[dict[str, Any], dict[str, Any], str]]) -> tuple[float, int]:
+        hits = 0
+        confs = 0
+        for topo, kin, truth in rows:
+            res = router.score_bucket(bucket, topo, kin, allowed_labels=[a, b])
+            if res["best_label"] == truth:
+                hits += 1
+            else:
+                confs += 1
+        return hits / max(1, len(rows)), confs
+
+    before_acc, before_conf = _eval_pair(prev_router, val_rows)
+    upd = cand_router.train_bucket_hard_negative(bucket, train_rows, lr=0.25, epochs=12)
+    after_acc, after_conf = _eval_pair(cand_router, val_rows)
+    promoted = bool(after_acc >= before_acc - 1e-9)
+
+    if promoted and active is not None:
+        ts = float(now_ts if now_ts is not None else time.time())
+        new_model = DualStreamLetterModel.from_dict(active.to_dict())
+        new_model.bucket_weights = cand_router.export_weights()
+        new_model.created_at = ts
+        new_model.trained_at = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+        ckpt_store.save_checkpoint(wid, new_model, promote=True)
+
+    return {
+        "status": "OK",
+        "pair": [a, b],
+        "bucket": bucket,
+        "split_mode": split_mode,
+        "samples_used": len(items),
+        "val_count": len(val_rows),
+        "updates": int(upd.get("updates", 0)),
+        "before_acc": round(before_acc, 4),
+        "after_acc": round(after_acc, 4),
+        "pair_accuracy_before": round(before_acc, 4),
+        "pair_accuracy_after": round(after_acc, 4),
+        "confusion_count_before": before_conf,
+        "confusion_count_after": after_conf,
+        "promoted": promoted,
+        "promotion_status": "PROMOTED" if promoted else "REJECTED_REGRESSION",
+        "bucket_weights": cand_router.export_weights() if promoted else prev_router.export_weights(),
     }

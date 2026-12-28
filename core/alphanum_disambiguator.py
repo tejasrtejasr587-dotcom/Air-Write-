@@ -37,6 +37,7 @@ TO_ALPHA_LOWER_MAP: dict[str, str] = {
 NUMERIC_ALLOWED_RE = re.compile(r"^[0-9.,+\-=/:%$]+$")
 DIGIT_RE = re.compile(r"[0-9]")
 ALPHA_RE = re.compile(r"[A-Za-z]")
+ALPHA_WORD_RE = re.compile(r"^[A-Za-z]+$")
 NUMERIC_CUE_PREV: frozenset[str] = frozenset({
     "room", "no", "no.", "num", "number", "apt", "suite", "floor", "unit", "pin", "code",
     "year", "page", "p.", "chapter", "ch", "fig", "id", "phone", "call", "at", "version", "v",
@@ -54,6 +55,10 @@ COMMON_ALPHA_WORDS: frozenset[str] = frozenset({
     "right", "might", "night", "sight", "first", "still", "small", "smile", "hello", "world",
     "have", "can", "you", "your", "please", "thank", "thanks", "meeting", "today", "tomorrow",
     "tejas", "airwrite", "studio", "glass", "class", "pass", "miss", "less", "boss", "loss",
+    "car", "cat", "dog", "bag", "big", "bad", "dad", "day", "had", "has", "his", "her",
+    "get", "got", "go", "all", "add", "ran", "run", "man", "map", "bar", "far", "jar",
+    "red", "bed", "let", "set", "net", "pet", "wet", "yet", "ten", "pen", "men", "leg",
+    "egg", "dig", "fig", "pig", "top", "pop", "cup", "cut", "put", "but", "sun", "fun",
 })
 
 
@@ -120,6 +125,41 @@ class AlphanumDisambiguator:
         if lexicon:
             self.lexicon.update(w.strip().lower() for w in lexicon if w and w.strip())
 
+    def resolve_twin_lattice(
+        self,
+        lattice: Sequence[Sequence[dict[str, Any] | str]],
+        *,
+        input_mode: str = "AUTO",
+        prev_token: str = "",
+        max_beam: int = 24,
+    ) -> dict[str, Any]:
+        """Resolve a soft per-character twin lattice (e.g. c [a|o|d] r -> 'car') via lexicon & mode."""
+        mode = normalize_input_mode(input_mode)
+        if not lattice:
+            return {"best_text": "", "confidence": 0.0, "ranked_candidates": []}
+        beams: list[tuple[str, float]] = [("", 1.0)]
+        for pos in lattice:
+            opts: list[tuple[str, float]] = []
+            for item in (pos or []):
+                if isinstance(item, dict):
+                    ch = str(item.get("text") or item.get("label") or "")
+                    c = max(0.05, min(1.0, float(item.get("confidence", item.get("prob", 0.5)))))
+                else:
+                    ch = str(item or "")
+                    c = 0.5
+                if ch:
+                    opts.append((ch, c))
+            if not opts:
+                continue
+            nxt: list[tuple[str, float]] = []
+            for pref, psc in beams:
+                for ch, cc in opts[:5]:
+                    nxt.append((pref + ch, psc * cc))
+            nxt.sort(key=lambda x: -x[1])
+            beams = nxt[:max_beam]
+        cands = [{"text": txt, "confidence": round(min(0.99, sc), 4)} for txt, sc in beams if txt]
+        return self.disambiguate(cands, prev_token=prev_token, input_mode=mode)
+
     def disambiguate(
         self,
         candidates: Sequence[dict[str, Any]],
@@ -127,7 +167,10 @@ class AlphanumDisambiguator:
         geom_meta: dict[str, Any] | None = None,
         prev_token: str = "",
         input_mode: str = "AUTO",
+        lattice: Sequence[Sequence[dict[str, Any] | str]] | None = None,
     ) -> dict[str, Any]:
+        if lattice and not candidates:
+            return self.resolve_twin_lattice(lattice, input_mode=input_mode, prev_token=prev_token)
         mode = normalize_input_mode(input_mode)
         geom = geom_meta or {}
         cap_ratio = float(geom.get("cap_height_ratio", 1.0))
@@ -190,7 +233,7 @@ class AlphanumDisambiguator:
             score = float(info["base_conf"])
             reasons = list(info["reasons"])
             is_num = bool(NUMERIC_ALLOWED_RE.match(txt) and DIGIT_RE.search(txt))
-            is_alpha = bool(ALPHA_RE.fullmatch(txt))
+            is_alpha = bool(ALPHA_WORD_RE.fullmatch(txt))
             is_mixed = bool(ALPHA_RE.search(txt) and DIGIT_RE.search(txt))
 
             # Signal 1: Mode Prior

@@ -90,6 +90,7 @@ def generate_coach_questions(
             "question": f"Confused '{a}' and '{b}' on {err_pct}% of held-out attempts ({err_cnt} mismatch(es)). How should we improve separation?",
             "evidence": {"pair": [a, b], "errors": err_cnt, "error_rate_pct": err_pct},
             "options": [
+                {"id": "fight_twin", "label": f"Fight Twin: '{a}' vs '{b}'", "action": "fight_twin_drill", "pair": [a, b], "targets": [a, b], "reps": 4},
                 {"id": "record_both", "label": f"Record 5 More of '{a}' & '{b}'", "action": "drill_targets", "targets": [a, b], "reps": 5},
                 {"id": "prioritize_finger", "label": "Prioritize Finger Direction", "action": "tune_config", "delta": {"alpha": 0.75}},
                 {"id": "keep", "label": "Keep as Is", "action": "ack", "delta": {}},

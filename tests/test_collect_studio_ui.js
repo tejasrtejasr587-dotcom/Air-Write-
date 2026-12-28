@@ -31,6 +31,9 @@ const {
   pickWeakAndUntrainedOrder,
   pickPendingTrainQueue,
   formatGroupProgressSummary,
+  getAllographGuide,
+  buildFightTwinSequence,
+  formatTwinSwapChips,
   renderLetterHistoryCards,
 } = require('../airwrite/collect_studio_ui.js');
 
@@ -389,5 +392,17 @@ test('letter training status helpers map tiers, percentages, focus filters, and 
       strong_count: 8, weak_count: 3, untrained_count: 5, empty_count: 7,
     }),
     'a–z Trained: 14 / 26 (54%) · Avg Acc: 78% · Strong: 8 · Weak: 3 · Untrained: 12'
+  );
+});
+
+test('allograph guides, Fight-Twin sequence, and twin-swap chip formatting work cleanly', () => {
+  assert.equal(getAllographGuide('a').accepted, 'ɑ | a');
+  assert.equal(getAllographGuide('g').accepted, 'ɡ | g');
+  assert.equal(getAllographGuide('0').accepted, '0 | Ø');
+  assert.ok(getAllographGuide('a').svgPath.length > 0);
+  assert.deepEqual(buildFightTwinSequence('a', 'o', 3), ['a', 'o', 'a', 'o', 'a', 'o']);
+  assert.deepEqual(
+    formatTwinSwapChips([{ text: 'a', confidence: 0.55, bucket: 'loop_stem' }, { text: 'o', confidence: 0.45, bucket: 'loop_stem' }]),
+    [{ text: 'a', pct: 55, bucket: 'loop_stem' }, { text: 'o', pct: 45, bucket: 'loop_stem' }]
   );
 });

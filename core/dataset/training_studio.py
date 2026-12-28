@@ -30,6 +30,7 @@ from core.dataset.combined_model import (
     extract_ink_features,
     extract_kinematic_sequence,
     train_and_evaluate_writer_model,
+    train_fight_twin_bucket,
 )
 from core.dataset.schema import validate_safe_id
 from core.dataset.storage import DatasetStorage
@@ -647,6 +648,78 @@ class TrainingStudioManager:
             "subset_only": eff_subset,
             "include_flagged": bool(include_flagged),
         }
+
+    def start_fight_twin_training_async(
+        self,
+        writer_id: str,
+        target_a: str,
+        target_b: str,
+        *,
+        exclude_flagged: bool = True,
+        allow_single_session: bool = True,
+    ) -> dict[str, Any]:
+        """Run isolated contrastive Fight-Twin micro-judge training on a daemon thread."""
+        a, b = str(target_a or "").strip(), str(target_b or "").strip()
+        job_id = f"ft_{int(time.time() * 1000)}"
+        with self._lock:
+            self._targeted_jobs[writer_id] = {
+                "status": "RUNNING",
+                "job_id": job_id,
+                "targets": [a, b],
+                "pair": [a, b],
+                "kind": "fight_twin",
+                "started_at": time.time(),
+            }
+
+        def _worker() -> None:
+            try:
+                res = train_fight_twin_bucket(
+                    self.storage,
+                    writer_id,
+                    a,
+                    b,
+                    exclude_flagged=exclude_flagged,
+                    allow_single_session=allow_single_session,
+                )
+                norm_status = "DONE" if res.get("status") == "OK" else str(res.get("status") or "ERROR")
+                out = {
+                    "status": norm_status,
+                    "job_id": job_id,
+                    "kind": "fight_twin",
+                    "pair": [a, b],
+                    "targets": [a, b],
+                    "targets_trained": [a, b],
+                    "bucket": res.get("bucket"),
+                    "split_mode": res.get("split_mode"),
+                    "samples_used": int(res.get("samples_used", 0) or 0),
+                    "before_acc": res.get("pair_accuracy_before"),
+                    "after_acc": res.get("pair_accuracy_after"),
+                    "pair_accuracy_before": res.get("pair_accuracy_before"),
+                    "pair_accuracy_after": res.get("pair_accuracy_after"),
+                    "confusion_count_before": res.get("confusion_count_before"),
+                    "confusion_count_after": res.get("confusion_count_after"),
+                    "promoted": bool(res.get("promoted", False)),
+                    "promotion_status": res.get("promotion_status"),
+                    "reason": res.get("reason") or "",
+                    "finished_at": time.time(),
+                }
+                with self._lock:
+                    self._model_cache.pop(writer_id, None)
+                    self._targeted_jobs[writer_id] = out
+            except Exception as exc:
+                with self._lock:
+                    self._targeted_jobs[writer_id] = {
+                        "status": "ERROR",
+                        "job_id": job_id,
+                        "kind": "fight_twin",
+                        "pair": [a, b],
+                        "reason": str(exc),
+                        "finished_at": time.time(),
+                    }
+
+        th = threading.Thread(target=_worker, daemon=True, name=f"airwrite-ft-{writer_id[:8]}")
+        th.start()
+        return {"ok": True, "status": "RUNNING", "job_id": job_id, "pair": [a, b], "kind": "fight_twin"}
 
     def targeted_status(self, writer_id: str | None) -> dict[str, Any]:
         if not writer_id:

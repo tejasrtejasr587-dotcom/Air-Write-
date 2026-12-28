@@ -296,6 +296,7 @@
     <span id="recognizerBadge" class="recognizer-badge" hidden></span>
     <div id="nextWordSuggestions" class="next-word-row" aria-label="Next word suggestions"></div>
     <button id="undoWordSugBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;" hidden>Undo Word</button>
+    <div id="twinSwapChipsBar" class="twin-swap-bar" aria-label="1-tap twin swap chips" hidden></div>
     <div id="sentenceComposerBar" style="width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border-subtle);">
       <button id="sentRawBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Raw</button>
       <button id="sentCleanBtn" type="button" class="quiet" style="font-size:11px;padding:3px 8px;min-height:26px;">Clean Grammar</button>
@@ -701,6 +702,13 @@
             <svg id="collectTargetSvg" viewBox="0 0 960 640" role="img" aria-label="Dataset target guide" hidden></svg>
             <div id="collectTargetText" class="practice-target-text">—</div>
             <div id="collectTargetHint" class="practice-target-name"></div>
+            <div id="collectAllographCue" class="allograph-cue-row" hidden>
+              <svg id="collectAllographSvg" class="allograph-svg-guide" viewBox="0 0 100 100" aria-hidden="true">
+                <line x1="8" y1="78" x2="92" y2="78" stroke="var(--border-subtle)" stroke-width="1.5" stroke-dasharray="3,3"></line>
+                <path id="collectAllographSvgPath" d="" fill="none" stroke="var(--accent-primary)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"></path>
+              </svg>
+              <span id="collectAllographText"></span>
+            </div>
             <button id="collectSkipAnchorBtn" type="button" class="quiet" style="margin-top:6px;font-size:11px;padding:4px 10px;" hidden>Skip</button>
           </div>
           <div>
@@ -794,6 +802,7 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;">
             <button id="collectTrainCurrentBtn" type="button" class="primary" style="font-size:11px;padding:4px 11px;min-height:30px;white-space:nowrap;">Train "<span id="collectTrainCurrentLbl">a</span>"</button>
             <button id="collectTrainSelectedBtn" type="button" class="primary" style="font-size:11px;padding:4px 11px;min-height:30px;white-space:nowrap;" disabled>Train Selected (0)</button>
+            <button id="collectFightTwinBtn" type="button" class="quiet" style="font-size:11px;padding:4px 10px;min-height:30px;white-space:nowrap;" hidden disabled>Fight Twin</button>
             <button id="collectTrainRollbackBtn" type="button" class="quiet" style="font-size:11px;padding:4px 10px;min-height:30px;white-space:nowrap;" hidden disabled>Rollback</button>
           </div>
         </div>
@@ -938,9 +947,10 @@
         <div>
           <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;">Current Target</div>
           <div style="display:flex;align-items:baseline;gap:12px;">
-            <span id="trainTargetCardText" style="font:44px/1.1 Georgia,serif;color:var(--ink);">a</span>
+            <span id="trainTargetCardText" style="font:48px/1.05 'Caveat','Segoe Print','Open Sans',sans-serif;color:var(--ink);">a</span>
             <span id="trainTargetCountBadge" class="tag">Attempt #1</span>
           </div>
+          <div id="trainAllographCue" class="allograph-cue-row" style="justify-content:flex-start;">Accepted: ɑ | a · Loop CCW, then straight down on the right edge.</div>
           <p id="trainTargetHint" class="supporting" style="margin-top:4px;">Start the camera &amp; click Start Drill Session (or pick any tile) to train live.</p>
         </div>
         <div style="text-align:right;min-width:190px;padding:8px 11px;border-radius:9px;background:#f3f7f4;border:1px solid var(--line);">
@@ -2002,7 +2012,7 @@ function render(s){
  }else{
   $('recognizerBadge').hidden=true;
  }
-let activeSentenceVariant='clean_grammar';
+let activeSentenceVariant='clean_grammar', lastTwinKey='';
 function renderSentenceRibbon(s){
  const wordsEl=$('sentenceWords'), sugEl=$('nextWordSuggestions');
  const c5=s.c5_cascade||null;
@@ -2013,6 +2023,35 @@ function renderSentenceRibbon(s){
   const sent=c5.sentence||{};
   const chosen=activeSentenceVariant==='raw'?(sent.raw||''):(activeSentenceVariant==='professional'?(sent.professional||sent.clean_grammar||''):(sent.clean_grammar||sent.raw||''));
   if($('sentPreviewText'))setText('sentPreviewText',chosen||'');
+ }
+ if($('twinSwapChipsBar')){
+  const swapBar=$('twinSwapChipsBar');
+  const twinMap=s.c5_cascade?.twin_chips||{};
+  const twinWids=Object.keys(twinMap);
+  const tKey=JSON.stringify(twinMap);
+  if(tKey!==lastTwinKey){
+   lastTwinKey=tKey;
+   const ui=window.AirwriteCollectStudio;
+   const targetWid=twinWids.find(wid=>{
+    const arr=twinMap[wid];
+    return Array.isArray(arr)&&arr.length>1;
+   });
+   if(targetWid){
+    const chips=ui?ui.formatTwinSwapChips(twinMap[targetWid]):twinMap[targetWid].slice(0,4);
+    const lbl=document.createElement('span');lbl.className='supporting';lbl.style.fontSize='11px';lbl.textContent='Did you mean:';
+    const btns=chips.map(ch=>{
+     const b=document.createElement('button');b.type='button';b.className='twin-swap-chip';
+     b.textContent=`${ch.text}${ch.pct?` (${ch.pct}%)`:''}`;
+     b.title=`Swap word #${targetWid} to "${ch.text}" (reversible via Undo)`;
+     b.onclick=()=>command('swap_twin_chip',{word_id:Number(targetWid),text:ch.text}).then(()=>readState(true)).catch(e=>notice(e.message,true));
+     return b;
+    });
+    swapBar.replaceChildren(lbl,...btns);
+    swapBar.hidden=false;
+   }else{
+    swapBar.hidden=true;
+   }
+  }
  }
  if(wordsEl){
   const geoms=s.word_geometries||{};
@@ -3055,6 +3094,18 @@ function syncTrainTargetLabels(){
  const tgt=collectHistoryTarget||currentCollectHistoryTarget()||'a';
  setText('collectAddTrainLbl',tgt);
  setText('collectTrainCurrentLbl',tgt);
+ const ui=window.AirwriteCollectStudio;
+ if(ui){
+  const g=ui.getAllographGuide(tgt);
+  if($('collectAllographCue')){
+   $('collectAllographCue').hidden=!tgt;
+   setText('collectAllographText',`Accepted shapes: ${g.accepted} · ${g.hint}`);
+   const pathEl=$('collectAllographSvgPath');
+   if(pathEl)pathEl.setAttribute('d',g.svgPath||'');
+   if($('collectAllographSvg'))$('collectAllographSvg').hidden=!g.svgPath;
+  }
+  if($('trainAllographCue'))setText('trainAllographCue',`Accepted: ${g.accepted} · ${g.hint}`);
+ }
 }
 function renderTrainQueuePills(){
  const box=$('collectTrainQueuePills');
@@ -3062,6 +3113,13 @@ function renderTrainQueuePills(){
  if(selBtn){
   selBtn.textContent=`Train Selected (${collectTrainQueue.length})`;
   selBtn.disabled=collectTrainQueue.length===0;
+ }
+ const ftBtn=$('collectFightTwinBtn');
+ if(ftBtn){
+  const isPair=collectTrainQueue.length===2;
+  ftBtn.hidden=!isPair;
+  ftBtn.disabled=!isPair;
+  if(isPair)ftBtn.textContent=`Fight Twin: ${collectTrainQueue[0]} vs ${collectTrainQueue[1]}`;
  }
  if(!box)return;
  if(!collectTrainQueue.length){
@@ -3315,6 +3373,22 @@ if($('collectTrainSelectedBtn'))$('collectTrainSelectedBtn').onclick=()=>{
   focusTarget:collectTrainQueue.length===1?collectTrainQueue[0]:null,
   subsetOnly:collectTrainQueue.length>=2,
  });
+};
+if($('collectFightTwinBtn'))$('collectFightTwinBtn').onclick=async()=>{
+ if(collectTrainQueue.length!==2)return;
+ const [ta,tb]=collectTrainQueue;
+ try{
+  const startRes=await command('fight_twin_start',{pair:[ta,tb],pairs:4});
+  if($('collectCustomTargetInput'))$('collectCustomTargetInput').value=(startRes?.sequence||[ta,tb]).join(', ');
+  selectStudioPreset('custom_list');
+  const trRes=await command('fight_twin_train',{pair:[ta,tb],allow_single_session:true});
+  renderTargetedTrainStatus(trRes);
+  stopTargetedTrainPoll();
+  collectTrainPollTimer=setTimeout(()=>refreshTargetedTrainStatus().catch(()=>{}),250);
+  notice(`Fight-Twin ready (${ta} ↔ ${tb})!`);
+ }catch(err){
+  notice(err.message,true);
+ }
 };
 if($('collectTrainRollbackBtn'))$('collectTrainRollbackBtn').onclick=async()=>{
  try{
@@ -3590,6 +3664,18 @@ function renderTrainingPanel(s){
   if(coachEl&&cKey!==trainCoachKey){
    trainCoachKey=cKey;
    tui.renderCoachQuestionCards(coachEl,qList,(q,opt)=>{
+    if(opt.action==='fight_twin_drill'&&Array.isArray(opt.pair)&&opt.pair.length===2){
+     const [ta,tb]=opt.pair;
+     command('fight_twin_start',{pair:[ta,tb],pairs:opt.reps||4}).then((sr)=>{
+      collectTrainQueue=[ta,tb];
+      renderTrainQueuePills();
+      setStage('collect');
+      if($('collectCustomTargetInput'))$('collectCustomTargetInput').value=(sr?.sequence||[ta,tb]).join(', ');
+      notice(`Fight-Twin drill ready: ${ta} ↔ ${tb}`);
+      return readState(true);
+     }).catch(e=>notice(e.message,true));
+     return;
+    }
     trainingPost('coach/answer',{question_id:q.id,choice_id:opt.id,option:opt}).then(()=>Promise.all([refreshTrainingState(true),readState(true)])).catch(()=>{});
    });
   }

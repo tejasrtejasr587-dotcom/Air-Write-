@@ -190,6 +190,10 @@ class _HybridCascadeAdapter(RecognizerProvider):
             gen_id = int(gen_st.generation) if gen_st is not None else 0
 
         extra_cands = self._call_base_bounded(word_geometry, strokes)
+        cap_only_flag = (
+            getattr(self.runtime.config, "tracking_mode", "") == "COLOR_CAP_FINGER"
+            and getattr(self.runtime.config, "cap_assist_strategy", "") == "CAP_ONLY"
+        )
         fused = self.runtime.hybrid_recognizer.recognize_word(
             word_geometry.word_id,
             gen_id,
@@ -198,6 +202,7 @@ class _HybridCascadeAdapter(RecognizerProvider):
             prev_token=prev_tok,
             input_mode=mode,
             extra_candidates=extra_cands,
+            cap_only=cap_only_flag,
         )
         latency = (time.perf_counter() - t0) * 1000.0
         if fused is None:
@@ -207,6 +212,8 @@ class _HybridCascadeAdapter(RecognizerProvider):
                 latency_ms=latency,
                 error_reason="Superseded stale generation",
             )
+        with self.runtime.lock:
+            self.runtime._last_twin_chips[word_geometry.word_id] = list(fused.get("twin_chips") or [])
         top_k = fused.get("top_k") or []
         cands = tuple((str(c["text"]), float(c["confidence"])) for c in top_k[:5] if str(c.get("text") or "").strip())
         if not cands:
@@ -249,6 +256,7 @@ class WebRuntime:
         self.word_predictor = WordPredictor()
         self.sentence_composer = SentenceComposer(self.word_predictor)
         self.hybrid_recognizer = HybridCascadeRecognizer(word_predictor=self.word_predictor)
+        self._last_twin_chips: dict[int, list[dict]] = {}
         self.recognition_mode: str = "AUTO"
         self._accepted_suggestion_tokens: list[str] = []
         self._composed_sentence_cache: dict = self.sentence_composer.latest()
@@ -1187,6 +1195,14 @@ class WebRuntime:
                             stay_on_target=True,
                             replace_queue=True,
                         )
+                        self.session.interrupt()
+                        self.session.canvas.clear()
+                        self.session.resume()
+                    elif res.get("action") == "fight_twin_drill" and res.get("targets") and len(res["targets"]) == 2:
+                        ta, tb = str(res["targets"][0]), str(res["targets"][1])
+                        pairs = max(2, min(8, int(res.get("reps") or 4)))
+                        seq = [ta if i % 2 == 0 else tb for i in range(pairs * 2)]
+                        self.collect.set_custom_targets(seq, reps=1, stay_on_target=False, replace_queue=True)
                         self.session.interrupt()
                         self.session.canvas.clear()
                         self.session.resume()
@@ -2936,6 +2952,79 @@ class WebRuntime:
                 ver = payload.get("target_version")
                 reg = self.training_studio.rollback_model(wid, int(ver) if ver is not None else None)
                 return {"ok": True, "registry": reg, "training": self.training_studio.targeted_status(wid)}
+            elif action == "swap_twin_chip":
+                wid_raw = payload.get("word_id")
+                chosen = str(payload.get("text") or payload.get("chosen_label") or "").strip()
+                wrong_lbl = str(payload.get("wrong_label") or "").strip() or None
+                if wid_raw is None or not chosen:
+                    raise ValueError("MISSING_FIELD: word_id and text are required for swap_twin_chip.")
+                word_id = int(wid_raw)
+                old_rec = session.canvas.recognition_states.get(word_id)
+                if wrong_lbl is None and old_rec is not None:
+                    wrong_lbl = (getattr(old_rec, "text", None) or "").strip() or None
+                session.canvas.edit_word_text(word_id, chosen)
+                word_marks = [m for m in session.canvas.strokes if m.word_id == word_id]
+                strokes_raw = [list(m.raw_points) for m in word_marks if m.raw_points]
+                cap_only_flag = (
+                    getattr(self.config, "tracking_mode", "") == "COLOR_CAP_FINGER"
+                    and getattr(self.config, "cap_assist_strategy", "") == "CAP_ONLY"
+                )
+                learn_out = (
+                    self.hybrid_recognizer.apply_swap_correction(
+                        chosen,
+                        strokes_raw,
+                        wrong_label=wrong_lbl,
+                        cap_only=cap_only_flag,
+                    )
+                    if strokes_raw
+                    else {"ok": True, "skipped": "no_strokes"}
+                )
+                self._last_twin_chips.pop(word_id, None)
+                self.sentence_composer.invalidate_polish()
+                raw_sent = self._sentence_text_locked()
+                self._composed_sentence_cache = self.sentence_composer.compose_stage1(raw_sent, input_mode=self.recognition_mode)
+                self.error = None
+                self.message = f"Swapped word to '{chosen}' (reversible via Undo)."
+                return {"ok": True, "word_id": word_id, "text": chosen, "sentence": dict(self._composed_sentence_cache), "learn": learn_out}
+            elif action == "fight_twin_start":
+                raw_pair = payload.get("pair")
+                if isinstance(raw_pair, list) and len(raw_pair) >= 2:
+                    ta, tb = str(raw_pair[0]).strip(), str(raw_pair[1]).strip()
+                else:
+                    ta = str(payload.get("target_a") or "").strip()
+                    tb = str(payload.get("target_b") or "").strip()
+                if not ta or not tb or ta == tb:
+                    raise ValueError("MISSING_FIELD: Two distinct characters (pair=[a,b]) are required for Fight-Twin.")
+                pairs = max(2, min(8, int(payload.get("pairs") or 4)))
+                seq = [ta if i % 2 == 0 else tb for i in range(pairs * 2)]
+                started_live = False
+                if self.collect is not None:
+                    self.collect.set_custom_targets(seq, reps=1, stay_on_target=False, replace_queue=True)
+                    started_live = True
+                self.error = None
+                self.message = f"Fight-Twin drill ready: {' → '.join(seq[:6])}{'…' if len(seq) > 6 else ''}"
+                return {"ok": True, "pair": [ta, tb], "pairs": pairs, "sequence": seq, "started_live": started_live}
+            elif action == "fight_twin_train":
+                wid = str(payload.get("writer_id") or "").strip() or (self._writer_id_locked() or "")
+                if not wid:
+                    raise ValueError("MISSING_FIELD: Select or create a profile before Fight-Twin training.")
+                raw_pair = payload.get("pair")
+                if isinstance(raw_pair, list) and len(raw_pair) >= 2:
+                    ta, tb = str(raw_pair[0]).strip(), str(raw_pair[1]).strip()
+                else:
+                    ta = str(payload.get("target_a") or "").strip()
+                    tb = str(payload.get("target_b") or "").strip()
+                if not ta or not tb or ta == tb:
+                    raise ValueError("MISSING_FIELD: Two distinct characters (pair=[a,b]) are required for Fight-Twin training.")
+                inc_flagged = bool(payload.get("include_flagged", False))
+                allow_single = bool(payload.get("allow_single_session", True))
+                return self.training_studio.start_fight_twin_training_async(
+                    wid,
+                    ta,
+                    tb,
+                    exclude_flagged=not inc_flagged,
+                    allow_single_session=allow_single,
+                )
             elif isinstance(action, str) and action.startswith("practice_"):
                 self._practice_command(action, payload.get("target_id"))
             elif isinstance(action, str) and action.startswith("collect_"):
@@ -4058,6 +4147,7 @@ class WebRuntime:
             "next_words": sugs,
             "accepted_tokens": list(self._accepted_suggestion_tokens),
             "can_undo_suggestion": bool(self._accepted_suggestion_tokens),
+            "twin_chips": {str(k): list(v) for k, v in self._last_twin_chips.items() if v},
             "sentence": dict(self._composed_sentence_cache),
         }
 
@@ -4760,6 +4850,7 @@ COMMAND_GROUPS = {
         "dataset_samples_bulk_discard", "training_train_targeted", "training_rollback",
         "dataset_samples_restore", "dataset_trash_session", "dataset_trash_writer",
         "dataset_restore_trash", "dataset_purge_trash",
+        "swap_twin_chip", "fight_twin_start", "fight_twin_train",
         "profile_create", "profile_list", "profile_select",
         "profile_rename", "profile_delete", "profile_export", "profile_import",
         "profile_rollback", "profile_delete_samples"
