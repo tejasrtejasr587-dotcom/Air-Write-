@@ -521,6 +521,146 @@
     return `${tc} trashed archive${tc === 1 ? '' : 's'} · ${dc} discarded sample${dc === 1 ? '' : 's'} · ${total} recoverable`;
   }
 
+  const TIER_CSS_MAP = Object.freeze({
+    empty: 'tile-tier-empty',
+    untrained: 'tile-tier-untrained',
+    stale: 'tile-tier-stale',
+    weak: 'tile-tier-weak',
+    fair: 'tile-tier-fair',
+    strong: 'tile-tier-strong',
+    in_model_unscored: 'tile-tier-in-model',
+  });
+
+  const TIER_ICON_MAP = Object.freeze({
+    empty: '○',
+    untrained: '●',
+    stale: '↻',
+    weak: '!',
+    fair: '◐',
+    strong: '✓',
+    in_model_unscored: '◆',
+  });
+
+  function letterTierCssClass(tier) {
+    return TIER_CSS_MAP[String(tier || 'empty')] || 'tile-tier-empty';
+  }
+
+  function letterStatusIcon(tier) {
+    return TIER_ICON_MAP[String(tier || 'empty')] || '○';
+  }
+
+  function formatLetterTilePct(info = {}) {
+    const st = info || {};
+    const tier = String(st.tier || 'empty');
+    if (tier === 'in_model_unscored') return 'Model';
+    if (tier === 'stale') return 'Retrain';
+    if (st.accuracy_pct !== null && st.accuracy_pct !== undefined && Number.isFinite(Number(st.accuracy_pct))) {
+      return `${Math.round(Number(st.accuracy_pct))}%`;
+    }
+    if (tier === 'untrained') {
+      const rp = Number(st.readiness_pct) || 0;
+      return `${rp}% raw`;
+    }
+    return '0%';
+  }
+
+  function formatLetterTileTooltip(info = {}) {
+    const st = info || {};
+    const ch = String(st.target || '');
+    const tier = String(st.tier || 'empty');
+    const clean = Number(st.clean_samples) || 0;
+    const sess = Number(st.session_count) || 0;
+    const goal = Number(st.target_goal) || 10;
+    const rp = Number(st.readiness_pct) || 0;
+    const conf = Array.isArray(st.confused_with) && st.confused_with.length
+      ? ` · Confused with: ${st.confused_with.join(', ')}`
+      : '';
+    if (tier === 'strong' || tier === 'fair' || tier === 'weak') {
+      const label = tier === 'strong' ? 'Strong' : (tier === 'fair' ? 'Fair' : 'Weak');
+      return `"${ch}" — ${label} (${st.accuracy_pct}% acc, ${st.eval_correct || 0}/${st.eval_total || 0} eval) · ${clean} OK sample${clean === 1 ? '' : 's'} across ${sess} session${sess === 1 ? '' : 's'}${conf}`;
+    }
+    if (tier === 'stale') {
+      const lastAcc = st.accuracy_pct !== null && st.accuracy_pct !== undefined ? `; last ${st.accuracy_pct}% acc` : '';
+      return `"${ch}" — Retrain Needed (data changed since training${lastAcc}) · ${clean} OK sample${clean === 1 ? '' : 's'}${conf}`;
+    }
+    if (tier === 'in_model_unscored') {
+      return `"${ch}" — In Model (Unscored) · ${clean} OK sample${clean === 1 ? '' : 's'}`;
+    }
+    if (tier === 'untrained') {
+      return `"${ch}" — Collected, Not Trained Yet (${rp}% of ${goal}-sample goal) · ${clean} OK sample${clean === 1 ? '' : 's'}`;
+    }
+    return `"${ch}" — Empty (0% of ${goal}-sample goal) · 0 OK samples`;
+  }
+
+  function matchesFocusFilter(info = {}, filterKey = 'all') {
+    const f = String(filterKey || 'all').toLowerCase();
+    if (f === 'all') return true;
+    const tier = String(info?.tier || 'empty');
+    if (f === 'needs_focus') {
+      return info?.needs_focus !== undefined
+        ? Boolean(info.needs_focus)
+        : ['empty', 'untrained', 'stale', 'weak', 'fair'].includes(tier);
+    }
+    if (f === 'not_trained') return tier === 'empty' || tier === 'untrained';
+    if (f === 'weak') {
+      return tier === 'weak' || (info?.accuracy_pct !== null && info?.accuracy_pct !== undefined && Number(info.accuracy_pct) < 60);
+    }
+    if (f === 'strong') {
+      return tier === 'strong' || (info?.accuracy_pct !== null && info?.accuracy_pct !== undefined && Number(info.accuracy_pct) >= 85);
+    }
+    return true;
+  }
+
+  function pickWeakAndUntrainedOrder(items = [], statusLetters = {}) {
+    const rank = (info) => {
+      const tier = String(info?.tier || 'empty');
+      if (tier === 'weak') return 0;
+      if (tier === 'stale') return 1;
+      if (tier === 'untrained') return 2;
+      if (tier === 'fair') return 3;
+      if (tier === 'empty') return 4;
+      return 9;
+    };
+    const candidates = [];
+    for (const ch of Array.isArray(items) ? items : []) {
+      const info = statusLetters?.[ch] || { target: ch, tier: 'empty', clean_samples: 0, accuracy_pct: null };
+      const r = rank(info);
+      if (r < 9) candidates.push({ ch, info, r });
+    }
+    candidates.sort((a, b) => {
+      if (a.r !== b.r) return a.r - b.r;
+      const accA = a.info.accuracy_pct ?? 999;
+      const accB = b.info.accuracy_pct ?? 999;
+      if (accA !== accB) return accA - accB;
+      return (Number(a.info.clean_samples) || 0) - (Number(b.info.clean_samples) || 0);
+    });
+    return candidates.map((x) => x.ch);
+  }
+
+  function pickPendingTrainQueue(items = [], statusLetters = {}) {
+    const out = [];
+    for (const ch of Array.isArray(items) ? items : []) {
+      const info = statusLetters?.[ch];
+      if (!info) continue;
+      if ((Number(info.clean_samples) || 0) <= 0) continue;
+      const tier = String(info.tier || '');
+      const lowAcc = info.accuracy_pct !== null && info.accuracy_pct !== undefined && Number(info.accuracy_pct) < 85;
+      if (tier === 'untrained' || tier === 'stale' || tier === 'weak' || tier === 'fair' || lowAcc) {
+        out.push(ch);
+      }
+    }
+    return out;
+  }
+
+  function formatGroupProgressSummary(groupLabel, summary = {}) {
+    const s = summary || {};
+    const tot = Number(s.total_letters) || 0;
+    const tr = Number(s.trained_count) || 0;
+    const pct = Number(s.trained_pct) || 0;
+    const avg = s.avg_accuracy_pct !== null && s.avg_accuracy_pct !== undefined ? `${s.avg_accuracy_pct}%` : '—';
+    return `${groupLabel} Trained: ${tr} / ${tot} (${pct}%) · Avg Acc: ${avg} · Strong: ${s.strong_count || 0} · Weak: ${s.weak_count || 0} · Untrained: ${(s.untrained_count || 0) + (s.empty_count || 0)}`;
+  }
+
   return {
     CHAR_SETS,
     CHARACTER_PRESETS,
@@ -544,6 +684,14 @@
     formatTargetedTrainResult,
     shouldShowRestoreTargetBtn,
     formatTrashSummary,
+    letterTierCssClass,
+    letterStatusIcon,
+    formatLetterTilePct,
+    formatLetterTileTooltip,
+    matchesFocusFilter,
+    pickWeakAndUntrainedOrder,
+    pickPendingTrainQueue,
+    formatGroupProgressSummary,
     drawMiniPreviewStrokes,
     renderLetterHistoryCards,
   };

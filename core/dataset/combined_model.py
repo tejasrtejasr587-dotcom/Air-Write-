@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
@@ -333,6 +334,10 @@ class DualStreamLetterModel:
         ink_templates: dict[str, list[list[float]]] | None = None,
         metrics: dict[str, Any] | None = None,
         created_at: float = 0.0,
+        trained_targets: list[str] | None = None,
+        train_sample_counts: dict[str, int] | None = None,
+        per_target_metrics: dict[str, dict[str, Any]] | None = None,
+        trained_at: str | None = None,
     ) -> None:
         self.version = int(version)
         self.alpha = max(0.0, min(1.0, float(alpha)))
@@ -351,6 +356,25 @@ class DualStreamLetterModel:
         }
         self.metrics = dict(metrics or {})
         self.created_at = float(created_at)
+        self.trained_targets = sorted(set(trained_targets if trained_targets is not None else self.classes))
+        raw_tsc = (
+            train_sample_counts
+            if train_sample_counts is not None
+            else (self.metrics.get("train_sample_counts") or self.metrics.get("class_counts") or {})
+        )
+        self.train_sample_counts: dict[str, int] = {str(k): int(v) for k, v in raw_tsc.items()} if isinstance(raw_tsc, dict) else {}
+        raw_ptm = (
+            per_target_metrics
+            if per_target_metrics is not None
+            else (self.metrics.get("per_target_metrics") or {})
+        )
+        self.per_target_metrics: dict[str, dict[str, Any]] = dict(raw_ptm) if isinstance(raw_ptm, dict) else {}
+        if trained_at:
+            self.trained_at = str(trained_at)
+        elif self.created_at > 0:
+            self.trained_at = datetime.fromtimestamp(self.created_at, tz=timezone.utc).isoformat()
+        else:
+            self.trained_at = ""
 
     @classmethod
     def fit(
@@ -515,6 +539,10 @@ class DualStreamLetterModel:
             },
             "metrics": dict(self.metrics),
             "created_at": self.created_at,
+            "trained_targets": list(self.trained_targets),
+            "train_sample_counts": dict(self.train_sample_counts),
+            "per_target_metrics": dict(self.per_target_metrics),
+            "trained_at": self.trained_at,
         }
 
     @classmethod
@@ -528,6 +556,10 @@ class DualStreamLetterModel:
             ink_templates=data.get("ink_templates"),
             metrics=data.get("metrics"),
             created_at=float(data.get("created_at", 0.0)),
+            trained_targets=data.get("trained_targets"),
+            train_sample_counts=data.get("train_sample_counts"),
+            per_target_metrics=data.get("per_target_metrics"),
+            trained_at=data.get("trained_at"),
         )
 
 
@@ -790,6 +822,7 @@ def collect_writer_training_features(
 def _build_per_target_metrics(
     cand_eval: dict[str, Any],
     class_counts: Counter[str],
+    split_mode: str = "SINGLE_SESSION_ESTIMATE",
 ) -> dict[str, dict[str, Any]]:
     cm = cand_eval.get("confusion_matrix") or {}
     per_cls_acc = cand_eval.get("per_class_accuracy") or {}
@@ -797,16 +830,24 @@ def _build_per_target_metrics(
     for lbl in sorted(set(class_counts.keys()) | set(cm.keys()) | set(per_cls_acc.keys())):
         row = cm.get(lbl) or {}
         val_total = sum(int(v) for v in row.values())
+        val_correct = int(row.get(lbl, 0)) if val_total > 0 else 0
+        acc_val = per_cls_acc.get(lbl)
+        if acc_val is None and val_total > 0:
+            acc_val = round(val_correct / val_total, 4)
         confused = [
-            {"label": p_lbl, "count": int(cnt)}
+            {"target": p_lbl, "label": p_lbl, "count": int(cnt)}
             for p_lbl, cnt in row.items()
             if p_lbl and p_lbl != lbl and int(cnt) > 0
         ]
-        confused.sort(key=lambda r: (-r["count"], r["label"]))
+        confused.sort(key=lambda r: (-r["count"], r["target"]))
         out[lbl] = {
-            "acc": per_cls_acc.get(lbl),
+            "acc": acc_val,
+            "accuracy": acc_val,
             "sample_count": int(class_counts.get(lbl, 0)),
             "val_count": val_total,
+            "eval_correct": val_correct,
+            "eval_total": val_total,
+            "split_mode": split_mode if val_total > 0 else "NONE",
             "confused_with": confused[:5],
         }
     return out
@@ -934,13 +975,17 @@ def train_and_evaluate_writer_model(
     cand_eval = _evaluate_split(val_candidate, val_feats)
     after_top1 = cand_eval["top1_accuracy"]
     after_top3 = cand_eval["top3_accuracy"]
-    per_target_metrics = _build_per_target_metrics(cand_eval, class_counts)
+    per_target_metrics = _build_per_target_metrics(cand_eval, class_counts, split_mode=split_mode)
     focus_metrics = None
     if eff_focus is not None:
         fm = per_target_metrics.get(eff_focus) or {
             "acc": None,
+            "accuracy": None,
             "sample_count": int(class_counts.get(eff_focus, 0)),
             "val_count": 0,
+            "eval_correct": 0,
+            "eval_total": 0,
+            "split_mode": "NONE",
             "confused_with": [],
         }
         focus_metrics = {"target": eff_focus, **fm}
@@ -951,10 +996,15 @@ def train_and_evaluate_writer_model(
         or (after_top1 is not None and after_top1 >= before_top1 - 1e-9)
     )
     targets_trained = sorted(class_counts.keys())
+    train_sample_counts = {lbl: int(class_counts[lbl]) for lbl in targets_trained}
+    trained_at_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
     eval_metrics = {
         "evaluation_mode": eval_mode,
         "split_mode": split_mode,
         "targets_trained": targets_trained,
+        "trained_targets": targets_trained,
+        "train_sample_counts": train_sample_counts,
+        "trained_at": trained_at_iso,
         "focus_target": eff_focus,
         "subset_only": eff_subset,
         "train_count": len(train_feats),
@@ -983,6 +1033,10 @@ def train_and_evaluate_writer_model(
 
     # Refit final model across all usable samples cleanly while storing the validated metrics
     final_model = DualStreamLetterModel.fit(features, alpha=alpha, metrics=eval_metrics, created_at=ts)
+    final_model.trained_targets = list(targets_trained)
+    final_model.train_sample_counts = dict(train_sample_counts)
+    final_model.per_target_metrics = dict(per_target_metrics)
+    final_model.trained_at = trained_at_iso
     reg = ckpt_store.save_checkpoint(writer_id, final_model, promote=should_promote)
 
     return {

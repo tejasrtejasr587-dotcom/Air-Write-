@@ -87,6 +87,7 @@ from core.dataset import (
     new_pseudonymous_writer_id,
     resolve_target_catalogue,
 )
+from core.dataset.training_studio import compute_letter_training_status
 from core.profile_storage import PROFILE_FILENAME, ProfileLibrary, ProfileStorage
 from core.web_practice import WebPractice
 from core.dual_view import (
@@ -4716,6 +4717,7 @@ ROUTE_GROUPS = {
         "/api/dataset/dashboard",
         "/api/dataset/replay",
         "/api/dataset/target_history",
+        "/api/dataset/letter_status",
         "/api/dataset/trash",
         "/api/database/overview",
         "/api/fonts",
@@ -4863,6 +4865,24 @@ def make_server(runtime: WebRuntime, port: int):
                 except (TypeError, ValueError):
                     lim = 60
                 return self.reply(200, runtime.target_history(tgt, include_discarded=inc_disc, limit=lim))
+            if route == "/api/dataset/letter_status":
+                params = parse_qs(urlsplit(self.path).query)
+                wid = params.get("writer_id", [""])[0].strip() or None
+                if not wid:
+                    with runtime.lock:
+                        wid = runtime._writer_id_locked()
+                try:
+                    goal = max(1, min(100, int(params.get("target_goal", ["10"])[0])))
+                except (TypeError, ValueError):
+                    goal = 10
+                return self.reply(
+                    200,
+                    compute_letter_training_status(
+                        runtime.dataset_storage,
+                        wid,
+                        target_goal=goal,
+                    ),
+                )
             if route == "/api/dataset/trash":
                 params = parse_qs(urlsplit(self.path).query)
                 wid = params.get("writer_id", [""])[0].strip() or None

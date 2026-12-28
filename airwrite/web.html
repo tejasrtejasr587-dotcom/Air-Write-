@@ -748,6 +748,28 @@
           <button type="button" class="cov-tab-btn" data-cat="symbols" aria-pressed="false">Symbols (14)</button>
           <span class="supporting" style="margin-left:auto;">Click to view/record · Ctrl+Click to add to Train Queue</span>
         </div>
+        <div id="collectTrainProgressSummary" class="train-progress-summary">
+          <div id="collectTrainProgressText">Loading letter training status…</div>
+          <div id="collectTrainSegBar" class="train-seg-bar" aria-hidden="true"></div>
+        </div>
+        <div id="collectColorLegend" class="color-legend" aria-label="Tile color legend">
+          <span class="legend-item"><i class="legend-swatch seg-empty"></i>Empty (0%)</span>
+          <span class="legend-item"><i class="legend-swatch seg-untrained"></i>Not Trained</span>
+          <span class="legend-item"><i class="legend-swatch seg-stale"></i>Retrain</span>
+          <span class="legend-item"><i class="legend-swatch seg-weak"></i>Weak (&lt;60%)</span>
+          <span class="legend-item"><i class="legend-swatch seg-fair"></i>Fair (60–84%)</span>
+          <span class="legend-item"><i class="legend-swatch seg-strong"></i>Strong (≥85%)</span>
+          <span class="legend-item"><i class="legend-swatch seg-model"></i>In Model (Unscored)</span>
+        </div>
+        <div id="collectFocusBar" class="focus-bar" aria-label="Focus filters">
+          <button type="button" class="quiet focus-pill" data-focus="all" aria-pressed="true">All</button>
+          <button type="button" class="quiet focus-pill" data-focus="needs_focus" aria-pressed="false">Needs Focus (0)</button>
+          <button type="button" class="quiet focus-pill" data-focus="not_trained" aria-pressed="false">Not Trained (0)</button>
+          <button type="button" class="quiet focus-pill" data-focus="weak" aria-pressed="false">Weak &lt;60% (0)</button>
+          <button type="button" class="quiet focus-pill" data-focus="strong" aria-pressed="false">Strong ≥85% (0)</button>
+          <button id="collectFocusWeakRecordBtn" type="button" class="quiet" style="margin-left:auto;font-size:10.5px;padding:3px 8px;min-height:24px;white-space:nowrap;">Record Untrained / Weak</button>
+          <button id="collectFocusTrainPendingBtn" type="button" class="primary" style="font-size:10.5px;padding:3px 8px;min-height:24px;white-space:nowrap;">Queue Untrained / Weak to Train</button>
+        </div>
         <div id="collectCoverageGrid" class="coverage-grid"></div>
       </details>
 
@@ -1070,9 +1092,9 @@ function setStage(stage){
  if($('studioDrawer') && stage!=='board')$('studioDrawer').hidden=true;
  if($('drawerToggleBtn') && stage!=='board')$('drawerToggleBtn').setAttribute('aria-expanded','false');
  updateShortcutBar(stage);
- if(stage==='train')refreshTrainingState(true).catch(()=>{});
- if(stage==='calibration')refreshCalibrationData().catch(()=>{});
- if(stage==='collect'){loadCollectLetterHistory(currentCollectHistoryTarget()).catch(()=>{});refreshTargetedTrainStatus().catch(()=>{});}
+ if(stage==='train'){refreshTrainingState(true).catch(()=>{});loadLetterStatus().catch(()=>{});}
+ if(stage==='calibration'){refreshCalibrationData().catch(()=>{});loadLetterStatus().catch(()=>{});}
+ if(stage==='collect'){loadCollectLetterHistory(currentCollectHistoryTarget()).catch(()=>{});refreshTargetedTrainStatus().catch(()=>{});loadLetterStatus().catch(()=>{});}
 }
 let state=null, held=false, corners=[], queue=Promise.resolve(), errorUntil=0, heartbeatMs=150;
 let profileBusy=false, practiceBusy=false, camToggleBusy=false, selectedPresetId='repeat_infinity', collectPreviewExpanded=false, collectSummaryExpanded=false;
@@ -2419,6 +2441,7 @@ function renderCollect(s){
   if(collectHistoryLastSaved>=0&&col.saved_samples>collectHistoryLastSaved){
    collectCoverageKey='';
    loadCollectLetterHistory(currentCollectHistoryTarget()).catch(()=>{});
+   loadLetterStatus().catch(()=>{});
   }
   collectHistoryLastSaved=col.saved_samples;
  }
@@ -2808,7 +2831,120 @@ $('collectSummaryToggleBtn').onclick=()=>{
  collectSummaryExpanded=!collectSummaryExpanded;
  if(state)renderCollect(state);
 };
-let collectCoverageCat='lowercase', collectCoverageKey='';
+let collectCoverageCat='lowercase', collectCoverageKey='', collectFocusFilter='all', letterStatusData=null, letterStatusVer=0;
+function _catToGroupKey(cat){
+ return ({lowercase:'lower',uppercase:'upper',digits:'digits',symbols:'symbols'})[cat]||'lower';
+}
+function _catToLabel(cat){
+ return ({lowercase:'a–z',uppercase:'A–Z',digits:'0–9',symbols:'Symbols'})[cat]||'a–z';
+}
+async function loadLetterStatus(){
+ try{
+  const res=await fetch('/api/dataset/letter_status',{cache:'no-store'});
+  if(!res.ok)return null;
+  const data=await res.json();
+  letterStatusData=data;
+  letterStatusVer++;
+  collectCoverageKey='';
+  trainCoverageKey='';
+  if(state)renderCollectCoverage(state,state.collect,state.dataset);
+  if(state)renderTrainCoverage(state,state.collect,state.dataset);
+  if(calibDbData)renderDbCoverageGrid(calibDbData);
+  return data;
+ }catch(_e){
+  return null;
+ }
+}
+function _buildStatusFallback(ch,count){
+ const n=Number(count)||0;
+ const rp=Math.min(100,Math.round(n/10*100));
+ return {
+  target:ch,
+  clean_samples:n,
+  session_count:0,
+  target_goal:10,
+  readiness_pct:rp,
+  trained:false,
+  stale:false,
+  accuracy_pct:null,
+  eval_correct:0,
+  eval_total:0,
+  confused_with:[],
+  tier:n>0?'untrained':'empty',
+  display_pct:n>0?rp:0,
+  display_label:n>0?`${rp}% raw`:'0%',
+  needs_focus:true,
+ };
+}
+function _makeStatusTile(ch,info,isActive,onClick,dimmed=false){
+ const ui=window.AirwriteCollectStudio;
+ const tier=info.tier||'empty';
+ const tierCls=ui?ui.letterTierCssClass(tier):`tile-tier-${tier==='in_model_unscored'?'in-model':tier}`;
+ const icon=ui?ui.letterStatusIcon(tier):'○';
+ const pctLbl=ui?ui.formatLetterTilePct(info):(info.display_label||'0%');
+ const tip=ui?ui.formatLetterTileTooltip(info):`${ch}: ${info.clean_samples||0} ok`;
+ const barPct=info.display_pct!==null&&info.display_pct!==undefined?Math.max(0,Math.min(100,Number(info.display_pct))):0;
+ const btn=document.createElement('button');
+ btn.type='button';
+ btn.className=`cov-tile status-tile ${tierCls}${isActive?' cov-active':''}${dimmed?' tile-dimmed':''}`;
+ btn.title=tip;
+ const top=document.createElement('span');top.className='tile-top-row';
+ const sym=document.createElement('span');sym.textContent=ch;
+ const ic=document.createElement('span');ic.className='tile-icon';ic.textContent=icon;
+ top.append(sym,ic);
+ const pct=document.createElement('span');pct.className='tile-pct';pct.textContent=pctLbl;
+ const cnt=document.createElement('span');cnt.className='tile-cnt';cnt.textContent=`${info.clean_samples||0} ok`;
+ const pBar=document.createElement('span');pBar.className='tile-prog-bar';
+ const pFill=document.createElement('span');pFill.className='tile-prog-fill';pFill.style.width=`${tier==='in_model_unscored'?100:barPct}%`;
+ pBar.appendChild(pFill);
+ btn.append(top,pct,cnt,pBar);
+ btn.onclick=onClick;
+ return btn;
+}
+function _updateCollectProgressAndFocus(items,counts){
+ const ui=window.AirwriteCollectStudio;
+ const letters=letterStatusData?.letters||{};
+ const gKey=_catToGroupKey(collectCoverageCat);
+ const gSum=letterStatusData?.summaries?.[gKey];
+ if(gSum&&ui){
+  setText('collectTrainProgressText',ui.formatGroupProgressSummary(_catToLabel(collectCoverageCat),gSum));
+  const bar=$('collectTrainSegBar');
+  if(bar){
+   const tot=Math.max(1,Number(gSum.total_letters)||items.length||1);
+   const segs=[
+    ['seg-strong',gSum.strong_count||0],
+    ['seg-fair',gSum.fair_count||0],
+    ['seg-weak',gSum.weak_count||0],
+    ['seg-model',gSum.in_model_unscored_count||0],
+    ['seg-stale',gSum.stale_count||0],
+    ['seg-untrained',gSum.untrained_count||0],
+    ['seg-empty',gSum.empty_count||0],
+   ].filter(([,c])=>c>0).map(([cls,c])=>{
+    const sp=document.createElement('span');
+    sp.className=cls;
+    sp.style.width=`${(c/tot*100).toFixed(2)}%`;
+    return sp;
+   });
+   bar.replaceChildren(...segs);
+  }
+ }
+ let nf=0, nt=0, wk=0, st=0;
+ for(const ch of items){
+  const info=letters[ch]||_buildStatusFallback(ch,counts[ch]||0);
+  if(ui?ui.matchesFocusFilter(info,'needs_focus'):info.needs_focus)nf++;
+  if(ui?ui.matchesFocusFilter(info,'not_trained'):(info.tier==='empty'||info.tier==='untrained'))nt++;
+  if(ui?ui.matchesFocusFilter(info,'weak'):info.tier==='weak')wk++;
+  if(ui?ui.matchesFocusFilter(info,'strong'):info.tier==='strong')st++;
+ }
+ for(const btn of document.querySelectorAll('.focus-pill')){
+  const fk=btn.dataset.focus||'all';
+  btn.setAttribute('aria-pressed',String(fk===collectFocusFilter));
+  if(fk==='needs_focus')btn.textContent=`Needs Focus (${nf})`;
+  else if(fk==='not_trained')btn.textContent=`Not Trained (${nt})`;
+  else if(fk==='weak')btn.textContent=`Weak <60% (${wk})`;
+  else if(fk==='strong')btn.textContent=`Strong ≥85% (${st})`;
+ }
+}
 function renderCollectCoverage(s,col,ds){
  const grid=$('collectCoverageGrid');
  if(!grid)return;
@@ -2829,27 +2965,56 @@ function renderCollectCoverage(s,col,ds){
  };
  const items=listMap[collectCoverageCat]||listMap.lowercase;
  const curTarget=col?.prompt?.target_text||$('collectCustomTargetInput')?.value?.trim()||'';
- const key=collectCoverageCat+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
+ const key=collectCoverageCat+'|'+collectFocusFilter+'|'+letterStatusVer+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
  if(key===collectCoverageKey)return;
  collectCoverageKey=key;
+ _updateCollectProgressAndFocus(items,counts);
+ const letters=letterStatusData?.letters||{};
  const frag=document.createDocumentFragment();
  for(const ch of items){
-  const n=Number(counts[ch]||0);
-  const tier=ui?ui.getCoverageTier(n):(n<=0?'empty':n<5?'low':'ready');
-  const btn=document.createElement('button');
-  btn.type='button';
-  btn.className=`cov-tile cov-${tier}${curTarget===ch?' cov-active':''}`;
-  btn.title=`Collect "${ch}" (${n} saved)`;
-  const sym=document.createElement('span');
-  sym.textContent=ch;
-  const cnt=document.createElement('small');
-  cnt.textContent=String(n);
-  btn.append(sym,cnt);
-  btn.onclick=(ev)=>pickCoverageCharacter(ch,ev);
-  frag.appendChild(btn);
+  const info=letters[ch]||_buildStatusFallback(ch,counts[ch]||0);
+  const matched=ui?ui.matchesFocusFilter(info,collectFocusFilter):true;
+  frag.appendChild(_makeStatusTile(ch,info,curTarget===ch,(ev)=>pickCoverageCharacter(ch,ev),!matched));
  }
  grid.replaceChildren(frag);
 }
+for(const fbtn of document.querySelectorAll('.focus-pill')){
+ fbtn.onclick=()=>{
+  collectFocusFilter=fbtn.dataset.focus||'all';
+  collectCoverageKey='';
+  if(state)renderCollectCoverage(state,state.collect,state.dataset);
+ };
+}
+function _activeTabItems(){
+ const ui=window.AirwriteCollectStudio;
+ const map={
+  lowercase:ui?.CHAR_SETS?.LOWERCASE_AZ||'abcdefghijklmnopqrstuvwxyz'.split(''),
+  uppercase:ui?.CHAR_SETS?.UPPERCASE_AZ||'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
+  digits:ui?.CHAR_SETS?.DIGITS_09||'0123456789'.split(''),
+  symbols:ui?.CHAR_SETS?.SYMBOLS_COMMON||['.',',','?','!','-','+','=','*','/','(',')','@','#','&'],
+ };
+ return map[collectCoverageCat]||map.lowercase;
+}
+if($('collectFocusWeakRecordBtn'))$('collectFocusWeakRecordBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ const items=_activeTabItems();
+ const ordered=ui?ui.pickWeakAndUntrainedOrder(items,letterStatusData?.letters||{}):items;
+ const pick=ordered.slice(0,12);
+ if(!pick.length){notice('Every character in this tab looks strong!');return;}
+ if($('collectCustomTargetInput'))$('collectCustomTargetInput').value=pick.join(', ');
+ selectStudioPreset('custom_list');
+ pickCoverageCharacter(pick[0]);
+ notice(`Loaded ${pick.length} weak/untrained target(s): ${pick.join(', ')}`);
+};
+if($('collectFocusTrainPendingBtn'))$('collectFocusTrainPendingBtn').onclick=()=>{
+ const ui=window.AirwriteCollectStudio;
+ const items=_activeTabItems();
+ const pending=ui?ui.pickPendingTrainQueue(items,letterStatusData?.letters||{}):[];
+ if(!pending.length){notice('No clean untrained/weak letters in this tab — record samples first.',true);return;}
+ collectTrainQueue=ui?ui.addTrainTargets(collectTrainQueue,pending):[...new Set([...collectTrainQueue,...pending])];
+ renderTrainQueuePills();
+ notice(`Queued ${pending.length} letter(s) for targeted training: ${pending.join(', ')}`);
+};
 let collectHistoryAbort=null, collectHistoryTarget='a', collectHistoryLastSaved=-1, collectHistoryReplayData=null, collectHistoryReplayTimer=null;
 let collectHistoryLastData=null, collectSelectedSamples=new Map(), collectSelectedDiscarded=new Map(), collectTrainQueue=[], collectTrainPollTimer=null;
 function currentCollectHistoryTarget(){
@@ -2964,6 +3129,7 @@ async function refreshTargetedTrainStatus(){
    collectTrainPollTimer=setTimeout(()=>refreshTargetedTrainStatus().catch(()=>{}),400);
   }else{
    stopTargetedTrainPoll();
+   loadLetterStatus().catch(()=>{});
   }
   return data;
  }catch(_e){
@@ -3035,10 +3201,10 @@ function renderHistoryFromCache(tgt){
    renderHistoryFromCache(tgt);
   },
   onReplay:(smp)=>openHistoryReplay(smp),
-  onConfirm:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
-  onRevise:(smp,newLbl)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'WRONG_TEXT',corrected_text:newLbl}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
-  onDiscard:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'DISCARD'}).then(()=>{collectSelectedSamples.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
-  onRestore:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectSelectedDiscarded.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onConfirm:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),loadLetterStatus(),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onRevise:(smp,newLbl)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'WRONG_TEXT',corrected_text:newLbl}).then(()=>{collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),loadLetterStatus(),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onDiscard:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'DISCARD'}).then(()=>{collectSelectedSamples.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),loadLetterStatus(),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
+  onRestore:(smp)=>command('dataset_sample_revise',{writer_id:smp.writer_id,session_id:smp.session_id,sample_id:smp.sample_id,revision_action:'CORRECT'}).then(()=>{collectSelectedDiscarded.delete(ui.sampleKey(smp));syncBulkDiscardBtn();collectCoverageKey='';return Promise.all([loadCollectLetterHistory(tgt),loadLetterStatus(),readState(true)]);}).catch(e=>setCollectHistoryStatus(e.message,true)),
  });
  syncBulkDiscardBtn();
 }
@@ -3103,7 +3269,7 @@ if($('collectBulkDiscardBtn'))$('collectBulkDiscardBtn').onclick=async()=>{
   collectSelectedSamples.clear();
   syncBulkDiscardBtn();
   collectCoverageKey='';
-  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),readState(true)]);
+  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),loadLetterStatus(),readState(true)]);
   setCollectHistoryStatus(`Discarded ${res?.discarded_count??items.length} sample(s).`,false);
  }catch(err){
   setCollectHistoryStatus(err.message,true);
@@ -3154,6 +3320,7 @@ if($('collectTrainRollbackBtn'))$('collectTrainRollbackBtn').onclick=async()=>{
  try{
   const res=await command('training_rollback',{});
   renderTargetedTrainStatus(res?.training||{status:'IDLE',can_rollback:false});
+  loadLetterStatus().catch(()=>{});
   setCollectHistoryStatus('Rolled back to previous model checkpoint.',false);
  }catch(err){
   renderTargetedTrainStatus({status:'ERROR',reason:err.message});
@@ -3358,22 +3525,14 @@ function renderTrainCoverage(s,col,ds){
  };
  const items=listMap[trainCoverageCat]||listMap.lowercase;
  const curTarget=col?.prompt?.target_text||$('trainTargetInput')?.value?.trim()||'';
- const key=trainCoverageCat+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
+ const key=trainCoverageCat+'|'+letterStatusVer+'|'+curTarget+'|'+items.map(ch=>`${ch}:${counts[ch]||0}`).join(',');
  if(key===trainCoverageKey)return;
  trainCoverageKey=key;
+ const letters=letterStatusData?.letters||{};
  const frag=document.createDocumentFragment();
  for(const ch of items){
-  const n=Number(counts[ch]||0);
-  const tier=ui?ui.getCoverageTier(n):(n<=0?'empty':n<5?'low':'ready');
-  const btn=document.createElement('button');
-  btn.type='button';
-  btn.className=`cov-tile cov-${tier}${curTarget===ch?' cov-active':''}`;
-  btn.title=`Train "${ch}" (${n} saved)`;
-  const sym=document.createElement('span');sym.textContent=ch;
-  const cnt=document.createElement('small');cnt.textContent=String(n);
-  btn.append(sym,cnt);
-  btn.onclick=()=>pickTrainTarget(ch);
-  frag.appendChild(btn);
+  const info=letters[ch]||_buildStatusFallback(ch,counts[ch]||0);
+  frag.appendChild(_makeStatusTile(ch,info,curTarget===ch,()=>pickTrainTarget(ch),false));
  }
  grid.replaceChildren(frag);
 }
@@ -3975,12 +4134,16 @@ function renderDbCoverageGrid(data){
  const frag=typeof document.createDocumentFragment==='function'?document.createDocumentFragment():null;
  const nodes=[];
  for(const [ch,cnt] of entries){
+  const info=letterStatusData?.letters?.[ch]||_buildStatusFallback(ch,cnt);
+  const ui=window.AirwriteCollectStudio;
+  const tier=info.tier||'empty';
+  const tierCls=ui?ui.letterTierCssClass(tier):`tile-tier-${tier==='in_model_unscored'?'in-model':tier}`;
   const btn=document.createElement('button');
   btn.type='button';
-  const tier=cnt>=5?'ready':(cnt>=1?'low':'empty');
-  btn.className=`calib-db-tile calib-db-tile-${tier}`+(calibDbTargetFilter===ch?' active':'');
-  btn.textContent=`${ch} (${cnt})`;
-  btn.title=cnt>0?`Filter samples for "${ch}"`:`No samples for "${ch}"`;
+  btn.className=`calib-db-tile ${tierCls}`+(calibDbTargetFilter===ch?' active':'');
+  const pctStr=ui?ui.formatLetterTilePct(info):(info.display_label||'0%');
+  btn.textContent=`${ch} · ${pctStr} (${cnt})`;
+  btn.title=ui?ui.formatLetterTileTooltip(info):(cnt>0?`Filter samples for "${ch}"`:`No samples for "${ch}"`);
   btn.onclick=()=>{
    calibDbTargetFilter=(calibDbTargetFilter===ch)?'':ch;
    if($('calibDbClearFilterBtn'))$('calibDbClearFilterBtn').hidden=!calibDbTargetFilter;
@@ -4082,6 +4245,7 @@ async function refreshDatabaseOverview(){
   if(!res.ok){setCalibDbStatus(`Database load failed (${res.status})`,true);return null;}
   const data=await res.json();
   renderDatabaseOverview(data);
+  loadLetterStatus().catch(()=>{});
   setCalibDbStatus(`Loaded ${data.summary?.session_count??0} session(s), ${data.summary?.total_samples??0} sample(s).`,false);
   return data;
  }catch(err){
@@ -4120,7 +4284,7 @@ if($('collectRestoreTargetBtn'))$('collectRestoreTargetBtn').onclick=async()=>{
  try{
   const res=await command('dataset_samples_restore',{target:tgt});
   collectCoverageKey='';
-  await Promise.all([loadCollectLetterHistory(tgt),readState(true),refreshTrashPanel(false)]);
+  await Promise.all([loadCollectLetterHistory(tgt),loadLetterStatus(),readState(true),refreshTrashPanel(false)]);
   setCollectHistoryStatus(`Restored ${res?.restored_count??0} sample(s) of "${tgt}".`,false);
  }catch(err){setCollectHistoryStatus(err.message,true);}
 };
@@ -4132,7 +4296,7 @@ if($('collectBulkRestoreBtn'))$('collectBulkRestoreBtn').onclick=async()=>{
   collectSelectedDiscarded.clear();
   syncBulkDiscardBtn();
   collectCoverageKey='';
-  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),readState(true),refreshTrashPanel(false)]);
+  await Promise.all([loadCollectLetterHistory(collectHistoryTarget),loadLetterStatus(),readState(true),refreshTrashPanel(false)]);
   setCollectHistoryStatus(`Restored ${res?.restored_count??items.length} sample(s).`,false);
  }catch(err){setCollectHistoryStatus(err.message,true);}
 };

@@ -23,6 +23,14 @@ const {
   formatTargetedTrainResult,
   shouldShowRestoreTargetBtn,
   formatTrashSummary,
+  letterTierCssClass,
+  letterStatusIcon,
+  formatLetterTilePct,
+  formatLetterTileTooltip,
+  matchesFocusFilter,
+  pickWeakAndUntrainedOrder,
+  pickPendingTrainQueue,
+  formatGroupProgressSummary,
   renderLetterHistoryCards,
 } = require('../airwrite/collect_studio_ui.js');
 
@@ -337,5 +345,49 @@ test('trash summary formatting and restore-target visibility helpers behave clea
   assert.equal(
     formatTrashSummary({ trashed_count: 2, discarded_count: 1, total_recoverable_samples: 9 }),
     '2 trashed archives · 1 discarded sample · 9 recoverable'
+  );
+});
+
+test('letter training status helpers map tiers, percentages, focus filters, and priority ordering', () => {
+  assert.equal(letterTierCssClass('strong'), 'tile-tier-strong');
+  assert.equal(letterTierCssClass('in_model_unscored'), 'tile-tier-in-model');
+  assert.equal(letterStatusIcon('strong'), '✓');
+  assert.equal(letterStatusIcon('weak'), '!');
+
+  assert.equal(formatLetterTilePct({ tier: 'strong', accuracy_pct: 92 }), '92%');
+  assert.equal(formatLetterTilePct({ tier: 'untrained', accuracy_pct: null, readiness_pct: 30 }), '30% raw');
+  assert.equal(formatLetterTilePct({ tier: 'in_model_unscored', accuracy_pct: null }), 'Model');
+  assert.equal(formatLetterTilePct({ tier: 'stale', accuracy_pct: 80 }), 'Retrain');
+  assert.equal(formatLetterTilePct({ tier: 'empty', accuracy_pct: null, readiness_pct: 0 }), '0%');
+
+  const tip = formatLetterTileTooltip({
+    target: 'a', tier: 'strong', accuracy_pct: 92, eval_correct: 11, eval_total: 12,
+    clean_samples: 9, session_count: 4, confused_with: ['o'],
+  });
+  assert.match(tip, /92% acc, 11\/12 eval/);
+  assert.match(tip, /Confused with: o/);
+
+  const strongInfo = { tier: 'strong', accuracy_pct: 90, needs_focus: false, clean_samples: 8 };
+  const weakInfo = { tier: 'weak', accuracy_pct: 42, needs_focus: true, clean_samples: 4 };
+  const untrInfo = { tier: 'untrained', accuracy_pct: null, needs_focus: true, clean_samples: 3 };
+  const emptyInfo = { tier: 'empty', accuracy_pct: null, needs_focus: true, clean_samples: 0 };
+
+  assert.equal(matchesFocusFilter(weakInfo, 'weak'), true);
+  assert.equal(matchesFocusFilter(strongInfo, 'weak'), false);
+  assert.equal(matchesFocusFilter(strongInfo, 'strong'), true);
+  assert.equal(matchesFocusFilter(untrInfo, 'not_trained'), true);
+  assert.equal(matchesFocusFilter(emptyInfo, 'needs_focus'), true);
+  assert.equal(matchesFocusFilter(strongInfo, 'needs_focus'), false);
+
+  const statusMap = { a: strongInfo, b: emptyInfo, c: untrInfo, d: weakInfo };
+  assert.deepEqual(pickWeakAndUntrainedOrder(['a', 'b', 'c', 'd'], statusMap), ['d', 'c', 'b']);
+  assert.deepEqual(pickPendingTrainQueue(['a', 'b', 'c', 'd'], statusMap), ['c', 'd']);
+
+  assert.equal(
+    formatGroupProgressSummary('a–z', {
+      total_letters: 26, trained_count: 14, trained_pct: 54, avg_accuracy_pct: 78,
+      strong_count: 8, weak_count: 3, untrained_count: 5, empty_count: 7,
+    }),
+    'a–z Trained: 14 / 26 (54%) · Avg Acc: 78% · Strong: 8 · Weak: 3 · Untrained: 12'
   );
 });
