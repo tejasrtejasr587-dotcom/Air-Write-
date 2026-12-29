@@ -55,18 +55,28 @@ Open **http://localhost:8765**, turn the camera on, and keep the terminal window
 | Pillar | What it does |
 | :--- | :--- |
 | **🌊 4-Stage Anti-Vibration Ink** | Causal 3-sample median spike guard + soft radial micro-tremor deadband + dual-rate One-Euro filter + anti-bridge reset. Three presets: `responsive`, `smooth` (default), `ultra_smooth`. |
-| **✍️ Natural Handwriting, Not Typed Fonts** | Vector starter templates cover single-storey `ɑ` & `ɡ` alongside double-storey `a` & `g`, plain/crossed `7` & `z`, plain/slashed `0`, and serif/stick `I`. Collect & Train prompt cards render offline with bundled `Caveat` font, accepted-shape cues (`ɑ \| a`, `7 \| 7̶`, `0 \| Ø`), and inline SVG stroke guides. |
+| **✍️ Natural Handwriting, Not Typed Fonts** | Vector starter templates cover single-storey `ɑ` & `ɡ` alongside double-storey `a` & `g`, plain/crossed `7` & `z`, plain/slashed `0`, and serif/stick `I`. Collect & Train prompt cards render offline with bundled `Caveat` font, accepted-shape cues (`ɑ \| a`, `7 \| 7̶`, `0 \| Ø`), and inline SVG stroke guides. Deterministic k-means clusters allograph sub-prototypes (`k = 1..3`). |
 | **🧩 2-Stage Lookalike Disambiguation** | Vectorized topological fingerprint + `CAP_ONLY`-compatible kinematic DNA route glyphs into **6 isolated micro-judge buckets** (`loop_stem`, `vertical_bar`, `curve_corner`, `arch_valley`, `left_multi_loop`, `open_closed_arc`). Updating `a vs o` never disturbs `2 vs Z`. |
-| **🔤 Soft Twin Lattice & 1-Tap Swap Chips** | Keeps ambiguous twins open for word/numeric context (`c [a\|o\|d] r → car`, `Room 1O4 → Room 104`). Low-confidence words surface compact **1-tap swap chips** (`[a] [o] [d] [9]`) that fix text reversibly (never mutating `raw_points`) and teach the bucket micro-judge. |
-| **🥊 Fight-Twin Contrastive Drills** | Whenever the Coach spots a confused pair (e.g., `a ↔ o`), launch an alternating drill (`a → o → a → o`) in 1 click, train on a background daemon thread, compare honest Before/After pair accuracy, and roll back if needed. |
-| **🎨 Color-Coded Letter Training Status** | Every tile in Collect, Train, and Calibrate → Database displays honest **accuracy %** (when evaluated) or **readiness %** (when untrained), plus stale/retrain detection, segmented progress bar, legend, focus filters (`Needs Focus`, `Not Trained`, `Weak <60%`, `Strong ≥85%`), and 1-click weak-target queuing. |
-| **📊 Per-Letter History & Recoverable Trash** | View vector mini-previews of every saved sample right under each letter tile, animate replays, bulk discard/restore messy attempts, soft-delete sessions/datasets into `_trash/`, and merge-safely restore without overwriting newer recordings. |
+| **🔤 Soft Twin Lattice & 1-Tap Swap Chips** | Keeps ambiguous twins open for word/numeric context (`c [a\|o\|d] r → car`, `Room 1O4 → Room 104`). Low-confidence words surface compact **1-tap swap chips** (`[a] [o] [d] [9]`) that fix text reversibly (never mutating `raw_points`) and teach the bucket micro-judge (`swap_twin_chip`). |
+| **🥊 Fight-Twin Contrastive Drills** | Whenever the Coach spots a confused pair (e.g., `a ↔ o`), launch an alternating drill (`a → o → a → o`) in 1 click (`fight_twin_start`), train on a background daemon thread (`fight_twin_train`), compare honest Before/After pair accuracy, and roll back if needed. |
+| **🎨 Color-Coded Letter Training Status** | Every tile in Collect, Train, and Calibrate → Database displays honest **accuracy %** (when evaluated) or **readiness %** (when untrained), plus `IN_MODEL_UNSCORED`, stale/retrain detection, segmented progress bar, legend, focus filters (`Needs Focus`, `Not Trained`, `Weak <60%`, `Strong ≥85%`), and 1-click weak-target queuing. Served by `GET /api/dataset/letter_status`. |
+| **🗄️ Database Inside Calibration** | Coverage, session/sample replay, and quick jumps via read-only `GET /api/calibration/data` and `GET /api/database/overview`. |
+| **📊 Per-Letter History & Recoverable Trash** | View vector mini-previews of every saved sample right under each letter tile (`GET /api/dataset/target_history`), animate replays, show discarded samples, bulk discard/restore messy attempts, soft-delete sessions/datasets into `_trash/`, and merge-safely restore without overwriting newer recordings. Trash panel backed by `GET /api/dataset/trash`. |
+| **🎯 Targeted Training** | Train selected targets, check status (`GET /api/training/targeted_status`), and roll back (`training_rollback`). |
+
+## 🛠️ Fixes & Stability
+
+- **Discard:** fixed `[INVALID_STATE]`; calibration order no longer blocks dataset review.
+- **Recognition & Font view:** `HybridCascadeRecognizer` wired into `RecognitionScheduler`, `scheduler.tick()` unblocked while Space is held, reversible clean-script font glyphs with Undo, hardened font fallback.
+- **Tracking:** whole-hand palm anchor stabilization, full-skeleton overlay by default, guarded `airwrite-inference` loop recovery.
+- **UI:** fixed 56 px header, live FPS/ms/drop telemetry removed, instant Collect start (no blocking 4-corner anchor step), `TOGGLE_SPACE` fix.
+- **Pre-training:** `path_length_xy()` / `trim_stroke()` implemented in `core/transit/edge_trim.py`; canonical types re-exported in `airwrite/pen_controller.py`.
 
 ## ✨ Under the Hood
 
 - **🎯 Steady tip:** session hand lock (`LOCKED_HAND`, `ANYONE_HAND`, `COLOR_CAP_FINGER`), overlap rejection, palm-frame stabilization, single-pass mirrored coordinates, and `CAP_MSMF → CAP_DSHOW` camera fallback.
 - **✒️ No bridge strokes:** 4-state anti-bridge pen FSM (`HOVER`, `WRITING`, `SUSPENDED`, `PAUSED`, `require_fresh_trigger = True`), single-point dot preservation (`i`, `j`, `.`), and `≥ 60°` sharp-corner preservation.
-- **🧠 C5 Dual-Engine Cascade:** fuses local offline Sakoe-Chiba DTW + auto-clustered allograph sub-prototypes (`k = 1..3`) + `WindowsInkProvider` (with optional lazy hooks for cached TrOCR / ONNX CTC), alphanumeric mode priors (`AUTO` / `TEXT` / `NUMBERS`), next-word prediction, and reversible sentence polishing.
+- **🧠 C5 Dual-Engine Cascade:** fuses local offline Sakoe-Chiba DTW + auto-clustered allograph sub-prototypes (`k = 1..3`) + timeout-guarded `WindowsInkProvider` (with optional lazy hooks for cached TrOCR / ONNX CTC), alphanumeric mode priors (`AUTO` / `TEXT` / `NUMBERS`), next-word prediction, and reversible sentence polishing.
 - **🛡️ Safe, Honest Training:** versioned checkpoints, promotion gating, 1-click rollback, zero calibration lock on dataset/training/restore routes, and explicit validation tags (`MULTI_SESSION`, `SINGLE_SESSION_ESTIMATE`, or `NOT_ENOUGH_DATA`).
 - **🤖 Headless CLI:** pure-NumPy training, evaluation, dataset cards, and 30 Hz feature export with `ink_vs_transit` labels and session-disjoint split manifests.
 
